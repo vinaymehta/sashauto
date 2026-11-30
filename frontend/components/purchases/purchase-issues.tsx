@@ -99,7 +99,7 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
 
   return (
     <Panel flush>
-      <ListToolbar summary={data ? `${formatCount(data.meta.total)} ${STATUS_LABEL[status].toLowerCase()} issue${data.meta.total === 1 ? "" : "s"}` : ""}>
+      <ListToolbar wrap summary={data ? `${formatCount(data.meta.total)} ${STATUS_LABEL[status].toLowerCase()} issue${data.meta.total === 1 ? "" : "s"}` : ""}>
         <div role="radiogroup" aria-label="Status" className="inline-flex rounded-md border border-line bg-subtle p-0.5">
           {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
             <button key={s} type="button" role="radio" aria-checked={status === s} onClick={() => { setStatus(s); list.resetPage(); }}
@@ -120,11 +120,13 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
                     description={q ? "Try a different search." : status === "open" ? "Rows of uploaded vendor PO lists and Purchase Received files that could not be recorded appear here." : undefined} />
       ) : data ? (
         <div className={`transition-opacity duration-200 ${loading ? "opacity-50" : ""}`}>
-          <Table fixed minWidth="min-w-[1000px]" stickyHeader>
+          {/* The Problem column takes what is left: the minimum width keeps it at least ~22rem wide (narrower screens scroll
+              the table sideways) so its text does not wrap into a tall, thin column. */}
+          <Table fixed minWidth={status === "open" ? "min-w-[1100px]" : "min-w-[1300px]"} stickyHeader>
             <colgroup>
-              <col className="w-56" /><col className="w-40" /><col className="w-60" /><col className="w-40" /><col />
+              <col className="w-48" /><col className="w-40" /><col className="w-48" /><col className="w-40" /><col />
               {status !== "open" && <col className="w-52" />}
-              <col className="w-20" />
+              <col className="w-24" />
             </colgroup>
             <thead>
               <tr>
