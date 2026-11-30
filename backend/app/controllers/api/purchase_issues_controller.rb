@@ -95,7 +95,7 @@ module Api
         excel_row: issue.excel_row, business: issue.business, filename: issue.vendor_po_import.original_filename,
         uploaded_at: issue.vendor_po_import.created_at, uploaded_by: issue.vendor_po_import.uploaded_by&.name,
         part_number: row["part_number"], po_number: row["po_number"], vendor: row["vendor"], reference: row["vendor_po"] || row["invoice_number"],
-        qty: row["issued"] || row["qty"], date: row["date"] || row["received_on"],
+        qty: row["issued"] || row["qty"], date: row["date"] || row["received_on"], row_data: row.except("row"),
         resolution: issue.resolution, resolved_by: issue.resolved_by&.name, resolved_at: issue.resolved_at }
     end
   end

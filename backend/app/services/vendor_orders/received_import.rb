@@ -58,7 +58,8 @@ module VendorOrders
           reason, kind = receive(row, record)
           next if reason == :conflict
 
-          PurchaseIssue.close_for!("received", @business, row, @user) unless reason # an issue of this row from an earlier upload
+          # An issue of this row from an earlier upload, once the row is recorded (now, or already before).
+          PurchaseIssue.close_for!("received", @business, row, @user) if reason.nil? || kind == "recorded"
           created += 1 if reason.nil? || kind == "partial"
           next unless reason
 
@@ -124,6 +125,11 @@ module VendorOrders
       if (base = row[:part_number].to_s[/\A(.+)-\d+\z/, 1]) && !Product.exists?(part_number: row[:part_number]) && Product.exists?(part_number: base)
         row = row.merge(part_number: base)
       end
+      # A row typed in the wrong columns (the part under Vendor Invoice No., the vendor's name under Part): the vendor
+      # is not looked up, so the wrong value is not offered as a vendor to add. Corrected in the file and uploaded again.
+      if (mixed = mixed_columns(row))
+        return [ mixed, "columns" ]
+      end
       vendor ||= (@vendors ||= VendorMatch.new).find(row[:vendor], part_number: row[:part_number]) or return [ "vendor \"#{row[:vendor]}\" is not in Vendors", "vendor" ]
       # A vendor saved twice (under one name, or spelt a little differently: "Pal Shell Cast" / "Pal Shellcast Private
       # Limited", "Polestar Enggineers" / "Polestar Engineers"): the one its POs of the part were recorded with.
@@ -184,6 +190,15 @@ module VendorOrders
       # Goods received are recorded, even beyond what the vendor POs still had open: the rest goes to the latest PO.
       add_receipt(sorted.last, row, left, record) if left.positive?
       nil
+    end
+
+    # Why the row looks typed in the wrong columns (its Vendor Invoice No. is a part in Products, its Part is not), or nil.
+    def mixed_columns(row)
+      invoice = OrderRows::Normalizer.part_number(row[:invoice_number])
+      return nil if invoice.blank? || Product.exists?(part_number: row[:part_number]) || !Product.exists?(part_number: invoice)
+
+      "columns mixed up: Vendor Invoice No. \"#{row[:invoice_number]}\" is a part, and Part \"#{row[:part_number]}\" is not " \
+        "(the vendor's name?). Correct the row in the file and upload it again."
     end
 
     def add_receipt(order, row, qty, record)

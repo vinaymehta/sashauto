@@ -977,9 +977,10 @@ export interface PurchaseOrdersPage extends Paginated<PurchaseOrderRow> {
 // Purchase orders → Import issues: a row of an uploaded vendor PO list or Purchase Received file not recorded.
 export interface PurchaseIssue {
   id: number; status: "open" | "resolved" | "dismissed"; kind: "orders" | "received";
-  reason_kind: "vendor" | "order" | "recorded" | "forecast" | "qty" | "received" | "other"; reason: string;
+  reason_kind: "vendor" | "order" | "recorded" | "forecast" | "qty" | "received" | "columns" | "other"; reason: string;
   excel_row: number | null; business: "dtp" | "gmbh"; filename: string; uploaded_at: string; uploaded_by: string | null;
   part_number: string | null; po_number: string | null; vendor: string | null; reference: string | null; qty: string | null; date: string | null;
+  row_data: Record<string, string | null>; // the row as read from the file
   resolution: string | null; resolved_by: string | null; resolved_at: string | null;
 }
 

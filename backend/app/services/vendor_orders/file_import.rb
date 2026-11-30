@@ -52,6 +52,7 @@ module VendorOrders
         @ignored = all - rows.size
       end
       batch = UploadBatch.latest_completed(@business) or raise InvalidFile, "#{Business.label(@business)} has no order upload yet."
+      check_business(rows)
       @batch = batch
       skipped = []
       record = nil
@@ -72,7 +73,9 @@ module VendorOrders
 
           skipped << skip(row, reason)
           kind = REASON_KINDS.find { |start, _| reason.start_with?(start) }&.last || "other"
-          next if kind == "recorded" # nothing to do: it is in already (uploading a list again)
+          # Nothing to do: it is in already (uploading a list again). An issue of the row from an earlier upload (e.g. a
+          # Forecast line since firmed and recorded) is closed.
+          next PurchaseIssue.close_for!("orders", @business, row, @user) if kind == "recorded"
 
           PurchaseIssue.record!(record, row, reason, kind)
         end
@@ -258,7 +261,8 @@ module VendorOrders
       scope = { po_number: row[:po_number], part_number: row[:part_number], order_type: row[:order_type], po_line_number: row[:po_line_number] }
       on = ->(rel) { rel.where(ship_date: row[:date]).or(rel.where(due_date: row[:date])).to_a.max_by { |r| [ r.qty.to_d, -r.id ] } }
       on.(OrderRow.where(upload_batch_id: @batch.id, **scope)) || on.(OrderRow.dropped([ @batch.id ], **scope.except(:order_type, :po_line_number))
-                                                                         .where(order_type: row[:order_type], po_line_number: row[:po_line_number]))
+                                                                         .where(order_type: row[:order_type], po_line_number: row[:po_line_number])
+                                                                         .joins(:upload_batch).where(upload_batches: { business: @business }))
     end
 
     # A Forecast row of the list is a vendor PO SASH placed for an order already dispatched (Deere has since dropped
@@ -315,6 +319,18 @@ module VendorOrders
 
     # The file's rows with a vendor PO: { row:, order_type:, po_number:, po_line_number:, part_number:, date:, vendor:,
     # vendor_po:, issued: }.
+    # Refuses a list of the other business (uploaded with the wrong Business chosen): none of its POs is in this
+    # business's order data, but some are in the other's. Otherwise every row would become a "no Firm" issue.
+    def check_business(rows)
+      pos = rows.filter_map { |row| row[:po_number].presence }.uniq
+      in_orders = ->(business) { OrderRow.joins(:upload_batch).where(upload_batches: { business: business }, po_number: pos).exists? }
+      return if pos.empty? || in_orders.(@business)
+
+      other = (Business::KEYS - [ @business ]).find { |b| in_orders.(b) } or return
+      raise InvalidFile, "None of this file's POs are in #{Business.label(@business)}'s orders, they are #{Business.label(other)}'s: " \
+                         "choose Business #{Business.label(other)} and upload it again."
+    end
+
     def read_rows
       sheet = Roo::Spreadsheet.open(@path, extension: File.extname(@filename).delete(".").presence || "xlsx").sheet(0)
       header_row = (1..[ sheet.last_row.to_i, 20 ].min).find { |i| sheet.row(i).any? { |c| canonical(c) == "vendorname" } }

@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { PageMeta, Paginated, PurchaseIssue, Vendor } from "@/lib/types";
-import { PlusIcon, TruckIcon } from "../icons";
+import { AlertIcon, PencilIcon, PlusIcon, TruckIcon } from "../icons";
 import { useToast } from "../toast";
 import { useApi, useDebounced } from "../use-api";
 import { useListQuery } from "../use-list-query";
@@ -22,15 +22,30 @@ type Status = PurchaseIssue["status"];
 type IssuesPage = { data: PurchaseIssue[]; meta: PageMeta & { counts: Record<Status, number> } };
 const STATUS_LABEL: Record<Status, string> = { open: "Open", resolved: "Resolved", dismissed: "Dismissed" };
 const KIND_LABEL: Record<PurchaseIssue["reason_kind"], string> = {
-  vendor: "Vendor not found", order: "No PO / order", recorded: "Already in", forecast: "Forecast", qty: "No Qty", received: "Over PO Qty", other: "Other",
+  vendor: "Vendor not found", order: "No PO / order", recorded: "Already in", forecast: "Forecast", qty: "No Qty", received: "Over PO Qty", columns: "Columns mixed up", other: "Other",
 };
 const RESOLUTION: Record<string, string> = { linked: "vendor chosen", vendor_created: "vendor added", recorded: "recorded as received" };
 const dash = <span className="text-ink-faint">—</span>;
+const FILE_KIND: Record<PurchaseIssue["kind"], string> = { received: "Purchase received", orders: "Vendor PO list" };
+// The row's values (PurchaseIssue#row_data) under the file's own column names, in the file's order.
+const FILE_FIELDS: Record<PurchaseIssue["kind"], { key: string; label: string; format?: "date" | "qty" | "money" }[]> = {
+  received: [
+    { key: "received_on", label: "Vendor Invoice Date", format: "date" }, { key: "invoice_number", label: "Vendor Invoice No." },
+    { key: "part_number", label: "Part" }, { key: "vendor", label: "Description (vendor)" }, { key: "qty", label: "Quantity", format: "qty" },
+    { key: "rate", label: "Rate", format: "money" }, { key: "value", label: "Value", format: "money" },
+  ],
+  orders: [
+    { key: "order_type", label: "Type" }, { key: "po_number", label: "PO Number" }, { key: "po_line_number", label: "PO Line Number" },
+    { key: "part_number", label: "Part Number" }, { key: "date", label: "Ship Date", format: "date" }, { key: "vendor", label: "Vendor Name" },
+    { key: "issued", label: "PO Qty Issued", format: "qty" }, { key: "vendor_po", label: "Purchase Order No." },
+    { key: "order_date", label: "PO Date", format: "date" },
+  ],
+};
 
 // Purchase orders → Import issues, as on Products and Vendors: the rows of uploaded vendor PO lists and Purchase
-// Received files that were not recorded. Open / Resolved / Dismissed; a row whose vendor was not found can be given a
-// vendor (Choose vendor, or Add as vendor with the file's name) and is then recorded; any can be dismissed, a dismissed
-// one reopened.
+// Received files that were not recorded. Open / Resolved / Dismissed. Clicking a row opens its panel (the data from the
+// file and the actions): a row whose vendor was not found can be given a vendor (Choose vendor, or Add as vendor with
+// the file's name) and is then recorded; any can be dismissed, a dismissed one reopened.
 export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; onChanged: () => void }) {
   const notify = useToast();
   const list = useListQuery({}, 100);
@@ -39,6 +54,7 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
   const q = useDebounced(search.trim());
   const { data, error, loading, reload } = useApi<IssuesPage>("/api/purchase_issues", { status, q, page: list.page, per_page: list.perPage });
   const [choosing, setChoosing] = useState<PurchaseIssue | null>(null);
+  const [viewing, setViewing] = useState<PurchaseIssue | null>(null);
   const [working, setWorking] = useState<number | null>(null);
   const changed = () => { reload(); onChanged(); };
 
@@ -56,6 +72,30 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
       setWorking(null);
     }
   }
+
+  // The actions on the issue, at the bottom of its panel (IssuePanel): Choose vendor closes it and opens the vendor
+  // picker; Add as vendor, Dismiss and Reopen keep it open while they run and close it once done (open on an error).
+  const actionButtons = (issue: PurchaseIssue) => {
+    if (!canEdit) return undefined;
+    const busy = working === issue.id;
+    const thenClose = (action: () => Promise<boolean>) => async () => { if (await action()) setViewing(null); };
+    if (issue.status === "dismissed") {
+      return <Button size="sm" onClick={thenClose(() => act(issue, "reopen", `Issue on row ${issue.excel_row} reopened.`))} disabled={busy}>{busy ? "Reopening…" : "Reopen"}</Button>;
+    }
+    if (issue.status !== "open") return undefined;
+    return (<>
+      {issue.reason_kind === "vendor" && (<>
+        <Button size="sm" onClick={() => { setViewing(null); setChoosing(issue); }} disabled={busy}><TruckIcon size={14} className="text-ink-muted" />Choose vendor</Button>
+        <Button size="sm" onClick={thenClose(() => act(issue, "create_vendor", `"${issue.vendor}" added as a vendor and the row recorded.`))} disabled={busy}
+                title="Add this name as a new vendor and record the row">
+          <PlusIcon size={14} className="text-ink-muted" />Add as vendor
+        </Button>
+      </>)}
+      <Button size="sm" variant="ghost" onClick={thenClose(() => act(issue, "dismiss", `Issue on row ${issue.excel_row} dismissed.`))} disabled={busy}>
+        {busy ? "Dismissing…" : "Dismiss"}
+      </Button>
+    </>);
+  };
 
   return (
     <Panel flush>
@@ -80,24 +120,31 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
                     description={q ? "Try a different search." : status === "open" ? "Rows of uploaded vendor PO lists and Purchase Received files that could not be recorded appear here." : undefined} />
       ) : data ? (
         <div className={`transition-opacity duration-200 ${loading ? "opacity-50" : ""}`}>
-          <Table fixed minWidth="min-w-[1000px]">
+          <Table fixed minWidth="min-w-[1000px]" stickyHeader>
             <colgroup>
-              <col className="w-52" /><col className="w-32" /><col className="w-48" /><col className="w-36" /><col /><col className="w-64" />
+              <col className="w-56" /><col className="w-40" /><col className="w-60" /><col className="w-40" /><col />
+              {status !== "open" && <col className="w-52" />}
+              <col className="w-20" />
             </colgroup>
             <thead>
-              <tr><Th>Excel row</Th><Th>Part</Th><Th>Vendor</Th><Th>Type</Th><Th>Problem</Th><Th align="right">{status === "open" ? "Action" : STATUS_LABEL[status]}</Th></tr>
+              <tr>
+                <Th>Excel row</Th><Th>Part</Th><Th>Vendor</Th><Th>Type</Th><Th>Problem</Th>
+                {status !== "open" && <Th>{STATUS_LABEL[status]}</Th>}
+                <Th align="right">Action</Th>
+              </tr>
             </thead>
             <tbody>
               {data.data.map((issue) => (
-                <tr key={issue.id} className="text-sm leading-5 hover:bg-neutral-50">
+                <tr key={issue.id} onClick={() => setViewing(issue)} aria-haspopup="dialog"
+                    className="cursor-pointer text-sm leading-5 transition-colors hover:bg-neutral-50">
                   <Td className="py-3 align-top">
                     <span className="block font-semibold text-ink">Row {issue.excel_row ?? "—"}</span>
-                    <span className="block truncate text-xs text-ink-muted" title={issue.filename}>{issue.kind === "received" ? "Purchase received" : "Vendor PO list"} · {issue.filename}</span>
+                    <span className="block truncate text-xs text-ink-muted" title={issue.filename}>{FILE_KIND[issue.kind]} · {issue.filename}</span>
                     <span className="block text-xs text-ink-faint">{formatDateTime(issue.uploaded_at)} · {issue.uploaded_by ?? "—"}</span>
                   </Td>
                   <Td className="py-3 align-top">
-                    <span className="block font-medium">{issue.part_number || dash}</span>
-                    {issue.po_number && <span className="block text-xs text-ink-muted">PO {issue.po_number}</span>}
+                    <span className="block truncate font-medium" title={issue.part_number ?? undefined}>{issue.part_number || dash}</span>
+                    {issue.po_number && <span className="block truncate text-xs text-ink-muted">PO {issue.po_number}</span>}
                   </Td>
                   <Td className="py-3 align-top">
                     <span className="block truncate font-medium" title={issue.vendor ?? undefined}>{issue.vendor || dash}</span>
@@ -108,27 +155,19 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
                   </Td>
                   <Td className="py-3 align-top"><Badge tone={issue.reason_kind === "vendor" ? "warn" : "down"}>{KIND_LABEL[issue.reason_kind]}</Badge></Td>
                   <Td className="whitespace-normal! break-words py-3 align-top text-ink">{issue.reason}</Td>
-                  <Td align="right" className="py-3 align-top">
-                    {issue.status === "open" ? (canEdit && (
-                      <span className="inline-flex flex-wrap justify-end gap-1.5">
-                        {issue.reason_kind === "vendor" && (<>
-                          <Button size="sm" onClick={() => setChoosing(issue)} disabled={working === issue.id}><TruckIcon size={14} className="text-ink-muted" />Choose vendor</Button>
-                          <Button size="sm" onClick={() => act(issue, "create_vendor", `"${issue.vendor}" added as a vendor and the row recorded.`)} disabled={working === issue.id}
-                                  title="Add this name as a new vendor and record the row">
-                            <PlusIcon size={14} className="text-ink-muted" />Add as vendor
-                          </Button>
-                        </>)}
-                        <Button size="sm" variant="ghost" onClick={() => act(issue, "dismiss", `Issue on row ${issue.excel_row} dismissed.`)} disabled={working === issue.id}>Dismiss</Button>
-                      </span>
-                    )) : (
-                      <span className="inline-flex flex-col items-end gap-1 text-ink-muted">
-                        <span>{formatDateTime(issue.resolved_at)}</span>
-                        <span className="text-xs">{issue.resolved_by ?? "—"}{issue.resolution ? ` · ${RESOLUTION[issue.resolution] ?? issue.resolution}` : ""}</span>
-                        {issue.status === "dismissed" && canEdit && (
-                          <Button size="sm" onClick={() => act(issue, "reopen", `Issue on row ${issue.excel_row} reopened.`)} disabled={working === issue.id}>Reopen</Button>
-                        )}
-                      </span>
-                    )}
+                  {status !== "open" && (
+                    <Td className="py-3 align-top text-ink-muted">
+                      <span className="block">{formatDateTime(issue.resolved_at)}</span>
+                      <span className="block text-xs">{issue.resolved_by ?? "—"}{issue.resolution ? ` · ${RESOLUTION[issue.resolution] ?? issue.resolution}` : ""}</span>
+                    </Td>
+                  )}
+                  {/* One icon: opens the issue's panel (the data from the file, the actions on an open issue, Reopen on a dismissed one). */}
+                  <Td align="right" className="py-3 align-top" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={() => setViewing(issue)} aria-label={`Open the issue on Excel row ${issue.excel_row}`}
+                            title={canEdit && issue.status !== "resolved" ? "Edit: data from the file and actions" : "Data from the file"}
+                            className="-my-1.5 inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-ink">
+                      <PencilIcon size={16} />
+                    </button>
                   </Td>
                 </tr>
               ))}
@@ -137,6 +176,7 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
           <Pagination meta={data.meta} onPage={list.setPage} onPerPage={list.setPerPage} noun="issues" />
         </div>
       ) : null}
+      {viewing && <IssuePanel issue={viewing} onClose={() => setViewing(null)} actions={actionButtons(viewing)} />}
       {choosing && (
         <ChooseVendor issue={choosing} onClose={() => setChoosing(null)}
                       onChoose={async (vendor) => {
@@ -144,6 +184,46 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
                       }} />
       )}
     </Panel>
+  );
+}
+
+// Side panel with everything the file had on the issue's row (read-only), as on the Import issues of Products and
+// Vendors. `actions`: the issue's action buttons, in the footer.
+function IssuePanel({ issue, onClose, actions }: { issue: PurchaseIssue; onClose: () => void; actions?: ReactNode }) {
+  const text = (value: string | null | undefined, format?: "date" | "qty" | "money") => {
+    if (value === null || value === undefined || value === "") return null;
+    if (format === "date") return formatDate(value);
+    if (format === "qty") return `${formatQty(value)} pcs`;
+    if (format === "money") return formatQty(value);
+    return value;
+  };
+  return (
+    <Sheet open onClose={onClose} title={`Excel row ${issue.excel_row ?? "—"}`} description={`${FILE_KIND[issue.kind]} · ${issue.filename}`}
+           icon={<AlertIcon size={18} />} footer={actions && <span className="flex flex-wrap justify-end gap-2">{actions}</span>}>
+      <div className="space-y-4">
+        <Alert tone="warning" title={KIND_LABEL[issue.reason_kind]}><span className="whitespace-pre-line">{issue.reason}</span></Alert>
+        {issue.status !== "open" && (
+          <p className="rounded-lg border border-line bg-white px-5 py-3 text-sm text-ink shadow-card">
+            <b>{STATUS_LABEL[issue.status]}</b> {formatDateTime(issue.resolved_at)} by {issue.resolved_by ?? "—"}
+            {issue.resolution ? <span className="text-ink-muted"> · {RESOLUTION[issue.resolution] ?? issue.resolution}</span> : null}
+          </p>
+        )}
+        <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
+          <h3 className="border-b border-neutral-100 px-5 py-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">Data from the file</h3>
+          <dl className="divide-y divide-neutral-100">
+            {FILE_FIELDS[issue.kind].map((f) => (
+              <div key={f.key} className="grid gap-1 px-5 py-2.5 text-sm sm:grid-cols-[12rem_1fr] sm:gap-4">
+                <dt className="text-ink-muted">{f.label}</dt>
+                <dd className="whitespace-pre-line break-words text-ink">{text(issue.row_data[f.key], f.format) ?? dash}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        <p className="text-xs text-ink-muted">
+          {issue.business.toUpperCase()} · uploaded {formatDateTime(issue.uploaded_at)} by {issue.uploaded_by ?? "—"}.
+        </p>
+      </div>
+    </Sheet>
   );
 }
 
