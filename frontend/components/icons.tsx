@@ -54,6 +54,10 @@ export const SettingsIcon = (p: IconProps) => (
 export const FileIcon = (p: IconProps) => (
   <Icon {...p}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h4" /></Icon>
 );
+// A page with a magnifier: requests for quotation (RFQs).
+export const FileSearchIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4" /><path d="M14 3v5h5v3" /><circle cx="16" cy="16" r="3" /><path d="m21 21-2.8-2.8" /></Icon>
+);
 export const CheckIcon = (p: IconProps) => (
   <Icon {...p}><path d="M20 6 9 17l-5-5" /></Icon>
 );

@@ -62,6 +62,10 @@ class SecurePortalSyncJob < ApplicationJob
     elsif results.any? { |r| r[:status] == "failed" }
       PortalAlerts.failed(results: results)
     end
+
+    # The RFQ list right after, on the session just signed in (no second password or OTP), when turned on
+    # (RFQ_IN_DAILY_SYNC=true in .env; off: the RFQ sync is run by hand from the RFQs page). Not after a failed sign-in.
+    RfqSyncJob.perform_now("schedule") if trigger == "schedule" && failure.nil? && AppConfig.rfq_in_daily_sync?
   end
 
   private

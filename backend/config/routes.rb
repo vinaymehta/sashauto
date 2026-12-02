@@ -142,5 +142,28 @@ Rails.application.routes.draw do
     resources :product_conflicts, only: [] do
       post :resolve, on: :member
     end
+    # RFQs (only users with RFQ access): the JDSN RFQ list, uploading a dump, the RFQ sync and its SMS OTP.
+    # Commodity letters for new SASH part numbers (RFQs page, users with RFQ access).
+    resources :rfq_commodities, only: %i[index create update destroy]
+    resources :rfqs, only: %i[index show update] do
+      member do
+        post :details
+        post :request_drawing
+        post :cancel_request
+        get :line_items
+        get "drawings/:drawing_id", action: :drawing, as: :drawing
+        get :sheet
+        patch "lines/:line_id", action: :update_line, as: :line
+        get "lines/:line_id/image", action: :line_image, as: :line_image
+        post :shop_lookup
+        get :working_sheet
+      end
+      collection do
+        post :import
+        get :sync, action: :sync_status
+        post :sync
+        post "sync/otp", action: :otp
+      end
+    end
   end
 end

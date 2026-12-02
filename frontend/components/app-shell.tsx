@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DashboardIcon, FileIcon, HelpIcon, MenuIcon, TableIcon, TruckIcon, UsersIcon, SettingsIcon } from "./icons";
+import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DashboardIcon, FileIcon, FileSearchIcon, HelpIcon, MenuIcon, TableIcon, TruckIcon, UsersIcon, SettingsIcon } from "./icons";
 import { BrandLogo } from "./brand-logo";
 import { BusinessProvider, useBusiness } from "./business-switch";
 import { ChangePasswordForm } from "./users/change-password-form";
@@ -20,17 +20,21 @@ import { UserMenu } from "./user-menu";
 
 // Each page's section (Users → a user → Permissions); Users itself is for admins only; Help is for everyone (it shows
 // each user the topics of their sections).
-const NAV: { href: string; label: string; icon: typeof DashboardIcon; match: (p: string) => boolean; section?: Section; everyone?: boolean }[] = [
+// RFQs is for the users given RFQ access only (Users → Permissions), admins included only when ticked: Deere RFQ data
+// must not be visible to anyone else.
+const NAV: { href: string; label: string; icon: typeof DashboardIcon; match: (p: string) => boolean; section?: Section; everyone?: boolean; rfq?: boolean }[] = [
   { href: "/", label: "Dashboard", icon: DashboardIcon, match: (p: string) => p === "/", section: "dashboard" },
   { href: "/orders", label: "Orders", icon: TableIcon, match: (p: string) => p.startsWith("/orders") || p.startsWith("/uploads"), section: "orders" },
   { href: "/products", label: "Products", icon: BoxIcon, match: (p: string) => p.startsWith("/products"), section: "products" },
   { href: "/purchase-orders", label: "Purchase orders", icon: FileIcon, match: (p: string) => p.startsWith("/purchase-orders"), section: "orders" },
   { href: "/vendors", label: "Vendors", icon: TruckIcon, match: (p: string) => p.startsWith("/vendors"), section: "vendors" },
+  { href: "/rfqs", label: "RFQs", icon: FileSearchIcon, match: (p: string) => p.startsWith("/rfqs"), rfq: true },
   { href: "/users", label: "Users", icon: UsersIcon, match: (p: string) => p.startsWith("/users") },
   { href: "/settings", label: "Admin Settings", icon: SettingsIcon, match: (p: string) => p.startsWith("/settings"), section: "settings" },
   { href: "/help", label: "Help", icon: HelpIcon, match: (p: string) => p.startsWith("/help"), everyone: true },
 ];
-const allowed = (user: User, item: (typeof NAV)[number]) => (item.everyone ? true : item.section ? can(user, item.section) : user.role === "admin");
+const allowed = (user: User, item: (typeof NAV)[number]) =>
+  item.everyone ? true : item.rfq ? user.rfq_access : item.section ? can(user, item.section) : user.role === "admin";
 
 // The desktop sidebar folds to an icon rail; the choice is remembered in this browser, expanded until folded.
 // Read after hydration (the server renders it expanded), so the first paint always matches.

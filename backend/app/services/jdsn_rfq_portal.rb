@@ -1,0 +1,426 @@
+# The RFQ part of JDSN, screen by screen as the SOP describes it, in the same sign-in as the order sync (SecurePortal:
+# saved session, password and SMS OTP when Deere asks).
+#
+# Part A, the RFQ dump of each SASH entity (#download_dumps):
+#   1-2. jdsn.deere.com home → Cost dropdown → "JDSN Collaboration - Quote"
+#   4.   "Launch Application" (opens in a new tab)
+#   5.   Main Menu → "Quote Search / Work Queue"
+#   6.   "By RFQ" tab → Supplier = the entity (every other field left as it is: Quote Status Open)
+#   7-8. Search → Table Options → Excel Download
+#
+# Part B, one RFQ (#fetch_rfq): the RFQ found by its number (By RFQ → RFQ Number → Search) and opened → "Download to
+# Excel" (the Quote Line Items file) → each Quote # opens its pop-up: its fields are read and every file under Attached
+# Files is downloaded (the Deere drawings). A quote line with no attached file has no drawing.
+#
+# JDSN is read-only for this code (SOP section 1): it clicks only the controls above, found by their visible text, and
+# refuses to click anything named in FORBIDDEN (Submit, Save, Paste from Excel, Choose File, No-Quote) wherever it is.
+# It types only in the sign-in form and in the RFQ Number search field. The one write the SOP allows is the "no drawing"
+# comment (Part B step 6): #fetch_rfq posts it only on the quote lines it is given (each confirmed by an RFQ user,
+# RfqLine#comment_status "queued"), and only when the line still has no attached file and no such comment yet; the Save
+# it clicks is the pop-up's own (#post_no_drawing_comment), never the Bulk Quote page's.
+#
+#   JdsnRfqPortal.session do |portal|
+#     portal.download_dumps(%w[india inc])                 # => { "india" => path, "inc" => path }; #errors
+#     portal.fetch_rfq("india", "721454", comment_on: [])  # => { line_items_path:, lines: [...] }
+#   end
+class JdsnRfqPortal < SecurePortal
+  HOME_URL = "https://jdsn.deere.com/".freeze
+  # Where the dumps and RFQ files land: outside public/ (Deere data), kept.
+  DUMP_DIR = Rails.root.join("storage", "jdsn_rfq_dumps").to_s
+  DETAILS_DIR = Rails.root.join("storage", "jdsn_rfq_files").to_s
+  # Controls that write to JDSN. Never clicked (SOP: "Never click Submit, Save on the Bulk Quote page, Paste from Excel,
+  # How to "No-Quote" a Part, or Choose File").
+  FORBIDDEN = /\A\s*(submit|save|save comment|paste from excel|choose file|browse|upload|.*no-quote.*|no quote)\s*\z/i
+  # What a clickable control is, for click_text: links, buttons, inputs, tabs and menu items.
+  CLICKABLE = "self::a or self::button or self::input or self::li or self::span or self::label or self::div or self::td".freeze
+  STEP_TIMEOUT = 30
+  # The comment the SOP has typed on a quote line without a drawing (Part B step 6), exactly.
+  NO_DRAWING_COMMENT = "No drawing available, please share drawing for quotation purposes".freeze
+
+  # Signs in, opens Quote Search, yields the portal and always closes the browser.
+  def self.session
+    portal = new
+    portal.start
+    yield portal
+  ensure
+    portal&.quit
+  end
+
+  def initialize
+    super
+    @download_to = DUMP_DIR
+  end
+
+  def start
+    ensure_logged_in
+    sign_in_to_jdsn
+    open_quote_search
+  end
+
+  def quit
+    @driver.quit
+  end
+
+  # Part A for each entity: { entity => saved file }; an entity whose download failed is left out (#errors says why).
+  def download_dumps(entities = Rfq::ENTITY_KEYS)
+    entities.each_with_object({}) do |entity, files|
+      files[entity] = download_dump(entity)
+    rescue StandardError => e
+      @errors[entity] = "Download failed: #{e.message.lines.first&.strip}"
+      puts "[jdsn_rfq] #{entity}: download failed (#{e.class}: #{e.message.lines.first&.strip})"
+    end
+  end
+
+  # Part B for one RFQ. `comment_on`: quote numbers to post the no-drawing comment on. Returns
+  #   { line_items_path:, line_items_error:, lines: [{ quote_number:, fields: { label => value }, attachments: [{ name:, path: } | { name:, error: }],
+  #                                                    comment: "posted" | "already" | "has_drawing" | nil, comment_error: }] }
+  def fetch_rfq(entity, rfq_number, comment_on: [])
+    dir = File.join(DETAILS_DIR, "#{entity}-#{rfq_number}-#{Time.now.strftime('%Y%m%d%H%M%S')}")
+    FileUtils.mkdir_p(dir)
+    search_rfq(entity, rfq_number)
+    step("open RFQ #{rfq_number}") { click_text(rfq_number, links_only: true) }
+
+    result = { lines: [] }
+    begin
+      path = download_file(dir) { step("Download to Excel") { click_text("Download to Excel") } }
+      result[:line_items_path] = rename_in(path, "RFQ #{rfq_number} Quote Line Items#{File.extname(path).presence || '.xlsx'}")
+    rescue StandardError => e
+      result[:line_items_error] = e.message.lines.first&.strip
+    end
+
+    quote_numbers = step("Quote # list") { quote_links }
+    raise "RFQ #{rfq_number}: no Quote # on the Bulk Quote page" if quote_numbers.empty?
+
+    quote_numbers.each do |quote|
+      result[:lines] << read_line(quote, dir, comment: comment_on.include?(quote))
+    end
+    result
+  end
+
+  private
+
+  def target_url
+    HOME_URL
+  end
+
+  def download_dir
+    @download_to
+  end
+
+  # jdsn.deere.com shows its public home page (Sign In, no Cost menu) until it is signed in, even with a valid Deere
+  # sign-in: Sign In there, which the saved session usually completes at once; a password or SMS OTP page that shows is
+  # handled as for the order sync (SecurePortal#login / #verify_otp).
+  def sign_in_to_jdsn
+    open_page(HOME_URL)
+    return unless jdsn_signed_out?
+
+    puts "[jdsn_rfq] JDSN shows Sign In: signing in"
+    step("Sign In") { click_text("Sign In") }
+    sleep 5
+    if login_form?
+      login # types the password, then goes back to JDSN's home: Sign In again to reach the SMS OTP page, if Deere asks
+      if jdsn_signed_out?
+        step("Sign In after the password") { click_text("Sign In") }
+        sleep 5
+      end
+    end
+    verify_otp if otp_form?
+    open_page(HOME_URL) unless @driver.current_url.start_with?(HOME_URL)
+    raise "JDSN still shows Sign In after signing in (on #{@driver.current_url})" if jdsn_signed_out?
+
+    @session_store.capture_storage(@driver)
+    @session_store.save(@driver) # keep the JDSN sign-in for the next run
+  end
+
+  def jdsn_signed_out?
+    @driver.find_elements(xpath: "//*[(self::a or self::button) and normalize-space(.)='Sign In']").any?(&:displayed?)
+  end
+
+  # Part A steps 1 to 5, then the By RFQ tab.
+  def open_quote_search
+    open_page(HOME_URL) unless @driver.current_url.start_with?(HOME_URL)
+    step("Cost dropdown") { click_text("Cost") }
+    step("JDSN Collaboration - Quote") { click_text("JDSN Collaboration - Quote") }
+    step("Launch Application") { click_text("Launch Application", new_window: true) }
+    step("Quote Search / Work Queue") { click_text("Quote Search / Work Queue", new_window: true) }
+    step("By RFQ tab") { click_text("By RFQ") }
+  end
+
+  # Part A steps 6 to 8 for one entity. Returns the saved file.
+  def download_dump(entity)
+    choose_supplier(entity)
+    step("RFQ Number left empty") { fill_rfq_number("") }
+    step("Search") { click_text("Search") }
+    step("Table Options") { click_text("Table Options") }
+    path = download_file(DUMP_DIR) { step("Excel Download") { click_text("Excel Download") } }
+    label = entity == "india" ? "SASH India" : "SASH Inc"
+    path = rename_in(path, "JDSN RFQ Dump - #{label} - #{ist_now.strftime('%Y-%m-%d %H%M')}#{File.extname(path).presence || '.xlsx'}")
+    puts "[jdsn_rfq] #{entity}: downloaded #{path} (#{File.size(path)} bytes)"
+    path
+  end
+
+  # Back to Quote Search (the Collab Navigation link), By RFQ, the entity, this RFQ Number, Search.
+  def search_rfq(entity, rfq_number)
+    step("Quote Search / Work Queue") { click_text("Quote Search / Work Queue", new_window: true) }
+    choose_supplier(entity)
+    step("RFQ Number #{rfq_number}") { fill_rfq_number(rfq_number) }
+    step("Search") { click_text("Search") }
+  end
+
+  def choose_supplier(entity)
+    code = Rfq::ENTITIES.fetch(entity)[:code]
+    step("By RFQ tab") { click_text("By RFQ") }
+    step("Supplier #{code}") do
+      select_el = supplier_select(code)
+      option = Selenium::WebDriver::Support::Select.new(select_el).options.find { |o| option_label(o).include?(code) }
+      unless Selenium::WebDriver::Support::Select.new(select_el).first_selected_option == option
+        choose_option(select_el, option.attribute("value")) # the page may reload the form for the supplier
+        settle
+      end
+    end
+  end
+
+  # The RFQ Number field of the By RFQ form (a search field: typing in it changes nothing in JDSN).
+  def fill_rfq_number(value)
+    input = @driver.find_elements(xpath: "//*[normalize-space(text())='RFQ Number']/following::input[not(@type) or @type='text'][1]").find(&:displayed?)
+    raise "no RFQ Number field on the page" unless input
+
+    input.clear
+    input.send_keys(value) if value.present?
+  end
+
+  # The Quote # links of the Bulk Quote page's grid.
+  def quote_links
+    table = @driver.find_elements(xpath: "//table[.//*[normalize-space(.)='Quote #']]").select(&:displayed?).last
+    raise "no grid with a Quote # column" unless table
+
+    table.find_elements(xpath: ".//a").map { |a| a.attribute("textContent").to_s.squish }.select { |t| t.match?(/\A\d{4,}\z/) }.uniq
+  end
+
+  # Part B steps 3 to 7 for one quote line: open its pop-up, read it, download its attached files, post the comment
+  # when asked, close it.
+  def read_line(quote, dir, comment:)
+    line = { quote_number: quote, attachments: [] }
+    step("Quote # #{quote}") { click_text(quote, links_only: true) }
+    box = step("pop-up of #{quote}") { popup }
+    line[:fields] = read_fields(box)
+    names = attachment_names(box)
+    names.each do |name|
+      path = download_file(dir) { click_attachment(name) }
+      line[:attachments] << { name: name, path: path }
+    rescue StandardError => e
+      line[:attachments] << { name: name, error: e.message.lines.first&.strip }
+    end
+    if comment
+      begin
+        line[:comment] = post_no_drawing_comment(quote, names)
+      rescue StandardError => e
+        line[:comment_error] = e.message.lines.first&.strip
+      end
+    end
+    close_popup
+    line
+  ensure
+    @driver.switch_to.default_content
+  end
+
+  # The quote line pop-up: the deepest visible box whose visible text has its Quote Line Item, Attached Files and
+  # Comments sections, in the page or in an iframe (the driver is left in that frame).
+  def popup
+    found = nil
+    Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+      @driver.switch_to.default_content
+      found = popup_in_page
+      found ||= @driver.find_elements(css: "iframe").select(&:displayed?).lazy.filter_map do |frame|
+        @driver.switch_to.frame(frame)
+        popup_in_page.tap { |el| @driver.switch_to.default_content unless el }
+      end.first
+    end
+    found
+  end
+
+  # Text that is in the page but hidden (other quote lines' pop-ups) does not count: only what innerText shows.
+  def popup_in_page
+    xpath = "//*[(self::div or self::form or self::section or self::table) and contains(normalize-space(.), 'Quote Line Item') " \
+            "and contains(normalize-space(.), 'Attached Files') and contains(normalize-space(.), 'Comments')]"
+    @driver.find_elements(xpath: xpath).select do |el|
+      el.displayed? && (text = el.attribute("innerText").to_s).include?("Quote Line Item") && text.include?("Attached Files") && text.include?("Comments")
+    end.last
+  end
+
+  # Label → value of every two-cell row of the pop-up (Part Number, Rev, Description; Estimated Annual Usage; Assigned
+  # Buyer; Order (release) Quantity …): the first value of a label wins.
+  def read_fields(box)
+    box.find_elements(xpath: ".//tr[count(td) >= 2]").each_with_object({}) do |tr, fields|
+      cells = tr.find_elements(xpath: "./td")
+      label = cells[0].attribute("innerText").to_s.squish.delete_suffix(":")
+      next if label.empty? || label.length > 80 || fields.key?(label)
+
+      fields[label] = cells[1].attribute("innerText").to_s.strip.gsub(/[ \t]+/, " ")
+    end
+  end
+
+  # The file names listed under Attached Files (links; never the Choose File button next to them).
+  def attachment_names(box)
+    section = attachment_section(box) or return []
+    section.find_elements(xpath: ".//a").filter_map do |a|
+      name = a.attribute("textContent").to_s.squish
+      name if name.present? && !name.match?(FORBIDDEN) && !name.casecmp?("Choose File") && a.displayed?
+    end.uniq
+  end
+
+  def attachment_section(box)
+    box.find_elements(xpath: ".//*[(self::fieldset or self::div or self::section or self::table or self::td) and " \
+                             ".//*[normalize-space(text())='Attached Files'] and not(contains(normalize-space(.), 'Add Comments'))]").last
+  end
+
+  def click_attachment(name)
+    link = attachment_section(popup)&.find_elements(xpath: ".//a")&.find { |a| a.attribute("textContent").to_s.squish == name }
+    raise "attached file #{name} is no longer listed" unless link
+
+    link.click
+  end
+
+  # Part B step 6, the one write: on a quote line with no attached file, types the SOP's comment in Add Comments and
+  # clicks the pop-up's Save, then opens the line again to see the comment there. Skipped when the line has a file now
+  # ("has_drawing") or already has this comment ("already").
+  def post_no_drawing_comment(quote, attachments)
+    return "has_drawing" if attachments.any?
+
+    box = popup
+    return "already" if box.attribute("innerText").to_s.include?(NO_DRAWING_COMMENT)
+
+    area = box.find_elements(css: "textarea").find(&:displayed?) or raise "no Add Comments box in the pop-up"
+    save = box.find_elements(xpath: ".//*[(self::input or self::button or self::a) and (normalize-space(.)='Save' or normalize-space(@value)='Save')]")
+              .select(&:displayed?).last or raise "no Save button in the pop-up"
+    area.clear
+    area.send_keys(NO_DRAWING_COMMENT)
+    puts "[jdsn_rfq] quote #{quote}: posting the no-drawing comment"
+    save.click
+    @driver.switch_to.default_content
+    settle
+    close_popup if popup_open?
+    step("check the comment on #{quote}") { click_text(quote, links_only: true) }
+    raise "the comment is not on quote #{quote} after Save" unless popup.attribute("innerText").to_s.include?(NO_DRAWING_COMMENT)
+
+    "posted"
+  end
+
+  def popup_open?
+    @driver.switch_to.default_content
+    !popup_in_page.nil?
+  end
+
+  # The pop-up's close control (⊗ / × / an element titled Close), else Escape.
+  def close_popup
+    @driver.switch_to.default_content
+    close = @driver.find_elements(xpath: "//*[(@title or @aria-label) and (contains(translate(@title,'CLOSE','close'),'close') or " \
+                                         "contains(translate(@aria-label,'CLOSE','close'),'close'))] | //*[self::a or self::button or self::span][normalize-space(.)='×' or normalize-space(.)='⊗']")
+                   .select(&:displayed?).last
+    close ? close.click : @driver.action.send_keys(:escape).perform
+    Selenium::WebDriver::Wait.new(timeout: 10).until { !popup_open? }
+  rescue Selenium::WebDriver::Error::TimeoutError
+    raise "the quote line pop-up did not close"
+  end
+
+  # Runs the block (a click that downloads) and waits for the file in `dir`; returns its path.
+  def download_file(dir)
+    FileUtils.mkdir_p(dir)
+    @download_to = dir
+    clicked_at = Time.now - 1
+    @driver.execute_cdp("Browser.setDownloadBehavior", behavior: "allow", downloadPath: dir)
+    yield
+    wait_for_download(clicked_at)
+  end
+
+  # Runs one SOP step; a failure names the step and the page it was on, so a JDSN screen that changed is found at once.
+  def step(name)
+    yield
+  rescue StandardError => e
+    raise e.class, "JDSN step \"#{name}\" failed on #{@driver.current_url}: #{e.message.lines.first&.strip}"
+  end
+
+  # Clicks the visible control whose text (or an input's value) is `text`, icons and arrows aside ("Table Options ▾"),
+  # waiting up to STEP_TIMEOUT for it; the deepest one when a wrapper has the same text. `links_only`: only a link (an
+  # RFQ or Quote # number, never the search field holding it). `new_window`: the click may open a new tab (Launch
+  # Application): the driver moves to it.
+  def click_text(text, new_window: false, links_only: false)
+    raise ArgumentError, "refusing to click \"#{text}\": it writes to JDSN" if text.match?(FORBIDDEN)
+
+    literal = xpath_literal(text)
+    kinds = links_only ? "self::a" : CLICKABLE
+    xpath = "//*[(#{kinds}) and (contains(normalize-space(.), #{literal}) or normalize-space(@value)=#{literal})]"
+    element = nil
+    Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+      element = @driver.find_elements(xpath: xpath).select { |e| e.displayed? && control_label(e) == text }.last
+    end
+    label = control_label(element)
+    raise ArgumentError, "refusing to click \"#{label}\": it writes to JDSN" if label.match?(FORBIDDEN)
+
+    windows = @driver.window_handles
+    @driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+    begin
+      element.click
+    rescue Selenium::WebDriver::Error::ElementClickInterceptedError, Selenium::WebDriver::Error::ElementNotInteractableError
+      @driver.execute_script("arguments[0].click();", element)
+    end
+    switch_to_new_window(windows) if new_window
+    settle
+  end
+
+  # After a click that may open a tab: the newest tab, when one opened within a few seconds.
+  def switch_to_new_window(before)
+    opened = nil
+    begin
+      Selenium::WebDriver::Wait.new(timeout: 5).until { (opened = @driver.window_handles - before).any? }
+    rescue Selenium::WebDriver::Error::TimeoutError
+      return # it opened in the same tab
+    end
+    @driver.switch_to.window(opened.last)
+  end
+
+  def settle
+    @wait.until { @driver.execute_script("return document.readyState") == "complete" }
+    sleep 2 # the JDSN pages still build their forms and tables after readyState
+  end
+
+  # The Supplier dropdown of the By RFQ form: the visible <select> with an option for this supplier code (the By Part
+  # form has one too, hidden while By RFQ is open).
+  def supplier_select(code)
+    selects = @driver.find_elements(css: "select").select do |s|
+      Selenium::WebDriver::Support::Select.new(s).options.any? { |o| option_label(o).include?(code) }
+    end
+    raise "no Supplier dropdown with #{code} on the page" if selects.empty?
+
+    selects.find(&:displayed?) || selects.first
+  end
+
+  def option_label(option)
+    "#{option.attribute('value')} #{option.attribute('textContent')}".squish
+  end
+
+  # Renames a download in its folder (a "-ab12" suffix when the name is taken); returns the new path.
+  def rename_in(path, name)
+    target = File.join(File.dirname(path), name.tr("/\\", "--"))
+    target = target.sub(/(\.\w+)?\z/) { "-#{SecureRandom.hex(2)}#{Regexp.last_match(1)}" } if File.exist?(target) && target != path
+    File.rename(path, target)
+    target
+  end
+
+  def ist_now
+    Time.find_zone!(AppConfig.ageing_time_zone).now
+  end
+
+  # A control's text as a person reads it: an input's value, else its text without icon and arrow characters.
+  def control_label(element)
+    raw = element.tag_name == "input" ? element.attribute("value") : element.attribute("textContent")
+    raw.to_s.gsub(%r{[^\p{L}\p{N}\s\-/&.,()'"!:]}, "").squish
+  end
+
+  def xpath_literal(text)
+    return "'#{text}'" unless text.include?("'")
+    return "\"#{text}\"" unless text.include?('"')
+
+    "concat('#{text.gsub("'", "', \"'\", '")}')"
+  end
+end

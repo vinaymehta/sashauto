@@ -67,6 +67,12 @@ class DeereShopImages
     raise
   end
 
+  # The shop's search result for a part (its data: id, url, description, image_url), or nil when the shop does not list
+  # it. Also used for the RFQ working sheets (Rfqs::ShopLookup).
+  def find(part_number)
+    find_part(search_term(part_number))
+  end
+
   # JXAL117012 → AL117012; a part number without JX is searched as it is.
   def search_term(part_number)
     part_number.to_s.strip.sub(/\AJX/i, "")

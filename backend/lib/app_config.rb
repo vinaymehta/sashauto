@@ -170,6 +170,12 @@ module AppConfig
   # DTP = SASH Autotech, Inc. - Wood Dale, IL; GMBH = SASH AUTOTECH PVT LIMITED - FARIDABAD.
   PORTAL_SUPPLIERS = { "dtp" => "0000383803", "gmbh" => "0000372699" }.freeze
 
+  # Run the RFQ sync (RfqSyncJob) right after the 08:00 order sync, on its session. Off unless RFQ_IN_DAILY_SYNC=true:
+  # until then the RFQ sync is run by hand from the RFQs page.
+  def rfq_in_daily_sync?
+    env("RFQ_IN_DAILY_SYNC").to_s.strip.casecmp?("true")
+  end
+
   def portal_supplier(business)
     setting("PORTAL_SUPPLIER_#{business.to_s.upcase}", PORTAL_SUPPLIERS[business.to_s])
   end

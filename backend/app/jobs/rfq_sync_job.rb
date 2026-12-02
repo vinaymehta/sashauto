@@ -1,0 +1,116 @@
+# The RFQ sync, in one Deere sign-in (JdsnRfqPortal):
+#
+# 1. Part A: the RFQ dump of SASH India and SASH Inc into the RFQ list (Rfqs::DumpImport): new RFQs, changed due dates,
+#    RFQs no longer listed. Left out when only some RFQs were asked for (`only`).
+# 2. Part B: the quote lines and drawings of the RFQs that need them (Rfqs::DetailsImport), at most MAX_DETAILS per run
+#    and DETAILS_BUDGET of time: first the RFQs with a confirmed "no drawing" comment to post, then open RFQs not read
+#    yet (SOP: "Do this only for all open RFQs in the dump"). An RFQ already read is read again only when an RFQ user
+#    asks (Read again from JDSN, `only`). With `only`: those RFQs (and any with a comment to post).
+#
+# Run by hand for now: Sync from JDSN on the RFQs page, Get details / Read again from JDSN on an RFQ (`only`), and
+# Confirm and post of a "no drawing" comment. No schedule of its own; with RFQ_IN_DAILY_SYNC=true (.env) it also runs
+# right after the 08:00 order sync (SecurePortalSyncJob), on the session that sync just signed in with. One Deere
+# sign-in at a time: it takes the order sync's lock (PortalSync); a run that finds it taken fails with a message to try
+# again (a confirmed comment then waits for the next run). When Deere asks for the SMS OTP, the RFQs page and the John
+# Deere sync popup show the OTP box (OtpHandoff). The Deere shop photos and links are not looked up here: only by
+# "Look up images and links" on a working sheet (RfqShopLookupJob).
+class RfqSyncJob < ApplicationJob
+  # Not retried: each retry would sign in to Deere again (and could send another SMS). The next run tries again.
+  sidekiq_options retry: false
+
+  MAX_DETAILS = 20
+  DETAILS_BUDGET = 35.minutes
+
+  # `only`: ids of the RFQs to read (no dumps).
+  def perform(trigger = "schedule", user_id = nil, only = nil)
+    by = user_id && User.find_by(id: user_id)&.name
+    token = SecureRandom.hex(8)
+    unless PortalSync.lock(token)
+      RfqSync.write(trigger: trigger, by: by, state: "failed", finished_at: Time.current, results: [], details: [],
+                    error: "Another Deere sync was running. Try again in a few minutes.")
+      return
+    end
+
+    @run = { trigger: trigger, by: by, started_at: Time.current, scope: only ? "details" : "full" }
+    @results = []
+    @details = []
+    RfqSync.write(@run.merge(state: "running"))
+    error = nil
+    failure = nil
+    finished = false
+    begin
+      JdsnRfqPortal.session do |portal|
+        dumps(portal) unless only
+        details(portal, only)
+      end
+      finished = true
+    rescue OtpHandoff::TimedOut => e
+      error = e.message
+    rescue StandardError => e
+      error = e.is_a?(SecurePortal::OtpRejected) ? e.message : "#{e.class}: #{e.message.lines.first&.strip}"
+      failure = e
+    ensure
+      error ||= "Stopped before it finished." unless finished # Sidekiq shutting down
+      RfqSync.write(@run.merge(state: error ? "failed" : "done", finished_at: Time.current, results: @results, details: @details, error: error))
+      PortalSync.unlock(token)
+    end
+    raise failure if failure
+  end
+
+  private
+
+  def dumps(portal)
+    files = portal.download_dumps(Rfq::ENTITY_KEYS)
+    @results = Rfq::ENTITY_KEYS.map do |entity|
+      files[entity] ? import(files[entity], entity) : { entity: entity, status: "failed", message: portal.errors[entity] || "Download failed." }
+    end
+    progress
+  end
+
+  def details(portal, only)
+    deadline = Time.current + DETAILS_BUDGET
+    targets = targets(only)
+    targets.each_with_index do |rfq, i|
+      if Time.current > deadline
+        @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "skipped", message: "Out of time: read at the next sync." }
+        next
+      end
+      progress("Reading RFQ #{rfq.rfq_number} (#{i + 1} of #{targets.size})")
+      queued = rfq.lines.where(comment_status: "queued").pluck(:quote_number)
+      begin
+        Rfqs::DetailsImport.call(rfq, portal.fetch_rfq(rfq.entity, rfq.rfq_number, comment_on: queued))
+        lines = rfq.lines.listed
+        @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "read", lines: lines.count,
+                      drawings: RfqDrawing.where(rfq_line: lines).count, without_drawing: lines.where(drawing_status: "none").count,
+                      comments_posted: rfq.lines.where(quote_number: queued, comment_status: "posted").count, message: rfq.details_error }
+      rescue StandardError => e
+        message = e.message.lines.first&.strip
+        rfq.update_columns(details_error: message.to_s.first(2000), updated_at: Time.current)
+        @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "failed", message: message }
+        Rails.logger.warn("[jdsn_rfq] RFQ #{rfq.rfq_number}: #{e.class}: #{message}")
+      end
+    end
+    progress
+  end
+
+  # The RFQs to read this run, in order (see the class comment).
+  def targets(only)
+    with_comments = Rfq.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
+    return (with_comments + Rfq.where(id: only).order(:due_date).to_a).uniq if only
+
+    never = Rfq.open.where(details_synced_at: nil).order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
+    (with_comments + never).uniq.first(MAX_DETAILS)
+  end
+
+  def progress(step = nil)
+    RfqSync.write(@run.merge(state: "running", step: step, results: @results, details: @details))
+  end
+
+  def import(path, entity)
+    dump = Rfqs::DumpImport.call(path: path, filename: File.basename(path), entity: entity, source: "jdsn")
+    { entity: entity, status: "imported", dump_id: dump.id, file: dump.original_filename, rfqs: dump.rfqs_count,
+      new: dump.new_count, due_changed: dump.due_changed_count, closed: dump.closed_count }
+  rescue Rfqs::DumpImport::InvalidFile, ActiveRecord::ActiveRecordError => e
+    { entity: entity, status: "failed", file: File.basename(path), message: e.message.lines.first&.strip }
+  end
+end

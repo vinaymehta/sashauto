@@ -86,7 +86,7 @@ class SecurePortal
   # step the site still asks for: password login, SMS OTP, or neither.
   def ensure_logged_in
     restored = @session_store.restore(@driver)
-    open_page(TARGET_URL)
+    open_page(target_url)
     puts restored ? "Restored saved session" : "No saved session, logging in from scratch"
 
     # Not clearing the saved session here on purpose: the SSO session may have
@@ -122,7 +122,7 @@ class SecurePortal
     puts "First title: -> #{@driver.title}"
     @session_store.capture_storage(@driver)
     @session_store.save(@driver) # keep the SSO session even if the OTP step below times out
-    open_page(TARGET_URL)
+    open_page(target_url)
     sleep 3
     puts "Second title: -> #{@driver.title}"
     @session_store.capture_storage(@driver)
@@ -151,7 +151,7 @@ class SecurePortal
 
     @session_store.capture_storage(@driver)
     @session_store.save(@driver) # this is what persists the 30-day device-trust cookie
-    open_page(TARGET_URL) unless @driver.current_url.start_with?(TARGET_URL)
+    open_page(target_url) unless @driver.current_url.start_with?(target_url)
   end
 
   def logged_in?
@@ -159,6 +159,16 @@ class SecurePortal
   end
 
   private
+
+  # The page the sign-in steps open and come back to, and the folder downloads land in: JdsnRfqPortal (the RFQ list)
+  # gives its own.
+  def target_url
+    TARGET_URL
+  end
+
+  def download_dir
+    DOWNLOAD_DIR
+  end
 
   def enter_otp(code)
     input = @driver.find_elements(css: OTP_INPUT_CSS).find(&:displayed?)
@@ -244,7 +254,7 @@ class SecurePortal
   def wait_for_download(since)
     deadline = Time.now + DOWNLOAD_TIMEOUT
     loop do
-      files = Dir.glob(File.join(DOWNLOAD_DIR, '*')).select { |f| File.mtime(f) >= since }
+      files = Dir.glob(File.join(download_dir, '*')).select { |f| File.mtime(f) >= since }
       done = files.reject { |f| f.end_with?('.crdownload', '.tmp') || File.basename(f).start_with?('.') }
       return done.max_by { |f| File.mtime(f) } if done.any? && files.none? { |f| f.end_with?('.crdownload') }
       raise "SecurePortal: Excel download didn't finish within #{DOWNLOAD_TIMEOUT}s" if Time.now > deadline

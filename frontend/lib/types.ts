@@ -14,6 +14,7 @@ export interface User {
   orders_columns: string[] | null; // keys of the Orders table columns this user shows (null: not chosen, the default ones)
   table_columns: Record<string, string[]>; // keys of the columns this user shows in each other table, by table name (a table not in it: the default ones)
   deere_sync_alerts: boolean; // gets the John Deere sync popup, bell items and emails (ticked in Users → Permissions, admins too)
+  rfq_access: boolean; // sees the RFQs page (only the people the RFQ SOP names; admins only when ticked)
 }
 
 // Response of creating a user or resetting a password. When the email could not be sent, the password is
@@ -1023,3 +1024,150 @@ export interface HelpTopic {
   video: HelpVideo | null;
 }
 export interface HelpResponse { data: HelpTopic[] }
+
+// RFQs page: one John Deere RFQ of a SASH entity from the JDSN RFQ dumps, with SASH's tracker columns.
+export type RfqEntity = "india" | "inc";
+export interface Rfq {
+  id: number;
+  entity: RfqEntity;
+  entity_label: string;
+  rfq_number: string;
+  description: string | null;
+  program: string | null;
+  part_numbers: string[];
+  units: string | null;
+  rfq_type: string | null;
+  request_purpose: string | null;
+  quote_status: string | null;
+  due_date: string | null;
+  previous_due_date: string | null; // before the last change of the Quote Due Date
+  due_date_changed_at: string | null;
+  part_category: string | null;
+  quote_submitted: boolean;
+  quote_submitted_at: string | null;
+  quote_submitted_by: string | null;
+  open: boolean; // listed in the entity's latest dump
+  closed_at: string | null;
+  new: boolean; // first listed (or back) in the entity's latest dump
+  due_changed: boolean; // its due date changed in the entity's latest dump
+  first_seen_at: string;
+  row_data: Record<string, string | null>; // the dump's row under its own column names
+  details_synced_at: string | null; // parts and drawings last read from the RFQ in JDSN (null: not yet)
+  details_error: string | null; // what went wrong on that read
+  line_counts: { lines: number; without_drawing: number; requested: number }; // its parts: all, without drawing, comment confirmed or posted
+}
+
+// One part of an RFQ (a quote line in JDSN) with its Deere drawings and the "no drawing" comment's state.
+export interface RfqLine {
+  id: number;
+  quote_number: string;
+  part_number: string | null;
+  revision: string | null;
+  description: string | null;
+  unit: string | null;
+  eau: string | null;
+  usage: string | null;
+  moq: string | null; // Order (release) Quantity of the quote line pop-up
+  first_use_date: string | null;
+  buyer: string | null;
+  request_purpose: string | null;
+  parts_usage_type: string | null;
+  drawing_status: "unknown" | "found" | "none";
+  drawing_checked_at: string | null;
+  comment_status: "queued" | "posted" | "failed" | null; // queued: confirmed, the next JDSN run posts it
+  comment_requested_by: string | null;
+  comment_requested_at: string | null;
+  comment_posted_at: string | null;
+  comment_error: string | null;
+  popup_data: Record<string, string>;
+  drawings: { id: number; filename: string; byte_size: number; downloaded_at: string }[];
+  // Working sheet (SOP Part D / E)
+  commodity_letter: string | null;
+  commodity_manual: boolean; // the letter was chosen by an RFQ user (else from the description)
+  sash_pn: string | null;
+  sash_pn_source: "product" | "rule" | "manual" | null; // product: the part's SASH PN in Products; rule: letters + commodity + digits
+  sash_pn_note: string | null; // why there is no SASH PN yet (no / several letters fit, a clash) or a remark
+  shop_url: string | null;
+  shop_description: string | null;
+  shop_checked_at: string | null;
+  has_image: boolean;
+  online_price: string | null;
+  price_currency: string | null;
+  price_source: "deere_shop" | "rdo" | "aftermarket" | "other_country" | null;
+  price_note: string | null;
+  price_entered_by: string | null;
+  price_entered_at: string | null;
+  value: string | null; // EAU × online price, in the price's currency
+  sash_moq: string | null;
+  sash_price: string | null;
+  sash_tooling_cost: string | null;
+}
+
+export interface RfqDetail extends Rfq {
+  line_items_file: string | null;
+  comment_text: string; // the exact comment the SOP posts on a part without drawing
+  price_sources: Record<NonNullable<RfqLine["price_source"]>, string>; // in the SOP's order
+  lines: RfqLine[];
+}
+
+export interface RfqCommodity { id: number; letter: string; name: string; keywords: string[]; used: number }
+
+export interface RfqDumpInfo {
+  id: number;
+  entity: RfqEntity;
+  source: "jdsn" | "upload";
+  filename: string;
+  created_at: string;
+  uploaded_by: string | null;
+  rfqs: number;
+  new: number;
+  due_changed: number;
+  closed: number;
+}
+
+export interface RfqCounts { open: number; new: number; due_changed: number; due_soon: number; not_submitted: number; closed: number; no_drawing: number; no_details: number }
+
+export interface RfqsPage {
+  data: Rfq[];
+  meta: PageMeta & { sort: string; direction: "asc" | "desc"; counts: RfqCounts };
+  dumps: Record<RfqEntity, RfqDumpInfo | null>;
+}
+
+export interface RfqSyncResult {
+  entity: RfqEntity;
+  status: "imported" | "failed";
+  dump_id?: number;
+  file?: string;
+  rfqs?: number;
+  new?: number;
+  due_changed?: number;
+  closed?: number;
+  message?: string;
+}
+
+export interface RfqSyncDetail {
+  rfq_number: string;
+  entity: RfqEntity;
+  status: "read" | "failed" | "skipped";
+  lines?: number;
+  drawings?: number;
+  without_drawing?: number;
+  comments_posted?: number;
+  message?: string | null;
+}
+
+export interface RfqSyncStatus {
+  state: "never" | "queued" | "running" | "done" | "failed";
+  scope?: "full" | "details"; // full: both RFQ lists, then parts and drawings; details: only some RFQs' parts and drawings
+  step?: string | null; // what the running sync is doing ("Reading RFQ 721454 (2 of 5)")
+  details?: RfqSyncDetail[];
+  running: boolean;
+  trigger?: "manual" | "schedule";
+  by?: string | null;
+  requested_at?: string;
+  started_at?: string;
+  finished_at?: string;
+  results?: RfqSyncResult[];
+  error?: string | null;
+  otp?: { status: "waiting" | "submitted"; message: string; requested_at: string; expires_at?: string } | null;
+}

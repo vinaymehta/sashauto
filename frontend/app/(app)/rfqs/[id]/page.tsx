@@ -1,0 +1,302 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useState } from "react";
+import { api, ApiError } from "@/lib/api";
+import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
+import type { RfqDetail, RfqLine } from "@/lib/types";
+import { AlertIcon, ChevronLeftIcon, DownloadIcon, ImageOffIcon, PencilIcon, RefreshIcon } from "@/components/icons";
+import { useToast } from "@/components/toast";
+import { useApi } from "@/components/use-api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Alert } from "@/components/ui/feedback";
+import { PageHeader, Panel } from "@/components/ui/panel";
+import { Sheet } from "@/components/ui/sheet";
+import { TableSkeleton } from "@/components/ui/skeleton";
+import { Table, Td, Th } from "@/components/ui/table";
+
+type SheetData = { data: RfqDetail; commodities: { letter: string; name: string }[] };
+const CURRENCIES = ["USD", "EUR", "CAD", "GBP", "AUD", "BRL", "INR", "MXN", "ZAR"];
+const dash = <span className="text-ink-faint">—</span>;
+const SOURCE_SHORT: Record<NonNullable<RfqLine["price_source"]>, string> = {
+  deere_shop: "shop.deere.com", rdo: "RDO Equipment", aftermarket: "US aftermarket", other_country: "Other country",
+};
+
+// Working sheet of one RFQ (SOP Part D): one row per part with Deere PN, SASH PN (Part E), description, the Deere shop
+// photo and link, EAU, Value (EAU × online price) and SASH's MOQ / Price / Tooling Cost. The SASH PN comes from Products
+// or the rule (letters reversed + commodity letter + digits reversed); a part no letter fits waits for one to be chosen.
+// The online price is entered with where it came from, in the SOP's order; Download gives "RFQ <n> Working Sheet.xlsx".
+// Internal only: Deere PN and SASH PN side by side.
+export default function RfqWorkingSheetPage() {
+  const { id } = useParams<{ id: string }>();
+  const notify = useToast();
+  const { data, error, loading, reload } = useApi<SheetData>(`/api/rfqs/${encodeURIComponent(id)}/sheet`);
+  const rfq = data?.data;
+  const [pricing, setPricing] = useState<RfqLine | null>(null);
+  const [numbering, setNumbering] = useState<RfqLine | null>(null);
+  const [looking, setLooking] = useState(false);
+
+  async function save(line: RfqLine, body: object, done?: string) {
+    try {
+      await api.patch(`/api/rfqs/${id}/lines/${line.id}`, body);
+      if (done) notify(done);
+      reload();
+      return true;
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not save.", "error");
+      return false;
+    }
+  }
+
+  async function lookUp() {
+    setLooking(true);
+    try {
+      await api.post(`/api/rfqs/${id}/shop_lookup`, { all: true });
+      notify("Looking the parts up on the Deere shop (link, photo). This takes a few seconds per part: refresh in a moment.");
+      setTimeout(reload, 15000);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not start the lookup.", "error");
+    } finally {
+      setLooking(false);
+    }
+  }
+
+  if (error) {
+    return (<>
+      <BackLink />
+      <PageHeader title="Working sheet" />
+      <Alert title={error.status === 404 ? "RFQ not found" : "Could not load the working sheet"}>{error.message}</Alert>
+    </>);
+  }
+  const waiting = rfq?.lines.filter((l) => !l.sash_pn).length ?? 0;
+  const noPrice = rfq?.lines.filter((l) => !l.online_price).length ?? 0;
+  return (
+    <>
+      <BackLink />
+      <PageHeader title={rfq ? `Working sheet · RFQ ${rfq.rfq_number}` : "Working sheet"}
+                  description={rfq ? <>{rfq.description} · {rfq.entity_label} · due {formatDate(rfq.due_date)}</> : undefined}
+                  actions={rfq && <>
+                    <Button onClick={lookUp} disabled={looking || rfq.lines.length === 0} title="Deere shop link, description and photo of every part">
+                      <RefreshIcon size={15} className="text-ink-muted" />Look up images and links
+                    </Button>
+                    <a href={`/api/rfqs/${id}/working_sheet`}
+                       className="inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-base font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-accent-hover">
+                      <DownloadIcon size={15} />Download (.xlsx)
+                    </a>
+                  </>} />
+      <div className="mb-4">
+        <Alert tone="warning" title="Internal only">
+          This is the one sheet where the Deere PN and the SASH PN sit side by side: it never goes to a supplier.
+        </Alert>
+      </div>
+      {rfq && rfq.lines.length > 0 && (waiting > 0 || noPrice > 0) && (
+        <p className="mb-3 text-sm text-ink-muted">
+          {waiting > 0 && <><span className="font-semibold text-dec">{formatCount(waiting)} part{waiting === 1 ? "" : "s"} without SASH PN</span> (choose a commodity letter or type one) · </>}
+          {formatCount(noPrice)} without online price. MOQ, Price and Tooling Cost are SASH&apos;s to fill.
+        </p>
+      )}
+      <Panel flush>
+        {loading && !rfq ? <TableSkeleton rows={6} columns={10} />
+          : rfq && rfq.lines.length === 0 ? (
+            <div className="p-6 text-sm text-ink-muted">
+              No parts read from JDSN yet. On the RFQs page, open RFQ {rfq.rfq_number} and use Get details from JDSN.
+            </div>
+          ) : rfq ? (
+            // Description takes what is left (at least ~14rem); narrower screens scroll the table inside its card.
+            <Table fixed dense minWidth="min-w-[1260px]">
+              <colgroup>
+                <col className="w-24" /><col className="w-32" /><col className="w-44" /><col /><col className="w-28" /><col className="w-20" />
+                <col className="w-32" /><col className="w-28" /><col className="w-24" /><col className="w-24" /><col className="w-28" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <Th>Image</Th><Th>Deere PN</Th><Th>SASH PN</Th><Th>Description</Th><Th>Deere shop</Th><Th align="right">EAU</Th>
+                  <Th>Online price</Th><Th align="right">Value</Th><Th align="right">MOQ</Th><Th align="right">Price</Th><Th align="right">Tooling cost</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {rfq.lines.map((l) => (
+                  <tr key={l.id} className="text-sm hover:bg-neutral-50">
+                    <Td className="py-2 align-top">
+                      {l.has_image
+                        // eslint-disable-next-line @next/next/no-img-element -- served by the API (RFQ users only), not a static asset
+                        ? <img src={`/api/rfqs/${id}/lines/${l.id}/image`} alt={`${l.part_number} from the Deere shop`} className="h-14 w-14 rounded border border-line bg-white object-contain" />
+                        : <span className="flex h-14 w-14 items-center justify-center rounded border border-dashed border-line text-ink-faint" title={l.shop_checked_at ? "The Deere shop has no photo" : "Not looked up yet"}><ImageOffIcon size={18} /></span>}
+                    </Td>
+                    <Td className="py-3 align-top">
+                      <span className="block font-semibold text-ink">{l.part_number ?? dash}</span>
+                      <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
+                    </Td>
+                    <Td className="whitespace-normal! py-3 align-top">
+                      <button type="button" onClick={() => setNumbering(l)} className="group block w-full text-left" title="Commodity letter / type the SASH PN">
+                        {l.sash_pn ? (
+                          <span className="flex items-center gap-1.5">
+                            <span className="font-semibold text-ink">{l.sash_pn}</span>
+                            <PencilIcon size={12} className="text-ink-faint opacity-0 group-hover:opacity-100" />
+                          </span>
+                        ) : <span className="font-semibold text-dec">Choose letter…</span>}
+                        <span className="mt-0.5 block">
+                          {l.sash_pn_source === "product" && <Badge tone="up">From Products</Badge>}
+                          {l.sash_pn_source === "rule" && <Badge>Rule · {l.commodity_letter}{l.commodity_manual ? " (chosen)" : ""}</Badge>}
+                          {l.sash_pn_source === "manual" && <Badge tone="warn">Typed by hand</Badge>}
+                        </span>
+                        {l.sash_pn_note && <span className={`mt-1 block text-xs ${l.sash_pn ? "text-ink-muted" : "text-dec"}`}>{l.sash_pn_note}</span>}
+                      </button>
+                    </Td>
+                    <Td className="whitespace-normal! py-3 align-top">
+                      <span className="block break-words text-ink">{l.description ?? dash}</span>
+                      {l.shop_description && l.shop_description.toUpperCase() !== (l.description ?? "").toUpperCase() && (
+                        <span className="block text-xs text-ink-muted">Deere shop: {l.shop_description}</span>
+                      )}
+                    </Td>
+                    <Td className="whitespace-normal! py-3 align-top">
+                      {l.shop_url
+                        ? <a href={l.shop_url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:underline">Open part page</a>
+                        : <span className="text-xs text-ink-faint">{l.shop_checked_at ? "Not on the Deere shop" : "Not looked up yet"}</span>}
+                    </Td>
+                    <Td align="right" className="tabular py-3 align-top">{l.eau ? formatQty(l.eau) : dash}</Td>
+                    <Td className="whitespace-normal! py-3 align-top">
+                      <button type="button" onClick={() => setPricing(l)} className="block text-left">
+                        {l.online_price ? (<>
+                          <span className="tabular block font-medium text-ink">{formatQty(l.online_price)} {l.price_currency}</span>
+                          <span className="block text-xs text-ink-muted">{l.price_source ? SOURCE_SHORT[l.price_source] : "—"}</span>
+                        </>) : <span className="font-medium text-accent hover:underline">Add price</span>}
+                      </button>
+                    </Td>
+                    <Td align="right" className="py-3 align-top">
+                      {l.value ? (
+                        <span className="tabular inline-flex items-center gap-1 font-medium" title={l.price_source !== "deere_shop" ? `Price from ${l.price_source ? rfq.price_sources[l.price_source] : "—"}${l.price_note ? `: ${l.price_note}` : ""}` : undefined}>
+                          {l.price_source && l.price_source !== "deere_shop" && <AlertIcon size={12} className="text-tint-amber-ink" />}
+                          {formatQty(l.value)}{l.price_currency && l.price_currency !== "USD" ? ` ${l.price_currency}` : ""}
+                        </span>
+                      ) : dash}
+                    </Td>
+                    <Td className="py-2 align-top"><NumberInput key={`m${l.sash_moq}`} label={`MOQ of ${l.part_number}`} value={l.sash_moq} onSave={(v) => save(l, { sash_moq: v })} /></Td>
+                    <Td className="py-2 align-top"><NumberInput key={`p${l.sash_price}`} label={`Price of ${l.part_number}`} value={l.sash_price} onSave={(v) => save(l, { sash_price: v })} /></Td>
+                    <Td className="py-2 align-top"><NumberInput key={`t${l.sash_tooling_cost}`} label={`Tooling cost of ${l.part_number}`} value={l.sash_tooling_cost} onSave={(v) => save(l, { sash_tooling_cost: v })} /></Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          ) : null}
+      </Panel>
+      {pricing && rfq && <PriceSheet line={pricing} sources={rfq.price_sources} onClose={() => setPricing(null)}
+                                     onSave={async (body, done) => { if (await save(pricing, body, done)) setPricing(null); }} />}
+      {numbering && data && <NumberSheet line={numbering} commodities={data.commodities} onClose={() => setNumbering(null)}
+                                         onSave={async (body, done) => { if (await save(numbering, body, done)) setNumbering(null); }} />}
+    </>
+  );
+}
+
+function BackLink() {
+  return (
+    <Link href="/rfqs" className="mb-3 inline-flex items-center gap-1 text-sm font-medium text-ink-muted hover:text-ink">
+      <ChevronLeftIcon size={14} />RFQs
+    </Link>
+  );
+}
+
+// A number SASH fills in (MOQ, Price, Tooling Cost): saved when the box is left. Rendered with key = the saved value.
+function NumberInput({ label, value, onSave }: { label: string; value: string | null; onSave: (value: string) => void }) {
+  const [text, setText] = useState(value ?? "");
+  const commit = () => { if (text.trim() !== (value ?? "")) onSave(text.trim()); };
+  return (
+    <input value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+           inputMode="decimal" aria-label={label}
+           className="tabular h-8 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-sm hover:border-neutral-300 focus:border-neutral-400 focus:bg-white focus:outline-none" />
+  );
+}
+
+// The online price of a part (SOP Part D): the first source that gives one, in this order; a price not from the Deere
+// shop gets a note on Value (in the .xlsx a cell comment).
+function PriceSheet({ line, sources, onClose, onSave }: {
+  line: RfqLine; sources: RfqDetail["price_sources"]; onClose: () => void; onSave: (body: object, done: string) => void;
+}) {
+  const [price, setPrice] = useState(line.online_price ?? "");
+  const [currency, setCurrency] = useState(line.price_currency ?? "USD");
+  const [source, setSource] = useState<string>(line.price_source ?? "deere_shop");
+  const [note, setNote] = useState(line.price_note ?? "");
+  const shop = line.shop_url ?? `https://shop.deere.com/us/p/${(line.part_number ?? "").replace(/^JX/i, "")}`;
+  const input = "h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-sm";
+  return (
+    <Sheet open onClose={onClose} title={`Online price · ${line.part_number}`} icon={<PencilIcon size={18} />}
+           description="Use the first source that gives a price. Value on the working sheet = EAU × this price."
+           footer={<>
+             {line.online_price && <Button variant="ghost" className="mr-auto" onClick={() => onSave({ online_price: "" }, `${line.part_number}: price removed.`)}>Remove price</Button>}
+             <Button variant="ghost" onClick={onClose}>Cancel</Button>
+             <Button variant="primary" disabled={!price.trim()} onClick={() => onSave({ online_price: price, price_currency: currency, price_source: source, price_note: note },
+                                                                                   `${line.part_number}: online price ${price} ${currency} saved.`)}>Save price</Button>
+           </>}>
+      <div className="space-y-4 text-sm">
+        <a href={shop} target="_blank" rel="noopener noreferrer" className="inline-flex font-medium text-accent hover:underline">
+          Open {line.part_number?.replace(/^JX/i, "")} on shop.deere.com
+        </a>
+        <p className="text-xs text-ink-muted">On the shop: zip code 60191, the first dealer shown, its online price.</p>
+        <fieldset className="space-y-2">
+          <legend className="mb-1 font-medium text-ink">Where the price came from</legend>
+          {(Object.keys(sources) as (keyof typeof sources)[]).map((key, i) => (
+            <label key={key} className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 ${source === key ? "border-accent bg-accent/5" : "border-line"}`}>
+              <input type="radio" name="source" checked={source === key} onChange={() => setSource(key)} className="accent-[var(--color-accent)]" />
+              <span><span className="font-medium text-ink">{i + 1}. {sources[key]}</span>
+                {key !== "deere_shop" && <span className="block text-xs text-ink-muted">Only when the sources above have no price</span>}</span>
+            </label>
+          ))}
+        </fieldset>
+        <div className="grid grid-cols-[1fr_8rem] gap-3">
+          <label className="space-y-1"><span className="block font-medium">Price (1 piece)</span>
+            <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" className={`${input} tabular`} placeholder="e.g. 6.01" /></label>
+          <label className="space-y-1"><span className="block font-medium">Currency</span>
+            <select value={currency} onChange={(e) => setCurrency(e.target.value)} className={input}>
+              {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
+            </select></label>
+        </div>
+        <label className="block space-y-1"><span className="block font-medium">Where exactly <span className="font-normal text-ink-muted">(optional: site, dealer, link)</span></span>
+          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} className={input} placeholder="e.g. rdoequipment.com, or shop.deere.com/de" /></label>
+        {line.price_entered_at && <p className="text-xs text-ink-muted">Last saved {formatDateTime(line.price_entered_at)} by {line.price_entered_by ?? "—"}.</p>}
+      </div>
+    </Sheet>
+  );
+}
+
+// The SASH PN of a part: choose the commodity letter (the number is then worked out by the rule), or type a number by
+// hand (when the rule's number clashes). A part already in Products keeps its SASH PN there.
+function NumberSheet({ line, commodities, onClose, onSave }: {
+  line: RfqLine; commodities: { letter: string; name: string }[]; onClose: () => void; onSave: (body: object, done: string) => void;
+}) {
+  const [letter, setLetter] = useState(line.commodity_manual ? line.commodity_letter ?? "" : "");
+  const [typed, setTyped] = useState(line.sash_pn_source === "manual" ? line.sash_pn ?? "" : "");
+  const product = line.sash_pn_source === "product";
+  return (
+    <Sheet open onClose={onClose} title={`SASH PN · ${line.part_number}`} icon={<PencilIcon size={18} />}
+           description={<>{line.description}{line.shop_description ? ` · Deere shop: ${line.shop_description}` : ""}</>}
+           footer={<>
+             <Button variant="ghost" onClick={onClose}>Cancel</Button>
+             {!product && (typed.trim()
+               ? <Button variant="primary" onClick={() => onSave({ sash_pn: typed }, `${line.part_number}: SASH PN ${typed.toUpperCase()} saved.`)}>Save typed SASH PN</Button>
+               : <Button variant="primary" onClick={() => onSave({ commodity_letter: letter, ...(line.sash_pn_source === "manual" ? { sash_pn: "" } : {}) },
+                                                                 letter ? `${line.part_number}: commodity ${letter}.` : `${line.part_number}: letter from the description.`)}>Save letter</Button>)}
+           </>}>
+      <div className="space-y-4 text-sm">
+        <p className="rounded-lg border border-line bg-subtle px-4 py-3">
+          Now: <b>{line.sash_pn ?? "no SASH PN"}</b>{line.sash_pn_note ? <span className="block text-xs text-ink-muted">{line.sash_pn_note}</span> : null}
+        </p>
+        {product ? <p className="text-ink-muted">This part is in Products, so it keeps the SASH PN it has there (no new number).</p> : (<>
+          <p className="text-xs text-ink-muted">
+            The rule: drop JX, the letters in reverse order, the commodity letter, the digits in reverse order (JXN182059, a sweep → NS950281).
+          </p>
+          <label className="block space-y-1"><span className="block font-medium text-ink">Commodity letter</span>
+            <select value={letter} onChange={(e) => setLetter(e.target.value)} className="h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-sm">
+              <option value="">From the description (automatic)</option>
+              {commodities.map((c) => <option key={c.letter} value={c.letter}>{c.letter} · {c.name}</option>)}
+            </select></label>
+          <p className="text-xs text-ink-muted">A commodity with no letter yet: add one under Commodity letters on the RFQs page (never I or O).</p>
+          <label className="block space-y-1"><span className="block font-medium text-ink">Or type the SASH PN <span className="font-normal text-ink-muted">(only when the rule&apos;s number clashes)</span></span>
+            <input value={typed} onChange={(e) => setTyped(e.target.value.toUpperCase())} maxLength={40} placeholder="e.g. NS950282"
+                   className="h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-sm uppercase" /></label>
+        </>)}
+      </div>
+    </Sheet>
+  );
+}

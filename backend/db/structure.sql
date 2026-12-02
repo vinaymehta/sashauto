@@ -1198,6 +1198,245 @@ ALTER SEQUENCE public.quantity_changes_id_seq OWNED BY public.quantity_changes.i
 
 
 --
+-- Name: rfq_commodities; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfq_commodities (
+    id bigint NOT NULL,
+    letter character varying(1) NOT NULL,
+    name character varying NOT NULL,
+    keywords character varying[] DEFAULT '{}'::character varying[] NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT rfq_commodities_letter_valid CHECK (((letter)::text ~ '^[A-HJ-NP-Z]$'::text))
+);
+
+
+--
+-- Name: rfq_commodities_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfq_commodities_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfq_commodities_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfq_commodities_id_seq OWNED BY public.rfq_commodities.id;
+
+
+--
+-- Name: rfq_drawings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfq_drawings (
+    id bigint NOT NULL,
+    rfq_line_id bigint NOT NULL,
+    filename character varying NOT NULL,
+    byte_size bigint DEFAULT 0 NOT NULL,
+    checksum character varying,
+    downloaded_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: rfq_drawings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfq_drawings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfq_drawings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfq_drawings_id_seq OWNED BY public.rfq_drawings.id;
+
+
+--
+-- Name: rfq_dumps; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfq_dumps (
+    id bigint NOT NULL,
+    entity character varying NOT NULL,
+    source character varying NOT NULL,
+    original_filename character varying NOT NULL,
+    rows_count integer DEFAULT 0 NOT NULL,
+    rfqs_count integer DEFAULT 0 NOT NULL,
+    new_count integer DEFAULT 0 NOT NULL,
+    due_changed_count integer DEFAULT 0 NOT NULL,
+    closed_count integer DEFAULT 0 NOT NULL,
+    uploaded_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT rfq_dumps_entity_valid CHECK (((entity)::text = ANY ((ARRAY['india'::character varying, 'inc'::character varying])::text[]))),
+    CONSTRAINT rfq_dumps_source_valid CHECK (((source)::text = ANY ((ARRAY['jdsn'::character varying, 'upload'::character varying])::text[])))
+);
+
+
+--
+-- Name: rfq_dumps_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfq_dumps_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfq_dumps_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfq_dumps_id_seq OWNED BY public.rfq_dumps.id;
+
+
+--
+-- Name: rfq_lines; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfq_lines (
+    id bigint NOT NULL,
+    rfq_id bigint NOT NULL,
+    quote_number character varying NOT NULL,
+    part_number character varying,
+    revision character varying,
+    description text,
+    unit character varying,
+    eau numeric(15,3),
+    usage character varying,
+    moq numeric(15,3),
+    first_use_date date,
+    buyer text,
+    request_purpose character varying,
+    parts_usage_type character varying,
+    line_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    popup_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    listed boolean DEFAULT true NOT NULL,
+    drawing_status character varying DEFAULT 'unknown'::character varying NOT NULL,
+    drawing_checked_at timestamp(6) without time zone,
+    comment_status character varying,
+    comment_requested_by_id bigint,
+    comment_requested_at timestamp(6) without time zone,
+    comment_posted_at timestamp(6) without time zone,
+    comment_error text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    commodity_letter character varying(1),
+    commodity_manual boolean DEFAULT false NOT NULL,
+    sash_pn character varying,
+    sash_pn_source character varying,
+    sash_pn_note text,
+    shop_url character varying,
+    shop_description character varying,
+    shop_checked_at timestamp(6) without time zone,
+    online_price numeric(15,4),
+    price_currency character varying(3),
+    price_source character varying,
+    price_note text,
+    price_entered_by_id bigint,
+    price_entered_at timestamp(6) without time zone,
+    sash_moq numeric(15,3),
+    sash_price numeric(15,4),
+    sash_tooling_cost numeric(15,2),
+    CONSTRAINT rfq_lines_comment_status_valid CHECK (((comment_status IS NULL) OR ((comment_status)::text = ANY ((ARRAY['queued'::character varying, 'posted'::character varying, 'failed'::character varying])::text[])))),
+    CONSTRAINT rfq_lines_drawing_status_valid CHECK (((drawing_status)::text = ANY ((ARRAY['unknown'::character varying, 'found'::character varying, 'none'::character varying])::text[]))),
+    CONSTRAINT rfq_lines_price_source_valid CHECK (((price_source IS NULL) OR ((price_source)::text = ANY ((ARRAY['deere_shop'::character varying, 'rdo'::character varying, 'aftermarket'::character varying, 'other_country'::character varying])::text[])))),
+    CONSTRAINT rfq_lines_sash_pn_source_valid CHECK (((sash_pn_source IS NULL) OR ((sash_pn_source)::text = ANY ((ARRAY['product'::character varying, 'rule'::character varying, 'manual'::character varying])::text[]))))
+);
+
+
+--
+-- Name: rfq_lines_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfq_lines_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfq_lines_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfq_lines_id_seq OWNED BY public.rfq_lines.id;
+
+
+--
+-- Name: rfqs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfqs (
+    id bigint NOT NULL,
+    entity character varying NOT NULL,
+    rfq_number character varying NOT NULL,
+    description text,
+    program character varying,
+    part_numbers character varying[] DEFAULT '{}'::character varying[] NOT NULL,
+    units text,
+    rfq_type character varying,
+    request_purpose character varying,
+    quote_status character varying,
+    due_date date,
+    previous_due_date date,
+    due_date_changed_at timestamp(6) without time zone,
+    part_category character varying,
+    quote_submitted boolean DEFAULT false NOT NULL,
+    quote_submitted_at timestamp(6) without time zone,
+    quote_submitted_by_id bigint,
+    open boolean DEFAULT true NOT NULL,
+    closed_at timestamp(6) without time zone,
+    new_in_dump_id bigint,
+    due_changed_in_dump_id bigint,
+    last_dump_id bigint,
+    row_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    details_synced_at timestamp(6) without time zone,
+    details_error text,
+    CONSTRAINT rfqs_entity_valid CHECK (((entity)::text = ANY ((ARRAY['india'::character varying, 'inc'::character varying])::text[])))
+);
+
+
+--
+-- Name: rfqs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfqs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfqs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfqs_id_seq OWNED BY public.rfqs.id;
+
+
+--
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1292,6 +1531,7 @@ CREATE TABLE public.users (
     read_notification_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     deere_sync_alerts boolean DEFAULT false NOT NULL,
     last_login_ip character varying(45),
+    rfq_access boolean DEFAULT false NOT NULL,
     CONSTRAINT users_role_valid CHECK (((role)::text = ANY (ARRAY[('admin'::character varying)::text, ('warehouse_manager'::character varying)::text, ('employee'::character varying)::text])))
 );
 
@@ -1802,6 +2042,41 @@ ALTER TABLE ONLY public.quantity_changes ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
+-- Name: rfq_commodities id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_commodities ALTER COLUMN id SET DEFAULT nextval('public.rfq_commodities_id_seq'::regclass);
+
+
+--
+-- Name: rfq_drawings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawings ALTER COLUMN id SET DEFAULT nextval('public.rfq_drawings_id_seq'::regclass);
+
+
+--
+-- Name: rfq_dumps id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_dumps ALTER COLUMN id SET DEFAULT nextval('public.rfq_dumps_id_seq'::regclass);
+
+
+--
+-- Name: rfq_lines id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines ALTER COLUMN id SET DEFAULT nextval('public.rfq_lines_id_seq'::regclass);
+
+
+--
+-- Name: rfqs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfqs ALTER COLUMN id SET DEFAULT nextval('public.rfqs_id_seq'::regclass);
+
+
+--
 -- Name: upload_batches id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2063,6 +2338,46 @@ ALTER TABLE ONLY public.purchase_issues
 
 ALTER TABLE ONLY public.quantity_changes
     ADD CONSTRAINT quantity_changes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: rfq_commodities rfq_commodities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_commodities
+    ADD CONSTRAINT rfq_commodities_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: rfq_drawings rfq_drawings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawings
+    ADD CONSTRAINT rfq_drawings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: rfq_dumps rfq_dumps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_dumps
+    ADD CONSTRAINT rfq_dumps_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: rfq_lines rfq_lines_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT rfq_lines_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: rfqs rfqs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfqs
+    ADD CONSTRAINT rfqs_pkey PRIMARY KEY (id);
 
 
 --
@@ -2754,6 +3069,125 @@ CREATE INDEX index_quantity_changes_on_previous_upload_batch_id ON public.quanti
 
 
 --
+-- Name: index_rfq_commodities_on_letter; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_rfq_commodities_on_letter ON public.rfq_commodities USING btree (letter);
+
+
+--
+-- Name: index_rfq_drawings_on_rfq_line_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_drawings_on_rfq_line_id ON public.rfq_drawings USING btree (rfq_line_id);
+
+
+--
+-- Name: index_rfq_drawings_on_rfq_line_id_and_filename; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_rfq_drawings_on_rfq_line_id_and_filename ON public.rfq_drawings USING btree (rfq_line_id, filename);
+
+
+--
+-- Name: index_rfq_dumps_on_entity_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_dumps_on_entity_and_created_at ON public.rfq_dumps USING btree (entity, created_at);
+
+
+--
+-- Name: index_rfq_dumps_on_uploaded_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_dumps_on_uploaded_by_id ON public.rfq_dumps USING btree (uploaded_by_id);
+
+
+--
+-- Name: index_rfq_lines_on_comment_requested_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_comment_requested_by_id ON public.rfq_lines USING btree (comment_requested_by_id);
+
+
+--
+-- Name: index_rfq_lines_on_comment_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_comment_status ON public.rfq_lines USING btree (comment_status);
+
+
+--
+-- Name: index_rfq_lines_on_price_entered_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_price_entered_by_id ON public.rfq_lines USING btree (price_entered_by_id);
+
+
+--
+-- Name: index_rfq_lines_on_rfq_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_rfq_id ON public.rfq_lines USING btree (rfq_id);
+
+
+--
+-- Name: index_rfq_lines_on_rfq_id_and_quote_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_rfq_lines_on_rfq_id_and_quote_number ON public.rfq_lines USING btree (rfq_id, quote_number);
+
+
+--
+-- Name: index_rfq_lines_on_sash_pn; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_sash_pn ON public.rfq_lines USING btree (sash_pn);
+
+
+--
+-- Name: index_rfqs_on_due_changed_in_dump_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfqs_on_due_changed_in_dump_id ON public.rfqs USING btree (due_changed_in_dump_id);
+
+
+--
+-- Name: index_rfqs_on_entity_and_rfq_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_rfqs_on_entity_and_rfq_number ON public.rfqs USING btree (entity, rfq_number);
+
+
+--
+-- Name: index_rfqs_on_last_dump_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfqs_on_last_dump_id ON public.rfqs USING btree (last_dump_id);
+
+
+--
+-- Name: index_rfqs_on_new_in_dump_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfqs_on_new_in_dump_id ON public.rfqs USING btree (new_in_dump_id);
+
+
+--
+-- Name: index_rfqs_on_open_and_due_date; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfqs_on_open_and_due_date ON public.rfqs USING btree (open, due_date);
+
+
+--
+-- Name: index_rfqs_on_quote_submitted_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfqs_on_quote_submitted_by_id ON public.rfqs USING btree (quote_submitted_by_id);
+
+
+--
 -- Name: index_snapshot_rows_on_batch_and_part; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3071,6 +3505,14 @@ ALTER TABLE ONLY public.order_deliveries
 
 
 --
+-- Name: rfq_drawings fk_rails_0771f7f215; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawings
+    ADD CONSTRAINT fk_rails_0771f7f215 FOREIGN KEY (rfq_line_id) REFERENCES public.rfq_lines(id);
+
+
+--
 -- Name: vendor_orders fk_rails_07cb380306; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3111,11 +3553,27 @@ ALTER TABLE ONLY public.vendor_orders
 
 
 --
+-- Name: rfqs fk_rails_1539f34afb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfqs
+    ADD CONSTRAINT fk_rails_1539f34afb FOREIGN KEY (quote_submitted_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: price_changes fk_rails_16c0a4d23e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.price_changes
     ADD CONSTRAINT fk_rails_16c0a4d23e FOREIGN KEY (upload_batch_id) REFERENCES public.upload_batches(id);
+
+
+--
+-- Name: rfqs fk_rails_1adc229208; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfqs
+    ADD CONSTRAINT fk_rails_1adc229208 FOREIGN KEY (new_in_dump_id) REFERENCES public.rfq_dumps(id);
 
 
 --
@@ -3199,11 +3657,35 @@ ALTER TABLE ONLY public.purchase_issues
 
 
 --
+-- Name: rfq_lines fk_rails_335604c468; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT fk_rails_335604c468 FOREIGN KEY (price_entered_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: rfq_dumps fk_rails_33ffa59e23; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_dumps
+    ADD CONSTRAINT fk_rails_33ffa59e23 FOREIGN KEY (uploaded_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: ageing_digests fk_rails_351ea1f8a1; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.ageing_digests
     ADD CONSTRAINT fk_rails_351ea1f8a1 FOREIGN KEY (upload_batch_id) REFERENCES public.upload_batches(id);
+
+
+--
+-- Name: rfqs fk_rails_363c252d92; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfqs
+    ADD CONSTRAINT fk_rails_363c252d92 FOREIGN KEY (due_changed_in_dump_id) REFERENCES public.rfq_dumps(id);
 
 
 --
@@ -3335,11 +3817,27 @@ ALTER TABLE ONLY public.vendor_order_receipts
 
 
 --
+-- Name: rfq_lines fk_rails_791038dc03; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT fk_rails_791038dc03 FOREIGN KEY (rfq_id) REFERENCES public.rfqs(id);
+
+
+--
 -- Name: order_deliveries fk_rails_7a7f674dbb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.order_deliveries
     ADD CONSTRAINT fk_rails_7a7f674dbb FOREIGN KEY (order_row_id) REFERENCES public.order_rows(id);
+
+
+--
+-- Name: rfqs fk_rails_7ee7823ac6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfqs
+    ADD CONSTRAINT fk_rails_7ee7823ac6 FOREIGN KEY (last_dump_id) REFERENCES public.rfq_dumps(id);
 
 
 --
@@ -3356,6 +3854,14 @@ ALTER TABLE ONLY public.manual_orders
 
 ALTER TABLE ONLY public.vendor_order_placements
     ADD CONSTRAINT fk_rails_8fa39ea913 FOREIGN KEY (upload_batch_id) REFERENCES public.upload_batches(id);
+
+
+--
+-- Name: rfq_lines fk_rails_8fa4954c35; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT fk_rails_8fa4954c35 FOREIGN KEY (comment_requested_by_id) REFERENCES public.users(id);
 
 
 --
@@ -3661,6 +4167,9 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261202000003'),
+('20261202000002'),
+('20261202000001'),
 ('20261130000001'),
 ('20261126000001'),
 ('20261123000002'),

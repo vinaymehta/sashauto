@@ -9,12 +9,14 @@ import { useToast } from "../toast";
 import { Button } from "../ui/button";
 import { Alert } from "../ui/feedback";
 import { Sheet } from "../ui/sheet";
+import { useSession } from "../session";
 import { ROLE_LABEL } from "./user-form-panel";
 
 // Users → a user: for each section of the app a View and an Edit checkbox — View = see it ("view"), View + Edit = see and
 // change it ("edit"), neither = the page is hidden ("none"). Edit needs View: ticking Edit ticks View, unticking View
 // unticks Edit. Admins always have everything. The server enforces the same rules. Below: whether the user gets the John
-// Deere sync alerts (the sync popup, bell items and emails), for admins too.
+// Deere sync alerts (the sync popup, bell items and emails), for admins too. Last, RFQ access (the RFQs page): shown
+// only to an admin who has it, since only they may give it (Deere RFQ data must not reach anyone else).
 export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: (user: User) => void }) {
   const notify = useToast();
   const admin = user.role === "admin";
@@ -26,17 +28,21 @@ export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClo
     return { ...current, [section]: next };
   });
   const [syncAlerts, setSyncAlerts] = useState(user.deere_sync_alerts);
+  const grantsRfq = !!useSession().user?.rfq_access;
+  const [rfqAccess, setRfqAccess] = useState(user.rfq_access);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const changed = SECTIONS.some((s) => levels[s.key] !== user.permissions[s.key]) || syncAlerts !== user.deere_sync_alerts;
+  const changed = SECTIONS.some((s) => levels[s.key] !== user.permissions[s.key]) || syncAlerts !== user.deere_sync_alerts
+    || rfqAccess !== user.rfq_access;
 
   async function save() {
     setSaving(true);
     setError(null);
     try {
       // An admin's permissions are always everything: only the alerts are saved.
-      const res = await api.patch<{ data: User }>(`/api/users/${user.id}`, admin ? { deere_sync_alerts: syncAlerts } : { permissions: levels, deere_sync_alerts: syncAlerts });
-      notify(`${admin ? "Alerts" : "Permissions"} of ${user.name} saved.`);
+      const extra = { deere_sync_alerts: syncAlerts, ...(grantsRfq ? { rfq_access: rfqAccess } : {}) };
+      const res = await api.patch<{ data: User }>(`/api/users/${user.id}`, admin ? extra : { permissions: levels, ...extra });
+      notify(`${admin ? "Changes" : "Permissions"} of ${user.name} saved.`);
       onSaved(res.data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save the permissions.");
@@ -49,7 +55,7 @@ export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClo
            description={<>{ROLE_LABEL[user.role]} · {user.email}</>}
            footer={<>
              <Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
-             <Button variant="primary" onClick={save} disabled={!changed || saving}>{saving ? "Saving…" : admin ? "Save alerts" : "Save permissions"}</Button>
+             <Button variant="primary" onClick={save} disabled={!changed || saving}>{saving ? "Saving…" : admin ? "Save changes" : "Save permissions"}</Button>
            </>}>
       <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
         <header className="border-b border-neutral-100 px-5 py-3">
@@ -107,6 +113,26 @@ export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClo
           </span>
         </label>
       </section>
+      {grantsRfq && (
+        <section className="mt-4 overflow-hidden rounded-lg border border-line bg-white shadow-card">
+          <header className="border-b border-neutral-100 px-5 py-3">
+            <h3 className="text-sm font-semibold text-ink">RFQs</h3>
+          </header>
+          <label className="flex cursor-pointer items-center justify-between gap-6 px-5 py-3.5">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-ink">RFQ access</span>
+              <span className="block text-xs text-ink-muted">
+                The RFQs page: John Deere RFQs, their parts and (later) Deere drawings. Only for the people the RFQ SOP names;
+                admins do not get it unless ticked here.
+              </span>
+            </span>
+            <span className="flex w-12 justify-center">
+              <input type="checkbox" checked={rfqAccess} onChange={() => setRfqAccess((v) => !v)}
+                     aria-label="RFQ access" className="h-4 w-4 accent-[var(--color-accent)]" />
+            </span>
+          </label>
+        </section>
+      )}
       {!admin && user.role === "warehouse_manager" && (
         <p className="mt-3 text-xs text-ink-muted">
           A Warehouse Manager sets the US delivery marks (Delivered to SASH US, Delivered to Deere) with View on Orders.
