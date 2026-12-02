@@ -1,9 +1,14 @@
 # The RFQ part of JDSN, screen by screen as the SOP describes it, in the same sign-in as the order sync (SecurePortal:
 # saved session, password and SMS OTP when Deere asks).
 #
+# Sign-in: the order sync's own (SecurePortal#ensure_logged_in on its order page, with the saved session), then straight
+# to the JDSN Collaboration application (COLLAB_URL, where SOP steps 1-4 lead), so Deere sees the sign-in it already
+# knows. Only when that page does not open the Collaboration menu: the SOP's route from jdsn.deere.com (Sign In there,
+# then steps 1-4), which Deere may answer with a new SMS OTP.
+#
 # Part A, the RFQ dump of each SASH entity (#download_dumps):
-#   1-2. jdsn.deere.com home → Cost dropdown → "JDSN Collaboration - Quote"
-#   4.   "Launch Application" (opens in a new tab)
+#   1-2. jdsn.deere.com home → Cost dropdown → "JDSN Collaboration - Quote"   (skipped when COLLAB_URL opens)
+#   4.   "Launch Application" (opens in a new tab)                            (skipped when COLLAB_URL opens)
 #   5.   Main Menu → "Quote Search / Work Queue"
 #   6.   "By RFQ" tab → Supplier = the entity (every other field left as it is: Quote Status Open)
 #   7-8. Search → Table Options → Excel Download
@@ -25,6 +30,8 @@
 #   end
 class JdsnRfqPortal < SecurePortal
   HOME_URL = "https://jdsn.deere.com/".freeze
+  # The JDSN Collaboration application that "Launch Application" opens (SOP Part A step 5's page).
+  COLLAB_URL = "https://jdsn-collab.deere.com/sc/servlet/com.deere.u90242.sc.view.servlet.SupplierCollaborationServlet".freeze
   # Where the dumps and RFQ files land: outside public/ (Deere data), kept.
   DUMP_DIR = Rails.root.join("storage", "jdsn_rfq_dumps").to_s
   DETAILS_DIR = Rails.root.join("storage", "jdsn_rfq_files").to_s
@@ -51,9 +58,9 @@ class JdsnRfqPortal < SecurePortal
     @download_to = DUMP_DIR
   end
 
+  # The order sync's sign-in (its page and saved session: an SMS OTP only when it would need one too), then Quote Search.
   def start
     ensure_logged_in
-    sign_in_to_jdsn
     open_quote_search
   end
 
@@ -99,10 +106,6 @@ class JdsnRfqPortal < SecurePortal
 
   private
 
-  def target_url
-    HOME_URL
-  end
-
   def download_dir
     @download_to
   end
@@ -137,13 +140,28 @@ class JdsnRfqPortal < SecurePortal
   end
 
   # Part A steps 1 to 5, then the By RFQ tab.
+  # The JDSN Collaboration menu straight away (COLLAB_URL); when it does not open, the SOP's route from jdsn.deere.com.
+  # Then Quote Search / Work Queue and the By RFQ tab.
   def open_quote_search
-    open_page(HOME_URL) unless @driver.current_url.start_with?(HOME_URL)
-    step("Cost dropdown") { click_text("Cost") }
-    step("JDSN Collaboration - Quote") { click_text("JDSN Collaboration - Quote") }
-    step("Launch Application") { click_text("Launch Application", new_window: true) }
+    step("JDSN Collaboration") { open_page(COLLAB_URL) }
+    unless collab_menu?
+      puts "[jdsn_rfq] JDSN Collaboration did not open directly (on #{@driver.current_url}): the SOP's route from jdsn.deere.com"
+      sign_in_to_jdsn
+      step("Cost dropdown") { click_text("Cost") }
+      step("JDSN Collaboration - Quote") { click_text("JDSN Collaboration - Quote") }
+      step("Launch Application") { click_text("Launch Application", new_window: true) }
+    end
     step("Quote Search / Work Queue") { click_text("Quote Search / Work Queue", new_window: true) }
     step("By RFQ tab") { click_text("By RFQ") }
+  end
+
+  # The Collaboration application's Main Menu (its Quote Search / Work Queue link) is on the page.
+  def collab_menu?
+    Selenium::WebDriver::Wait.new(timeout: 15).until do
+      @driver.find_elements(xpath: "//*[normalize-space(.)='Quote Search / Work Queue']").any?(&:displayed?)
+    end
+  rescue Selenium::WebDriver::Error::TimeoutError
+    false
   end
 
   # Part A steps 6 to 8 for one entity. Returns the saved file.
