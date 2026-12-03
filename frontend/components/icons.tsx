@@ -54,6 +54,25 @@ export const SettingsIcon = (p: IconProps) => (
 export const FileIcon = (p: IconProps) => (
   <Icon {...p}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h4" /></Icon>
 );
+// Sparkles: the AI assistant (Ask AI).
+export const SparkIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" /><path d="M19 15l.8 1.9 1.9.8-1.9.8L19 20.4l-.8-1.9-1.9-.8 1.9-.8z" /></Icon>
+);
+// Thumbs up / down: feedback on an answer.
+export const ThumbUpIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M7 10v11" /><path d="M15 5.9 14 10h5.8a2 2 0 0 1 2 2.3l-1.4 7A2 2 0 0 1 18.4 21H7V10l4-8a3 3 0 0 1 4 3.9z" /></Icon>
+);
+export const ThumbDownIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M17 14V3" /><path d="M9 18.1 10 14H4.2a2 2 0 0 1-2-2.3l1.4-7A2 2 0 0 1 5.6 3H17v11l-4 8a3 3 0 0 1-4-3.9z" /></Icon>
+);
+// Angle brackets: code (the SQL behind an answer).
+export const CodeIcon = (p: IconProps) => (
+  <Icon {...p}><path d="m16 18 6-6-6-6" /><path d="m8 6-6 6 6 6" /></Icon>
+);
+// A paper plane: send.
+export const SendIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M22 2 11 13" /><path d="M22 2 15 22l-4-9-9-4z" /></Icon>
+);
 // A page with a magnifier: requests for quotation (RFQs).
 export const FileSearchIcon = (p: IconProps) => (
   <Icon {...p}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4" /><path d="M14 3v5h5v3" /><circle cx="16" cy="16" r="3" /><path d="m21 21-2.8-2.8" /></Icon>

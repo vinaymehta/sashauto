@@ -10,7 +10,7 @@ export interface SettingsSection {
 }
 
 // Integrations (Deere portal) is hidden for now; uncomment it here and its page below to show it again.
-export const SETTINGS_CATEGORIES = ["Organization", "Documents", "Notifications" /* , "Integrations" */] as const;
+export const SETTINGS_CATEGORIES = ["Organization", "Documents", "Notifications", "AI" /* , "Integrations" */] as const;
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   { slug: "company", title: "Company profile", category: "Organization", group: "Company",
@@ -23,6 +23,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: "Export council registration, export period and signatory printed on the letter." },
   { slug: "notifications", title: "Alerts and Slack", category: "Notifications", group: "Notifications",
     description: "Who gets the alert emails, the default Ship To and the Slack webhook." },
+  { slug: "ai-assistant", title: "AI assistant", category: "AI", group: "AI assistant",
+    description: "Which AI company and model answer Ask AI questions, and its API key. Change it any time; no restart needed." },
   // { slug: "deere-portal", title: "Deere portal", category: "Integrations", group: "Deere portal",
   //   description: "Portal login and the supplier to download for DTP and GMBH." },
 ];

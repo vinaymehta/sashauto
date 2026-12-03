@@ -75,7 +75,19 @@ class AppSetting < ApplicationRecord
     # shows one supplier total and one vendor chart.
     define("RATE_USD", "1 USD in ₹", "Businesses", hint: "Exchange rate for vendor POs priced in US dollars (Dashboard supplier value)", default: "88.50"),
     define("RATE_EUR", "1 EUR in ₹", "Businesses", hint: "Exchange rate for vendor POs priced in euros (Dashboard supplier value)", default: "103.00"),
-    define("RATE_GBP", "1 GBP in ₹", "Businesses", hint: "Exchange rate for vendor POs priced in pounds (Dashboard supplier value)", default: "118.00")
+    define("RATE_GBP", "1 GBP in ₹", "Businesses", hint: "Exchange rate for vendor POs priced in pounds (Dashboard supplier value)", default: "118.00"),
+    # AI assistant (Ask AI, Ai::ChatClient): any OpenAI-compatible provider; the menu shows Ask AI once a key is set.
+    define("AI_PROVIDER", "AI provider", "AI assistant", kind: :select, options: Ai::ChatClient::PRESETS.keys,
+           hint: "The AI company that answers Ask AI questions; none until one is chosen. Custom: any other OpenAI-compatible service " \
+                 "(set its address below)"),
+    define("AI_API_KEY", "API key", "AI assistant", kind: :secret,
+           hint: "The provider's API key. Ask AI shows in the menu once a provider is chosen and this is set (not needed for Ollama)"),
+    define("AI_MODEL", "Model", "AI assistant",
+           hint: "The provider's model name, exactly as in its documentation. Can be left blank only if the chosen provider has a default model"),
+    define("AI_BASE_URL", "API address", "AI assistant",
+           hint: "Only for Custom, or to change a provider's address, e.g. https://api.example.com/v1"),
+    define("AI_REASONING_EFFORT", "Thinking depth", "AI assistant",
+           hint: "Optional. For providers that support it, e.g. low, high or max. Blank: the provider's default")
   ].freeze
   KEYS = DEFINITIONS.map(&:key).freeze
   CACHE_KEY = "app_settings/v1".freeze

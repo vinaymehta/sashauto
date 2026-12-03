@@ -143,6 +143,11 @@ Rails.application.routes.draw do
       post :resolve, on: :member
     end
     # RFQs (only users with RFQ access): the JDSN RFQ list, uploading a dump, the RFQ sync and its SMS OTP.
+    # Ask AI: the user's conversations with the AI assistant, a new question, the next question, removing one.
+    resources :assistant, only: %i[index show create destroy], controller: :assistant do
+      post :ask, on: :member
+      post :feedback, on: :member
+    end
     # Commodity letters for new SASH part numbers (RFQs page, users with RFQ access).
     resources :rfq_commodities, only: %i[index create update destroy]
     resources :rfqs, only: %i[index show update] do

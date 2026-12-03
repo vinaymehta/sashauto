@@ -170,6 +170,40 @@ module AppConfig
   # DTP = SASH Autotech, Inc. - Wood Dale, IL; GMBH = SASH AUTOTECH PVT LIMITED - FARIDABAD.
   PORTAL_SUPPLIERS = { "dtp" => "0000383803", "gmbh" => "0000372699" }.freeze
 
+  # AI assistant (Ask AI, Ai::ChatClient): any OpenAI-compatible provider, set in Admin Settings → AI assistant (else
+  # .env). AI_PROVIDER picks a preset (deepseek, openai, gemini, openrouter, ollama, custom); there is no default: the
+  # assistant stays off until one is chosen. AI_BASE_URL / AI_MODEL override the preset's address / model; AI_API_KEY is
+  # the provider's key (DEEPSEEK_API_KEY in .env also works for DeepSeek).
+  def ai_provider
+    setting("AI_PROVIDER").to_s.strip.downcase.presence
+  end
+
+  def ai_api_key
+    setting("AI_API_KEY") || (ai_provider == "deepseek" ? env("DEEPSEEK_API_KEY") : nil)
+  end
+
+  def ai_model
+    setting("AI_MODEL")
+  end
+
+  def ai_base_url
+    setting("AI_BASE_URL")
+  end
+
+  # Thinking depth for providers that take it (DeepSeek: low, high, max); blank: the provider's default.
+  def ai_reasoning_effort
+    setting("AI_REASONING_EFFORT")
+  end
+
+  def ai_max_tokens
+    Integer(env("AI_MAX_TOKENS", "8000"), exception: false) || 8000
+  end
+
+  # A provider is chosen and has its key (Ollama, run on one's own server, needs none).
+  def ai_assistant_enabled?
+    Ai::ChatClient::PRESETS.key?(ai_provider) && (ai_api_key.present? || ai_provider == "ollama")
+  end
+
   # Run the RFQ sync (RfqSyncJob) right after the 08:00 order sync, on its session. Off unless RFQ_IN_DAILY_SYNC=true:
   # until then the RFQ sync is run by hand from the RFQs page.
   def rfq_in_daily_sync?

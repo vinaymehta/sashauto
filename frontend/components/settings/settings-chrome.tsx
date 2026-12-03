@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { AppSettingItem } from "@/lib/types";
-import { BellIcon, BoxIcon, ChevronDownIcon, ChevronLeftIcon, FileIcon, KeyIcon, SearchIcon, SettingsIcon } from "../icons";
+import { BellIcon, BoxIcon, ChevronDownIcon, ChevronLeftIcon, FileIcon, KeyIcon, SearchIcon, SettingsIcon, SparkIcon } from "../icons";
 import { TINTS, type Tint } from "../ui/tint";
 import { useApi } from "../use-api";
 import { useDismiss } from "../use-dismiss";
@@ -21,6 +21,7 @@ export const CATEGORY_STYLE: Record<string, { icon: typeof BoxIcon; tint: Tint; 
   Documents: { icon: FileIcon, tint: "amber", top: "border-t-tint-amber-ink", left: "border-l-tint-amber-ink", soft: "bg-tint-amber", text: "text-tint-amber-ink" },
   Notifications: { icon: BellIcon, tint: "aqua", top: "border-t-tint-aqua-ink", left: "border-l-tint-aqua-ink", soft: "bg-tint-aqua", text: "text-tint-aqua-ink" },
   Integrations: { icon: KeyIcon, tint: "dec", top: "border-t-dec", left: "border-l-dec", soft: "bg-dec-bg", text: "text-dec" },
+  AI: { icon: SparkIcon, tint: "inc", top: "border-t-inc", left: "border-l-inc", soft: "bg-inc-bg", text: "text-inc" },
 };
 
 // The company name shown under "Admin Settings" (the saved setting, else .env).

@@ -15,6 +15,7 @@ export interface User {
   table_columns: Record<string, string[]>; // keys of the columns this user shows in each other table, by table name (a table not in it: the default ones)
   deere_sync_alerts: boolean; // gets the John Deere sync popup, bell items and emails (ticked in Users → Permissions, admins too)
   rfq_access: boolean; // sees the RFQs page (only the people the RFQ SOP names; admins only when ticked)
+  assistant: boolean; // the AI assistant (Ask AI) is set up and this user can see data it reads
 }
 
 // Response of creating a user or resetting a password. When the email could not be sent, the password is
@@ -1170,4 +1171,50 @@ export interface RfqSyncStatus {
   results?: RfqSyncResult[];
   error?: string | null;
   otp?: { status: "waiting" | "submitted"; message: string; requested_at: string; expires_at?: string } | null;
+}
+
+// Ask AI: a query the assistant ran to find an answer.
+export interface AssistantStep {
+  purpose: string;
+  sql: string;
+  at: string;
+  row_count?: number;
+  truncated?: boolean;
+  error?: string;
+  columns?: string[]; // the result's columns, and its first rows (at most 50), for the data view
+  rows?: (string | number | boolean | null)[][];
+  ms?: number; // how long the query took
+}
+
+export interface AssistantMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string | null;
+  status: "pending" | "running" | "done" | "failed";
+  steps: AssistantStep[];
+  error: string | null;
+  provider: string | null;
+  model: string | null;
+  usage: Record<string, number>;
+  suggestions: string[]; // follow-up questions the assistant suggests under its answer
+  feedback: "up" | "down" | null; // the user's rating of the answer
+  feedback_note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssistantConversation {
+  id: number;
+  title: string;
+  business: string | null;
+  updated_at: string;
+  busy: boolean;
+  messages: AssistantMessage[];
+}
+
+export interface AssistantOverview {
+  provider: string;
+  model: string | null;
+  views: string[]; // the data this user's questions can read
+  conversations: { id: number; title: string; business: string | null; updated_at: string }[];
 }

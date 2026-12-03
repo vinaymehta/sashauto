@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DashboardIcon, FileIcon, FileSearchIcon, HelpIcon, MenuIcon, TableIcon, TruckIcon, UsersIcon, SettingsIcon } from "./icons";
+import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DashboardIcon, FileIcon, FileSearchIcon, HelpIcon, MenuIcon, SparkIcon, TableIcon, TruckIcon, UsersIcon, SettingsIcon } from "./icons";
 import { BrandLogo } from "./brand-logo";
 import { BusinessProvider, useBusiness } from "./business-switch";
 import { ChangePasswordForm } from "./users/change-password-form";
@@ -22,19 +22,21 @@ import { UserMenu } from "./user-menu";
 // each user the topics of their sections).
 // RFQs is for the users given RFQ access only (Users → Permissions), admins included only when ticked: Deere RFQ data
 // must not be visible to anyone else.
-const NAV: { href: string; label: string; icon: typeof DashboardIcon; match: (p: string) => boolean; section?: Section; everyone?: boolean; rfq?: boolean }[] = [
+// Ask AI shows when the assistant is set up and the user can see some data it reads (user.assistant).
+const NAV: { href: string; label: string; icon: typeof DashboardIcon; match: (p: string) => boolean; section?: Section; everyone?: boolean; rfq?: boolean; assistant?: boolean }[] = [
   { href: "/", label: "Dashboard", icon: DashboardIcon, match: (p: string) => p === "/", section: "dashboard" },
   { href: "/orders", label: "Orders", icon: TableIcon, match: (p: string) => p.startsWith("/orders") || p.startsWith("/uploads"), section: "orders" },
   { href: "/products", label: "Products", icon: BoxIcon, match: (p: string) => p.startsWith("/products"), section: "products" },
   { href: "/purchase-orders", label: "Purchase orders", icon: FileIcon, match: (p: string) => p.startsWith("/purchase-orders"), section: "orders" },
   { href: "/vendors", label: "Vendors", icon: TruckIcon, match: (p: string) => p.startsWith("/vendors"), section: "vendors" },
   { href: "/rfqs", label: "RFQs", icon: FileSearchIcon, match: (p: string) => p.startsWith("/rfqs"), rfq: true },
+  { href: "/assistant", label: "Ask AI", icon: SparkIcon, match: (p: string) => p.startsWith("/assistant"), assistant: true },
   { href: "/users", label: "Users", icon: UsersIcon, match: (p: string) => p.startsWith("/users") },
   { href: "/settings", label: "Admin Settings", icon: SettingsIcon, match: (p: string) => p.startsWith("/settings"), section: "settings" },
   { href: "/help", label: "Help", icon: HelpIcon, match: (p: string) => p.startsWith("/help"), everyone: true },
 ];
 const allowed = (user: User, item: (typeof NAV)[number]) =>
-  item.everyone ? true : item.rfq ? user.rfq_access : item.section ? can(user, item.section) : user.role === "admin";
+  item.everyone ? true : item.rfq ? user.rfq_access : item.assistant ? user.assistant : item.section ? can(user, item.section) : user.role === "admin";
 
 // The desktop sidebar folds to an icon rail; the choice is remembered in this browser, expanded until folded.
 // Read after hydration (the server renders it expanded), so the first paint always matches.

@@ -11,6 +11,13 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: ai; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA ai;
+
+
+--
 -- Name: protect_finished_upload_batches(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -103,6 +110,897 @@ $$;
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
+
+--
+-- Name: address_changes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.address_changes (
+    id bigint NOT NULL,
+    upload_batch_id bigint,
+    previous_upload_batch_id bigint,
+    order_row_id bigint,
+    previous_order_row_id bigint,
+    group_key character varying(64) NOT NULL,
+    po_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    old_address text,
+    new_address text,
+    created_at timestamp(6) without time zone NOT NULL,
+    manual_order_id bigint,
+    CONSTRAINT address_changes_source_present CHECK (((manual_order_id IS NOT NULL) OR ((upload_batch_id IS NOT NULL) AND (previous_upload_batch_id IS NOT NULL) AND (order_row_id IS NOT NULL) AND (previous_order_row_id IS NOT NULL))))
+);
+
+
+--
+-- Name: upload_batches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.upload_batches (
+    id bigint NOT NULL,
+    version_number integer,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    uploaded_by_id bigint NOT NULL,
+    previous_upload_batch_id bigint,
+    original_filename character varying NOT NULL,
+    file_sha256 character varying(64) NOT NULL,
+    byte_size bigint NOT NULL,
+    content_type character varying,
+    source_row_count integer,
+    row_count integer,
+    duplicate_rows_merged integer,
+    unknown_quantity_count integer,
+    compared_count integer,
+    increase_count integer,
+    decrease_count integer,
+    unchanged_count integer,
+    new_row_count integer,
+    missing_row_count integer,
+    error_code character varying,
+    error_message text,
+    validation_errors jsonb DEFAULT '[]'::jsonb NOT NULL,
+    warnings jsonb DEFAULT '[]'::jsonb NOT NULL,
+    processing_started_at timestamp(6) without time zone,
+    completed_at timestamp(6) without time zone,
+    failed_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    address_change_count integer,
+    moq_alert_count integer,
+    rescheduled_count integer,
+    business character varying DEFAULT 'dtp'::character varying NOT NULL,
+    CONSTRAINT upload_batches_business_valid CHECK (((business)::text = ANY (ARRAY[('dtp'::character varying)::text, ('gmbh'::character varying)::text]))),
+    CONSTRAINT upload_batches_status_valid CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('processing'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text]))),
+    CONSTRAINT upload_batches_version_iff_completed CHECK ((((status)::text = 'completed'::text) = (version_number IS NOT NULL)))
+);
+
+
+--
+-- Name: address_changes; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.address_changes AS
+ SELECT b.business,
+    c.upload_batch_id AS upload_id,
+    b.completed_at AS detected_at,
+    c.po_number,
+    c.part_number,
+    c.order_type,
+    c.ship_date,
+    c.old_address,
+    c.new_address
+   FROM (public.address_changes c
+     JOIN public.upload_batches b ON ((b.id = c.upload_batch_id)));
+
+
+--
+-- Name: invoice_allocations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.invoice_allocations (
+    id bigint NOT NULL,
+    invoice_id bigint NOT NULL,
+    line_index integer NOT NULL,
+    order_key character varying(64) NOT NULL,
+    order_row_id bigint,
+    manual_order_id bigint,
+    po_number character varying NOT NULL,
+    po_line_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    order_qty numeric(15,3),
+    qty numeric(15,3) NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT invoice_allocations_one_order CHECK (((order_row_id IS NULL) <> (manual_order_id IS NULL))),
+    CONSTRAINT invoice_allocations_qty_positive CHECK ((qty > (0)::numeric))
+);
+
+
+--
+-- Name: invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.invoices (
+    id bigint NOT NULL,
+    kind character varying NOT NULL,
+    business character varying,
+    invoice_number character varying(64) NOT NULL,
+    invoice_date date NOT NULL,
+    exporter character varying,
+    original_filename character varying NOT NULL,
+    lines jsonb DEFAULT '[]'::jsonb NOT NULL,
+    unmatched_lines jsonb DEFAULT '[]'::jsonb NOT NULL,
+    total_qty numeric(15,3) DEFAULT 0.0 NOT NULL,
+    matched_qty numeric(15,3) DEFAULT 0.0 NOT NULL,
+    uploaded_by_id bigint NOT NULL,
+    removed_at timestamp(6) without time zone,
+    removed_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT invoices_kind_valid CHECK (((kind)::text = ANY (ARRAY[('india'::character varying)::text, ('inc'::character varying)::text])))
+);
+
+
+--
+-- Name: invoice_lines; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.invoice_lines AS
+ SELECT i.kind,
+    i.business,
+    i.invoice_number,
+    i.invoice_date,
+    a.po_number,
+    a.po_line_number,
+    a.part_number,
+    a.order_type,
+    a.ship_date,
+    a.order_qty,
+    a.qty
+   FROM (public.invoice_allocations a
+     JOIN public.invoices i ON ((i.id = a.invoice_id)))
+  WHERE (i.removed_at IS NULL);
+
+
+--
+-- Name: invoices; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.invoices AS
+ SELECT kind,
+    business,
+    invoice_number,
+    invoice_date,
+    exporter,
+    total_qty,
+    matched_qty,
+    jsonb_array_length(COALESCE(unmatched_lines, '[]'::jsonb)) AS unmatched_line_count,
+    created_at AS uploaded_at
+   FROM public.invoices i
+  WHERE (removed_at IS NULL);
+
+
+--
+-- Name: moq_alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.moq_alerts (
+    id bigint NOT NULL,
+    upload_batch_id bigint,
+    order_row_id bigint,
+    product_id bigint NOT NULL,
+    group_key character varying(64) NOT NULL,
+    po_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    qty numeric(15,3) NOT NULL,
+    moq numeric(15,3) NOT NULL,
+    new_alert boolean NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    manual_order_id bigint,
+    firm_qty numeric(15,3),
+    po_issued_qty numeric(15,3),
+    received_qty numeric(15,3),
+    description character varying,
+    sash_part character varying,
+    CONSTRAINT moq_alerts_one_order CHECK (((order_row_id IS NULL) <> (manual_order_id IS NULL))),
+    CONSTRAINT moq_alerts_source_present CHECK (((upload_batch_id IS NOT NULL) OR (manual_order_id IS NOT NULL)))
+);
+
+
+--
+-- Name: moq_alerts; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.moq_alerts AS
+ SELECT b.business,
+    a.upload_batch_id AS upload_id,
+    b.completed_at AS detected_at,
+    a.po_number,
+    a.part_number,
+    a.order_type,
+    a.ship_date,
+    a.qty,
+    a.moq,
+    a.firm_qty,
+    a.po_issued_qty,
+    a.received_qty,
+    a.new_alert,
+    a.sash_part,
+    a.description
+   FROM (public.moq_alerts a
+     JOIN public.upload_batches b ON ((b.id = a.upload_batch_id)));
+
+
+--
+-- Name: order_uploads; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.order_uploads AS
+ SELECT id AS upload_id,
+    business,
+    version_number,
+    status,
+    original_filename,
+    created_at AS uploaded_at,
+    completed_at,
+    row_count,
+    new_row_count,
+    missing_row_count,
+    increase_count,
+    decrease_count,
+    unchanged_count,
+    rescheduled_count,
+    address_change_count,
+    moq_alert_count,
+    (id = ( SELECT l.id
+           FROM public.upload_batches l
+          WHERE (((l.business)::text = (b.business)::text) AND ((l.status)::text = 'completed'::text))
+          ORDER BY l.version_number DESC
+         LIMIT 1)) AS is_latest
+   FROM public.upload_batches b;
+
+
+--
+-- Name: manual_orders; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.manual_orders (
+    id bigint NOT NULL,
+    group_key character varying(64) NOT NULL,
+    po_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    po_line_number character varying NOT NULL,
+    ship_to_location character varying NOT NULL,
+    commodity_type character varying,
+    qty numeric(15,3),
+    previous_qty numeric(15,3),
+    effective_qty numeric(15,3),
+    quantity_source character varying NOT NULL,
+    due_date date,
+    unit character varying,
+    plant_code character varying,
+    last_asn_qty numeric(15,3),
+    last_asn_date date,
+    last_receipt_qty numeric(15,3),
+    last_receipt_date date,
+    last_packing_list_number character varying,
+    crossdock_location character varying,
+    dock_number character varying,
+    supplier_part_number character varying,
+    last_released_date date,
+    last_updated_date date,
+    source_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    source_columns character varying[] DEFAULT '{}'::character varying[] NOT NULL,
+    created_by_id bigint NOT NULL,
+    updated_by_id bigint NOT NULL,
+    deleted_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    business character varying DEFAULT 'dtp'::character varying NOT NULL,
+    CONSTRAINT manual_orders_business_valid CHECK (((business)::text = ANY (ARRAY[('dtp'::character varying)::text, ('gmbh'::character varying)::text]))),
+    CONSTRAINT manual_orders_quantities_non_negative CHECK (((qty >= (0)::numeric) AND (previous_qty >= (0)::numeric) AND (last_asn_qty >= (0)::numeric) AND (last_receipt_qty >= (0)::numeric))),
+    CONSTRAINT manual_orders_quantity_source_valid CHECK (((quantity_source)::text = ANY (ARRAY[('qty'::character varying)::text, ('previous_qty'::character varying)::text, ('unknown'::character varying)::text])))
+);
+
+
+--
+-- Name: order_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.order_deliveries (
+    id bigint NOT NULL,
+    order_key character varying(64) NOT NULL,
+    kind character varying NOT NULL,
+    order_row_id bigint,
+    manual_order_id bigint,
+    po_number character varying NOT NULL,
+    po_line_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    delivered_on date NOT NULL,
+    note character varying(500),
+    marked_by_id bigint NOT NULL,
+    removed_at timestamp(6) without time zone,
+    removed_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    invoice_number character varying(64),
+    invoice_lines jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT order_deliveries_dispatch_invoice CHECK ((((kind)::text <> 'dispatched'::text) OR (invoice_number IS NOT NULL))),
+    CONSTRAINT order_deliveries_kind_valid CHECK (((kind)::text = ANY (ARRAY[('received'::character varying)::text, ('dispatched'::character varying)::text, ('inbound'::character varying)::text, ('outbound'::character varying)::text]))),
+    CONSTRAINT order_deliveries_one_order CHECK (((order_row_id IS NULL) <> (manual_order_id IS NULL)))
+);
+
+
+--
+-- Name: order_firm_dates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.order_firm_dates (
+    id bigint NOT NULL,
+    order_key character varying(64) NOT NULL,
+    firm_on date NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: order_rows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.order_rows (
+    id bigint NOT NULL,
+    upload_batch_id bigint NOT NULL,
+    source_row_number integer NOT NULL,
+    group_key character varying(64) NOT NULL,
+    current boolean NOT NULL,
+    group_row_count integer NOT NULL,
+    po_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    po_line_number character varying NOT NULL,
+    ship_to_location character varying NOT NULL,
+    commodity_type character varying,
+    qty numeric(15,3),
+    previous_qty numeric(15,3),
+    effective_qty numeric(15,3),
+    quantity_source character varying NOT NULL,
+    due_date date,
+    unit character varying,
+    plant_code character varying,
+    last_asn_qty numeric(15,3),
+    last_asn_date date,
+    last_receipt_qty numeric(15,3),
+    last_receipt_date date,
+    last_packing_list_number character varying,
+    crossdock_location character varying,
+    dock_number character varying,
+    supplier_part_number character varying,
+    last_released_date date,
+    last_updated_date date,
+    source_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    source_columns character varying[] DEFAULT '{}'::character varying[] NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT order_rows_quantity_source_valid CHECK (((quantity_source)::text = ANY (ARRAY[('qty'::character varying)::text, ('previous_qty'::character varying)::text, ('unknown'::character varying)::text])))
+);
+
+
+--
+-- Name: orders; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.orders AS
+ SELECT b.business,
+    'upload'::text AS source,
+    r.upload_batch_id AS upload_id,
+    r.po_number,
+    r.po_line_number,
+    r.part_number,
+    r.order_type,
+    r.ship_date,
+    r.due_date,
+    r.qty,
+    r.previous_qty,
+    r.effective_qty,
+    r.ship_to_location,
+    r.commodity_type,
+    r.unit,
+    r.plant_code,
+    r.last_asn_qty,
+    r.last_asn_date,
+    r.last_receipt_qty,
+    r.last_receipt_date,
+    r.supplier_part_number,
+    f.firm_on AS firm_date,
+    ( SELECT d.kind
+           FROM public.order_deliveries d
+          WHERE ((d.removed_at IS NULL) AND ((d.order_key)::text = encode(sha256(convert_to(concat_ws(chr(31), encode(sha256(convert_to(concat_ws(chr(31), r.po_number, r.part_number, r.order_type), 'UTF8'::name)), 'hex'::text), r.po_line_number, to_char((r.ship_date)::timestamp with time zone, 'YYYY-MM-DD'::text)), 'UTF8'::name)), 'hex'::text)))
+          ORDER BY (array_position(ARRAY['received'::character varying, 'dispatched'::character varying, 'inbound'::character varying, 'outbound'::character varying], d.kind)) DESC
+         LIMIT 1) AS status_mark
+   FROM ((public.order_rows r
+     JOIN public.upload_batches b ON ((b.id = r.upload_batch_id)))
+     LEFT JOIN public.order_firm_dates f ON (((f.order_key)::text = encode(sha256(convert_to(concat_ws(chr(31), encode(sha256(convert_to(concat_ws(chr(31), r.po_number, r.part_number, r.order_type), 'UTF8'::name)), 'hex'::text), r.po_line_number, to_char((r.ship_date)::timestamp with time zone, 'YYYY-MM-DD'::text)), 'UTF8'::name)), 'hex'::text))))
+  WHERE (b.id IN ( SELECT DISTINCT ON (upload_batches.business) upload_batches.id
+           FROM public.upload_batches
+          WHERE ((upload_batches.status)::text = 'completed'::text)
+          ORDER BY upload_batches.business, upload_batches.version_number DESC))
+UNION ALL
+ SELECT m.business,
+    'manual'::text AS source,
+    NULL::bigint AS upload_id,
+    m.po_number,
+    m.po_line_number,
+    m.part_number,
+    m.order_type,
+    m.ship_date,
+    m.due_date,
+    m.qty,
+    m.previous_qty,
+    m.effective_qty,
+    m.ship_to_location,
+    m.commodity_type,
+    m.unit,
+    m.plant_code,
+    m.last_asn_qty,
+    m.last_asn_date,
+    m.last_receipt_qty,
+    m.last_receipt_date,
+    m.supplier_part_number,
+    NULL::date AS firm_date,
+    ( SELECT d.kind
+           FROM public.order_deliveries d
+          WHERE ((d.removed_at IS NULL) AND ((d.order_key)::text = encode(sha256(convert_to((('manual'::text || chr(31)) || (m.id)::text), 'UTF8'::name)), 'hex'::text)))
+          ORDER BY (array_position(ARRAY['received'::character varying, 'dispatched'::character varying, 'inbound'::character varying, 'outbound'::character varying], d.kind)) DESC
+         LIMIT 1) AS status_mark
+   FROM public.manual_orders m
+  WHERE (m.deleted_at IS NULL);
+
+
+--
+-- Name: price_changes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.price_changes (
+    id bigint NOT NULL,
+    product_id bigint NOT NULL,
+    vendor_product_id bigint,
+    kind character varying NOT NULL,
+    vendor_name character varying,
+    old_amount numeric(15,4),
+    new_amount numeric(15,4),
+    old_set_amount numeric(15,4),
+    new_set_amount numeric(15,4),
+    currency character varying(3),
+    source character varying NOT NULL,
+    upload_batch_id bigint,
+    changed_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT price_changes_kind_valid CHECK (((kind)::text = ANY (ARRAY[('customer'::character varying)::text, ('vendor'::character varying)::text]))),
+    CONSTRAINT price_changes_source_valid CHECK (((source)::text = ANY (ARRAY[('upload'::character varying)::text, ('manual'::character varying)::text, ('import'::character varying)::text])))
+);
+
+
+--
+-- Name: products; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.products (
+    id bigint NOT NULL,
+    part_number character varying NOT NULL,
+    commodity_type character varying,
+    source character varying NOT NULL,
+    created_by_id bigint,
+    first_seen_upload_batch_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    moq numeric(15,3),
+    sash_part character varying,
+    vendor_part character varying,
+    description text,
+    weight_kg numeric(12,4),
+    pack_size integer DEFAULT 1 NOT NULL,
+    moq_sets numeric(15,3),
+    moq_text character varying(200),
+    customer_price numeric(15,4),
+    discontinued boolean DEFAULT false NOT NULL,
+    CONSTRAINT products_customer_price_valid CHECK (((customer_price IS NULL) OR (customer_price >= (0)::numeric))),
+    CONSTRAINT products_moq_positive CHECK (((moq IS NULL) OR (moq > (0)::numeric))),
+    CONSTRAINT products_moq_sets_positive CHECK (((moq_sets IS NULL) OR (moq_sets > (0)::numeric))),
+    CONSTRAINT products_pack_size_positive CHECK ((pack_size >= 1)),
+    CONSTRAINT products_source_valid CHECK (((source)::text = ANY (ARRAY[('upload'::character varying)::text, ('manual'::character varying)::text]))),
+    CONSTRAINT products_weight_valid CHECK (((weight_kg IS NULL) OR (weight_kg >= (0)::numeric)))
+);
+
+
+--
+-- Name: price_changes; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.price_changes AS
+ SELECT p.part_number,
+    c.kind,
+    c.vendor_name,
+    c.old_amount,
+    c.new_amount,
+    c.old_set_amount,
+    c.new_set_amount,
+    c.currency,
+    c.source,
+    c.created_at AS changed_at
+   FROM (public.price_changes c
+     JOIN public.products p ON ((p.id = c.product_id)));
+
+
+--
+-- Name: products; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.products AS
+ SELECT part_number,
+    sash_part,
+    vendor_part,
+    description,
+    commodity_type,
+    moq,
+    moq_sets,
+    moq_text,
+    pack_size,
+    customer_price,
+    weight_kg,
+    discontinued,
+    created_at
+   FROM public.products p;
+
+
+--
+-- Name: quantity_changes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.quantity_changes (
+    id bigint NOT NULL,
+    upload_batch_id bigint,
+    previous_upload_batch_id bigint,
+    order_snapshot_row_id bigint,
+    previous_order_snapshot_row_id bigint,
+    business_key_hash character varying(64) NOT NULL,
+    ship_to_location character varying NOT NULL,
+    order_type character varying NOT NULL,
+    po_number character varying NOT NULL,
+    po_line_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    ship_date date NOT NULL,
+    commodity_type character varying,
+    old_qty numeric(15,3) NOT NULL,
+    new_qty numeric(15,3) NOT NULL,
+    difference numeric(15,3) NOT NULL,
+    direction character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    order_row_id bigint,
+    previous_order_row_id bigint,
+    manual_order_id bigint,
+    previous_ship_date date,
+    CONSTRAINT quantity_changes_difference_valid CHECK (((difference = (new_qty - old_qty)) AND ((difference <> (0)::numeric) OR ((direction)::text = ANY (ARRAY[('added'::character varying)::text, ('removed'::character varying)::text, ('rescheduled'::character varying)::text]))))),
+    CONSTRAINT quantity_changes_direction_valid CHECK (((((direction)::text = 'increase'::text) AND (difference > (0)::numeric)) OR (((direction)::text = 'decrease'::text) AND (difference < (0)::numeric)) OR (((direction)::text = 'added'::text) AND (old_qty = (0)::numeric)) OR (((direction)::text = 'removed'::text) AND (new_qty = (0)::numeric)) OR (((direction)::text = 'rescheduled'::text) AND (difference = (0)::numeric) AND (previous_ship_date IS NOT NULL)))),
+    CONSTRAINT quantity_changes_source_present CHECK (((manual_order_id IS NOT NULL) OR ((upload_batch_id IS NOT NULL) AND (previous_upload_batch_id IS NOT NULL))))
+);
+
+
+--
+-- Name: quantity_changes; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.quantity_changes AS
+ SELECT b.business,
+    c.upload_batch_id AS upload_id,
+    b.completed_at AS detected_at,
+    c.po_number,
+    c.po_line_number,
+    c.part_number,
+    c.order_type,
+    c.ship_date,
+    c.previous_ship_date,
+    c.old_qty,
+    c.new_qty,
+    c.difference,
+    c.direction,
+    c.ship_to_location
+   FROM (public.quantity_changes c
+     JOIN public.upload_batches b ON ((b.id = c.upload_batch_id)));
+
+
+--
+-- Name: status_marks; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.status_marks AS
+ SELECT COALESCE(b.business, m.business) AS business,
+    d.kind,
+    d.po_number,
+    d.po_line_number,
+    d.part_number,
+    d.order_type,
+    d.ship_date,
+    d.delivered_on,
+    d.invoice_number,
+    d.note,
+    d.created_at AS marked_at
+   FROM (((public.order_deliveries d
+     LEFT JOIN public.order_rows r ON ((r.id = d.order_row_id)))
+     LEFT JOIN public.upload_batches b ON ((b.id = r.upload_batch_id)))
+     LEFT JOIN public.manual_orders m ON ((m.id = d.manual_order_id)))
+  WHERE (d.removed_at IS NULL);
+
+
+--
+-- Name: vendor_order_placements; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vendor_order_placements (
+    id bigint NOT NULL,
+    order_key character varying(64) NOT NULL,
+    order_row_id bigint,
+    upload_batch_id bigint,
+    product_id bigint,
+    po_number character varying NOT NULL,
+    po_line_number character varying NOT NULL,
+    part_number character varying NOT NULL,
+    order_type character varying NOT NULL,
+    ship_date date NOT NULL,
+    due_date date,
+    unit character varying,
+    order_qty numeric(15,3) NOT NULL,
+    moq numeric(15,3),
+    placed_by_id bigint NOT NULL,
+    placed_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    manual_order_id bigint,
+    allocated_qty numeric(15,3),
+    vendor_po_import_id bigint,
+    CONSTRAINT vendor_order_placements_allocated_positive CHECK (((allocated_qty IS NULL) OR (allocated_qty > (0)::numeric))),
+    CONSTRAINT vendor_order_placements_one_order CHECK ((((manual_order_id IS NOT NULL) AND (order_row_id IS NULL) AND (upload_batch_id IS NULL)) OR ((manual_order_id IS NULL) AND (order_row_id IS NOT NULL) AND (upload_batch_id IS NOT NULL)))),
+    CONSTRAINT vendor_order_placements_qty_positive CHECK ((order_qty > (0)::numeric))
+);
+
+
+--
+-- Name: vendor_order_receipts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vendor_order_receipts (
+    id bigint NOT NULL,
+    vendor_order_id bigint NOT NULL,
+    received_on date NOT NULL,
+    invoice_number character varying NOT NULL,
+    qty numeric(15,3) NOT NULL,
+    rate numeric(15,4),
+    value numeric(15,2),
+    vendor_po_import_id bigint,
+    created_by_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT vendor_order_receipts_qty_positive CHECK ((qty > (0)::numeric))
+);
+
+
+--
+-- Name: vendor_orders; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vendor_orders (
+    id bigint NOT NULL,
+    vendor_order_placement_id bigint NOT NULL,
+    vendor_id bigint NOT NULL,
+    number character varying NOT NULL,
+    qty numeric(15,3) NOT NULL,
+    unit_price numeric(15,4),
+    price_currency character varying(3),
+    price_note character varying,
+    email_status character varying DEFAULT 'not_sent'::character varying NOT NULL,
+    email_recipient character varying,
+    email_attempts integer DEFAULT 0 NOT NULL,
+    email_last_error text,
+    email_last_attempt_at timestamp(6) without time zone,
+    email_sent_at timestamp(6) without time zone,
+    email_provider_message_id character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    unit character varying DEFAULT 'sets'::character varying NOT NULL,
+    ship_date date,
+    order_placed_at timestamp(6) without time zone,
+    order_placed_by_id bigint,
+    source character varying DEFAULT 'app'::character varying NOT NULL,
+    goods_received_at timestamp(6) without time zone,
+    goods_received_by_id bigint,
+    order_date date,
+    source_order_key character varying(64),
+    CONSTRAINT vendor_orders_email_status_valid CHECK (((email_status)::text = ANY (ARRAY[('not_sent'::character varying)::text, ('pending'::character varying)::text, ('sent'::character varying)::text, ('failed'::character varying)::text, ('no_email'::character varying)::text]))),
+    CONSTRAINT vendor_orders_qty_positive CHECK ((qty > (0)::numeric)),
+    CONSTRAINT vendor_orders_source_valid CHECK (((source)::text = ANY (ARRAY[('app'::character varying)::text, ('file'::character varying)::text]))),
+    CONSTRAINT vendor_orders_unit_valid CHECK (((unit)::text = ANY (ARRAY[('sets'::character varying)::text, ('pcs'::character varying)::text])))
+);
+
+
+--
+-- Name: vendors; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vendors (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    email character varying,
+    address text,
+    gst character varying(32),
+    phone character varying(200),
+    code character varying(20),
+    vendor_type character varying DEFAULT 'business'::character varying NOT NULL,
+    salutation character varying(10),
+    first_name character varying(100),
+    last_name character varying(100),
+    company_name character varying(200),
+    mobile character varying(200),
+    language character varying(40) DEFAULT 'English'::character varying NOT NULL,
+    gst_treatment character varying,
+    place_of_supply character varying(60),
+    pan character varying(10),
+    tax_preference character varying DEFAULT 'taxable'::character varying NOT NULL,
+    currency character varying(3) DEFAULT 'INR'::character varying NOT NULL,
+    payment_terms character varying(200),
+    lead_days integer,
+    gst_rate numeric(5,2),
+    tax_officer_address text,
+    portal_enabled boolean DEFAULT false NOT NULL,
+    remarks text,
+    CONSTRAINT vendors_gst_rate_valid CHECK (((gst_rate IS NULL) OR (gst_rate >= (0)::numeric))),
+    CONSTRAINT vendors_lead_days_valid CHECK (((lead_days IS NULL) OR (lead_days >= 0))),
+    CONSTRAINT vendors_tax_preference_valid CHECK (((tax_preference)::text = ANY (ARRAY[('taxable'::character varying)::text, ('tax_exempt'::character varying)::text]))),
+    CONSTRAINT vendors_type_valid CHECK (((vendor_type)::text = ANY (ARRAY[('business'::character varying)::text, ('individual'::character varying)::text])))
+);
+
+
+--
+-- Name: vendor_po_receipts; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.vendor_po_receipts AS
+ SELECT o.number AS vendor_po,
+    v.name AS vendor_name,
+    p.po_number,
+    p.part_number,
+    x.received_on,
+    x.invoice_number,
+    x.qty,
+    x.rate,
+    x.value
+   FROM (((public.vendor_order_receipts x
+     JOIN public.vendor_orders o ON ((o.id = x.vendor_order_id)))
+     JOIN public.vendors v ON ((v.id = o.vendor_id)))
+     JOIN public.vendor_order_placements p ON ((p.id = o.vendor_order_placement_id)));
+
+
+--
+-- Name: vendor_pos; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.vendor_pos AS
+ SELECT o.number AS vendor_po,
+    v.name AS vendor_name,
+    COALESCE(b.business, m.business) AS business,
+    p.po_number,
+    p.po_line_number,
+    p.part_number,
+    p.order_type,
+    p.ship_date,
+    o.qty,
+    o.unit,
+    o.unit_price,
+    o.price_currency,
+    o.order_date,
+    o.order_placed_at,
+    o.goods_received_at,
+    o.source,
+    COALESCE(( SELECT sum(x.qty) AS sum
+           FROM public.vendor_order_receipts x
+          WHERE (x.vendor_order_id = o.id)), (0)::numeric) AS received_qty,
+    o.created_at
+   FROM ((((public.vendor_orders o
+     JOIN public.vendors v ON ((v.id = o.vendor_id)))
+     JOIN public.vendor_order_placements p ON ((p.id = o.vendor_order_placement_id)))
+     LEFT JOIN public.upload_batches b ON ((b.id = p.upload_batch_id)))
+     LEFT JOIN public.manual_orders m ON ((m.id = p.manual_order_id)));
+
+
+--
+-- Name: vendor_products; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vendor_products (
+    id bigint NOT NULL,
+    vendor_id bigint NOT NULL,
+    product_id bigint NOT NULL,
+    sash_part character varying,
+    vendor_part character varying,
+    description text,
+    moq numeric(15,3),
+    weight_kg numeric(12,4),
+    price_amount numeric(15,4),
+    price_currency character varying(3) DEFAULT 'INR'::character varying NOT NULL,
+    price_note character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    pack_size integer DEFAULT 1 NOT NULL,
+    moq_sets numeric(15,3),
+    set_price_amount numeric(15,4),
+    moq_text character varying(200),
+    price_text character varying(200),
+    available_qty numeric(15,3),
+    CONSTRAINT vendor_products_available_qty_non_negative CHECK (((available_qty IS NULL) OR (available_qty >= (0)::numeric))),
+    CONSTRAINT vendor_products_currency_valid CHECK (((price_currency)::text = ANY (ARRAY[('INR'::character varying)::text, ('USD'::character varying)::text, ('EUR'::character varying)::text, ('CNY'::character varying)::text, ('GBP'::character varying)::text]))),
+    CONSTRAINT vendor_products_moq_positive CHECK (((moq IS NULL) OR (moq > (0)::numeric))),
+    CONSTRAINT vendor_products_moq_sets_positive CHECK (((moq_sets IS NULL) OR (moq_sets > (0)::numeric))),
+    CONSTRAINT vendor_products_pack_size_positive CHECK ((pack_size >= 1)),
+    CONSTRAINT vendor_products_price_valid CHECK (((price_amount IS NULL) OR (price_amount >= (0)::numeric))),
+    CONSTRAINT vendor_products_set_price_valid CHECK (((set_price_amount IS NULL) OR (set_price_amount >= (0)::numeric))),
+    CONSTRAINT vendor_products_weight_valid CHECK (((weight_kg IS NULL) OR (weight_kg >= (0)::numeric)))
+);
+
+
+--
+-- Name: vendor_products; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.vendor_products AS
+ SELECT v.name AS vendor_name,
+    p.part_number,
+    vp.sash_part,
+    vp.vendor_part,
+    vp.description,
+    vp.moq,
+    vp.moq_sets,
+    vp.moq_text,
+    vp.pack_size,
+    vp.price_amount,
+    vp.set_price_amount,
+    vp.price_currency,
+    vp.price_text,
+    vp.available_qty,
+    vp.weight_kg,
+    vp.updated_at
+   FROM ((public.vendor_products vp
+     JOIN public.vendors v ON ((v.id = vp.vendor_id)))
+     JOIN public.products p ON ((p.id = vp.product_id)));
+
+
+--
+-- Name: vendors; Type: VIEW; Schema: ai; Owner: -
+--
+
+CREATE VIEW ai.vendors AS
+ SELECT name,
+    code,
+    vendor_type,
+    company_name,
+    currency,
+    payment_terms,
+    lead_days,
+    place_of_supply,
+    gst_rate,
+    portal_enabled,
+    created_at
+   FROM public.vendors v;
+
 
 --
 -- Name: active_storage_attachments; Type: TABLE; Schema: public; Owner: -
@@ -204,29 +1102,6 @@ ALTER SEQUENCE public.active_storage_variant_records_id_seq OWNED BY public.acti
 
 
 --
--- Name: address_changes; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.address_changes (
-    id bigint NOT NULL,
-    upload_batch_id bigint,
-    previous_upload_batch_id bigint,
-    order_row_id bigint,
-    previous_order_row_id bigint,
-    group_key character varying(64) NOT NULL,
-    po_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    old_address text,
-    new_address text,
-    created_at timestamp(6) without time zone NOT NULL,
-    manual_order_id bigint,
-    CONSTRAINT address_changes_source_present CHECK (((manual_order_id IS NOT NULL) OR ((upload_batch_id IS NOT NULL) AND (previous_upload_batch_id IS NOT NULL) AND (order_row_id IS NOT NULL) AND (previous_order_row_id IS NOT NULL))))
-);
-
-
---
 -- Name: address_changes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -324,6 +1199,85 @@ CREATE SEQUENCE public.ageing_notifications_id_seq
 --
 
 ALTER SEQUENCE public.ageing_notifications_id_seq OWNED BY public.ageing_notifications.id;
+
+
+--
+-- Name: ai_conversations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ai_conversations (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    title character varying NOT NULL,
+    business character varying,
+    transcript jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: ai_conversations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ai_conversations_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ai_conversations_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ai_conversations_id_seq OWNED BY public.ai_conversations.id;
+
+
+--
+-- Name: ai_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ai_messages (
+    id bigint NOT NULL,
+    ai_conversation_id bigint NOT NULL,
+    role character varying NOT NULL,
+    content text,
+    status character varying DEFAULT 'done'::character varying NOT NULL,
+    steps jsonb DEFAULT '[]'::jsonb NOT NULL,
+    error text,
+    usage jsonb DEFAULT '{}'::jsonb NOT NULL,
+    provider character varying,
+    model character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    suggestions jsonb DEFAULT '[]'::jsonb NOT NULL,
+    feedback character varying,
+    feedback_note text,
+    CONSTRAINT ai_messages_feedback_valid CHECK (((feedback IS NULL) OR ((feedback)::text = ANY ((ARRAY['up'::character varying, 'down'::character varying])::text[])))),
+    CONSTRAINT ai_messages_role_valid CHECK (((role)::text = ANY ((ARRAY['user'::character varying, 'assistant'::character varying])::text[]))),
+    CONSTRAINT ai_messages_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'done'::character varying, 'failed'::character varying])::text[])))
+);
+
+
+--
+-- Name: ai_messages_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ai_messages_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ai_messages_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ai_messages_id_seq OWNED BY public.ai_messages.id;
 
 
 --
@@ -485,30 +1439,6 @@ ALTER SEQUENCE public.import_issues_id_seq OWNED BY public.import_issues.id;
 
 
 --
--- Name: invoice_allocations; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.invoice_allocations (
-    id bigint NOT NULL,
-    invoice_id bigint NOT NULL,
-    line_index integer NOT NULL,
-    order_key character varying(64) NOT NULL,
-    order_row_id bigint,
-    manual_order_id bigint,
-    po_number character varying NOT NULL,
-    po_line_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    order_qty numeric(15,3),
-    qty numeric(15,3) NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT invoice_allocations_one_order CHECK (((order_row_id IS NULL) <> (manual_order_id IS NULL))),
-    CONSTRAINT invoice_allocations_qty_positive CHECK ((qty > (0)::numeric))
-);
-
-
---
 -- Name: invoice_allocations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -525,31 +1455,6 @@ CREATE SEQUENCE public.invoice_allocations_id_seq
 --
 
 ALTER SEQUENCE public.invoice_allocations_id_seq OWNED BY public.invoice_allocations.id;
-
-
---
--- Name: invoices; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.invoices (
-    id bigint NOT NULL,
-    kind character varying NOT NULL,
-    business character varying,
-    invoice_number character varying(64) NOT NULL,
-    invoice_date date NOT NULL,
-    exporter character varying,
-    original_filename character varying NOT NULL,
-    lines jsonb DEFAULT '[]'::jsonb NOT NULL,
-    unmatched_lines jsonb DEFAULT '[]'::jsonb NOT NULL,
-    total_qty numeric(15,3) DEFAULT 0.0 NOT NULL,
-    matched_qty numeric(15,3) DEFAULT 0.0 NOT NULL,
-    uploaded_by_id bigint NOT NULL,
-    removed_at timestamp(6) without time zone,
-    removed_by_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT invoices_kind_valid CHECK (((kind)::text = ANY (ARRAY[('india'::character varying)::text, ('inc'::character varying)::text])))
-);
 
 
 --
@@ -572,51 +1477,6 @@ ALTER SEQUENCE public.invoices_id_seq OWNED BY public.invoices.id;
 
 
 --
--- Name: manual_orders; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.manual_orders (
-    id bigint NOT NULL,
-    group_key character varying(64) NOT NULL,
-    po_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    po_line_number character varying NOT NULL,
-    ship_to_location character varying NOT NULL,
-    commodity_type character varying,
-    qty numeric(15,3),
-    previous_qty numeric(15,3),
-    effective_qty numeric(15,3),
-    quantity_source character varying NOT NULL,
-    due_date date,
-    unit character varying,
-    plant_code character varying,
-    last_asn_qty numeric(15,3),
-    last_asn_date date,
-    last_receipt_qty numeric(15,3),
-    last_receipt_date date,
-    last_packing_list_number character varying,
-    crossdock_location character varying,
-    dock_number character varying,
-    supplier_part_number character varying,
-    last_released_date date,
-    last_updated_date date,
-    source_data jsonb DEFAULT '{}'::jsonb NOT NULL,
-    source_columns character varying[] DEFAULT '{}'::character varying[] NOT NULL,
-    created_by_id bigint NOT NULL,
-    updated_by_id bigint NOT NULL,
-    deleted_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    business character varying DEFAULT 'dtp'::character varying NOT NULL,
-    CONSTRAINT manual_orders_business_valid CHECK (((business)::text = ANY (ARRAY[('dtp'::character varying)::text, ('gmbh'::character varying)::text]))),
-    CONSTRAINT manual_orders_quantities_non_negative CHECK (((qty >= (0)::numeric) AND (previous_qty >= (0)::numeric) AND (last_asn_qty >= (0)::numeric) AND (last_receipt_qty >= (0)::numeric))),
-    CONSTRAINT manual_orders_quantity_source_valid CHECK (((quantity_source)::text = ANY (ARRAY[('qty'::character varying)::text, ('previous_qty'::character varying)::text, ('unknown'::character varying)::text])))
-);
-
-
---
 -- Name: manual_orders_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -633,35 +1493,6 @@ CREATE SEQUENCE public.manual_orders_id_seq
 --
 
 ALTER SEQUENCE public.manual_orders_id_seq OWNED BY public.manual_orders.id;
-
-
---
--- Name: moq_alerts; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.moq_alerts (
-    id bigint NOT NULL,
-    upload_batch_id bigint,
-    order_row_id bigint,
-    product_id bigint NOT NULL,
-    group_key character varying(64) NOT NULL,
-    po_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    qty numeric(15,3) NOT NULL,
-    moq numeric(15,3) NOT NULL,
-    new_alert boolean NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    manual_order_id bigint,
-    firm_qty numeric(15,3),
-    po_issued_qty numeric(15,3),
-    received_qty numeric(15,3),
-    description character varying,
-    sash_part character varying,
-    CONSTRAINT moq_alerts_one_order CHECK (((order_row_id IS NULL) <> (manual_order_id IS NULL))),
-    CONSTRAINT moq_alerts_source_present CHECK (((upload_batch_id IS NOT NULL) OR (manual_order_id IS NOT NULL)))
-);
 
 
 --
@@ -730,36 +1561,6 @@ ALTER SEQUENCE public.notifications_id_seq OWNED BY public.notifications.id;
 
 
 --
--- Name: order_deliveries; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.order_deliveries (
-    id bigint NOT NULL,
-    order_key character varying(64) NOT NULL,
-    kind character varying NOT NULL,
-    order_row_id bigint,
-    manual_order_id bigint,
-    po_number character varying NOT NULL,
-    po_line_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    delivered_on date NOT NULL,
-    note character varying(500),
-    marked_by_id bigint NOT NULL,
-    removed_at timestamp(6) without time zone,
-    removed_by_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    invoice_number character varying(64),
-    invoice_lines jsonb DEFAULT '[]'::jsonb NOT NULL,
-    CONSTRAINT order_deliveries_dispatch_invoice CHECK ((((kind)::text <> 'dispatched'::text) OR (invoice_number IS NOT NULL))),
-    CONSTRAINT order_deliveries_kind_valid CHECK (((kind)::text = ANY (ARRAY[('received'::character varying)::text, ('dispatched'::character varying)::text, ('inbound'::character varying)::text, ('outbound'::character varying)::text]))),
-    CONSTRAINT order_deliveries_one_order CHECK (((order_row_id IS NULL) <> (manual_order_id IS NULL)))
-);
-
-
---
 -- Name: order_deliveries_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -776,19 +1577,6 @@ CREATE SEQUENCE public.order_deliveries_id_seq
 --
 
 ALTER SEQUENCE public.order_deliveries_id_seq OWNED BY public.order_deliveries.id;
-
-
---
--- Name: order_firm_dates; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.order_firm_dates (
-    id bigint NOT NULL,
-    order_key character varying(64) NOT NULL,
-    firm_on date NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
 
 
 --
@@ -844,48 +1632,6 @@ CREATE SEQUENCE public.order_merges_id_seq
 --
 
 ALTER SEQUENCE public.order_merges_id_seq OWNED BY public.order_merges.id;
-
-
---
--- Name: order_rows; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.order_rows (
-    id bigint NOT NULL,
-    upload_batch_id bigint NOT NULL,
-    source_row_number integer NOT NULL,
-    group_key character varying(64) NOT NULL,
-    current boolean NOT NULL,
-    group_row_count integer NOT NULL,
-    po_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    po_line_number character varying NOT NULL,
-    ship_to_location character varying NOT NULL,
-    commodity_type character varying,
-    qty numeric(15,3),
-    previous_qty numeric(15,3),
-    effective_qty numeric(15,3),
-    quantity_source character varying NOT NULL,
-    due_date date,
-    unit character varying,
-    plant_code character varying,
-    last_asn_qty numeric(15,3),
-    last_asn_date date,
-    last_receipt_qty numeric(15,3),
-    last_receipt_date date,
-    last_packing_list_number character varying,
-    crossdock_location character varying,
-    dock_number character varying,
-    supplier_part_number character varying,
-    last_released_date date,
-    last_updated_date date,
-    source_data jsonb DEFAULT '{}'::jsonb NOT NULL,
-    source_columns character varying[] DEFAULT '{}'::character varying[] NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT order_rows_quantity_source_valid CHECK (((quantity_source)::text = ANY (ARRAY[('qty'::character varying)::text, ('previous_qty'::character varying)::text, ('unknown'::character varying)::text])))
-);
 
 
 --
@@ -970,30 +1716,6 @@ ALTER SEQUENCE public.order_snapshot_rows_id_seq OWNED BY public.order_snapshot_
 
 
 --
--- Name: price_changes; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.price_changes (
-    id bigint NOT NULL,
-    product_id bigint NOT NULL,
-    vendor_product_id bigint,
-    kind character varying NOT NULL,
-    vendor_name character varying,
-    old_amount numeric(15,4),
-    new_amount numeric(15,4),
-    old_set_amount numeric(15,4),
-    new_set_amount numeric(15,4),
-    currency character varying(3),
-    source character varying NOT NULL,
-    upload_batch_id bigint,
-    changed_by_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT price_changes_kind_valid CHECK (((kind)::text = ANY (ARRAY[('customer'::character varying)::text, ('vendor'::character varying)::text]))),
-    CONSTRAINT price_changes_source_valid CHECK (((source)::text = ANY (ARRAY[('upload'::character varying)::text, ('manual'::character varying)::text, ('import'::character varying)::text])))
-);
-
-
---
 -- Name: price_changes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1050,38 +1772,6 @@ CREATE SEQUENCE public.product_conflicts_id_seq
 --
 
 ALTER SEQUENCE public.product_conflicts_id_seq OWNED BY public.product_conflicts.id;
-
-
---
--- Name: products; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.products (
-    id bigint NOT NULL,
-    part_number character varying NOT NULL,
-    commodity_type character varying,
-    source character varying NOT NULL,
-    created_by_id bigint,
-    first_seen_upload_batch_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    moq numeric(15,3),
-    sash_part character varying,
-    vendor_part character varying,
-    description text,
-    weight_kg numeric(12,4),
-    pack_size integer DEFAULT 1 NOT NULL,
-    moq_sets numeric(15,3),
-    moq_text character varying(200),
-    customer_price numeric(15,4),
-    discontinued boolean DEFAULT false NOT NULL,
-    CONSTRAINT products_customer_price_valid CHECK (((customer_price IS NULL) OR (customer_price >= (0)::numeric))),
-    CONSTRAINT products_moq_positive CHECK (((moq IS NULL) OR (moq > (0)::numeric))),
-    CONSTRAINT products_moq_sets_positive CHECK (((moq_sets IS NULL) OR (moq_sets > (0)::numeric))),
-    CONSTRAINT products_pack_size_positive CHECK ((pack_size >= 1)),
-    CONSTRAINT products_source_valid CHECK (((source)::text = ANY (ARRAY[('upload'::character varying)::text, ('manual'::character varying)::text]))),
-    CONSTRAINT products_weight_valid CHECK (((weight_kg IS NULL) OR (weight_kg >= (0)::numeric)))
-);
 
 
 --
@@ -1143,39 +1833,6 @@ CREATE SEQUENCE public.purchase_issues_id_seq
 --
 
 ALTER SEQUENCE public.purchase_issues_id_seq OWNED BY public.purchase_issues.id;
-
-
---
--- Name: quantity_changes; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.quantity_changes (
-    id bigint NOT NULL,
-    upload_batch_id bigint,
-    previous_upload_batch_id bigint,
-    order_snapshot_row_id bigint,
-    previous_order_snapshot_row_id bigint,
-    business_key_hash character varying(64) NOT NULL,
-    ship_to_location character varying NOT NULL,
-    order_type character varying NOT NULL,
-    po_number character varying NOT NULL,
-    po_line_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    ship_date date NOT NULL,
-    commodity_type character varying,
-    old_qty numeric(15,3) NOT NULL,
-    new_qty numeric(15,3) NOT NULL,
-    difference numeric(15,3) NOT NULL,
-    direction character varying NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    order_row_id bigint,
-    previous_order_row_id bigint,
-    manual_order_id bigint,
-    previous_ship_date date,
-    CONSTRAINT quantity_changes_difference_valid CHECK (((difference = (new_qty - old_qty)) AND ((difference <> (0)::numeric) OR ((direction)::text = ANY (ARRAY[('added'::character varying)::text, ('removed'::character varying)::text, ('rescheduled'::character varying)::text]))))),
-    CONSTRAINT quantity_changes_direction_valid CHECK (((((direction)::text = 'increase'::text) AND (difference > (0)::numeric)) OR (((direction)::text = 'decrease'::text) AND (difference < (0)::numeric)) OR (((direction)::text = 'added'::text) AND (old_qty = (0)::numeric)) OR (((direction)::text = 'removed'::text) AND (new_qty = (0)::numeric)) OR (((direction)::text = 'rescheduled'::text) AND (difference = (0)::numeric) AND (previous_ship_date IS NOT NULL)))),
-    CONSTRAINT quantity_changes_source_present CHECK (((manual_order_id IS NOT NULL) OR ((upload_batch_id IS NOT NULL) AND (previous_upload_batch_id IS NOT NULL))))
-);
 
 
 --
@@ -1446,49 +2103,6 @@ CREATE TABLE public.schema_migrations (
 
 
 --
--- Name: upload_batches; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.upload_batches (
-    id bigint NOT NULL,
-    version_number integer,
-    status character varying DEFAULT 'pending'::character varying NOT NULL,
-    uploaded_by_id bigint NOT NULL,
-    previous_upload_batch_id bigint,
-    original_filename character varying NOT NULL,
-    file_sha256 character varying(64) NOT NULL,
-    byte_size bigint NOT NULL,
-    content_type character varying,
-    source_row_count integer,
-    row_count integer,
-    duplicate_rows_merged integer,
-    unknown_quantity_count integer,
-    compared_count integer,
-    increase_count integer,
-    decrease_count integer,
-    unchanged_count integer,
-    new_row_count integer,
-    missing_row_count integer,
-    error_code character varying,
-    error_message text,
-    validation_errors jsonb DEFAULT '[]'::jsonb NOT NULL,
-    warnings jsonb DEFAULT '[]'::jsonb NOT NULL,
-    processing_started_at timestamp(6) without time zone,
-    completed_at timestamp(6) without time zone,
-    failed_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    address_change_count integer,
-    moq_alert_count integer,
-    rescheduled_count integer,
-    business character varying DEFAULT 'dtp'::character varying NOT NULL,
-    CONSTRAINT upload_batches_business_valid CHECK (((business)::text = ANY (ARRAY[('dtp'::character varying)::text, ('gmbh'::character varying)::text]))),
-    CONSTRAINT upload_batches_status_valid CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('processing'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text]))),
-    CONSTRAINT upload_batches_version_iff_completed CHECK ((((status)::text = 'completed'::text) = (version_number IS NOT NULL)))
-);
-
-
---
 -- Name: upload_batches_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1568,38 +2182,6 @@ CREATE SEQUENCE public.vendor_order_number_seq
 
 
 --
--- Name: vendor_order_placements; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.vendor_order_placements (
-    id bigint NOT NULL,
-    order_key character varying(64) NOT NULL,
-    order_row_id bigint,
-    upload_batch_id bigint,
-    product_id bigint,
-    po_number character varying NOT NULL,
-    po_line_number character varying NOT NULL,
-    part_number character varying NOT NULL,
-    order_type character varying NOT NULL,
-    ship_date date NOT NULL,
-    due_date date,
-    unit character varying,
-    order_qty numeric(15,3) NOT NULL,
-    moq numeric(15,3),
-    placed_by_id bigint NOT NULL,
-    placed_at timestamp(6) without time zone NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    manual_order_id bigint,
-    allocated_qty numeric(15,3),
-    vendor_po_import_id bigint,
-    CONSTRAINT vendor_order_placements_allocated_positive CHECK (((allocated_qty IS NULL) OR (allocated_qty > (0)::numeric))),
-    CONSTRAINT vendor_order_placements_one_order CHECK ((((manual_order_id IS NOT NULL) AND (order_row_id IS NULL) AND (upload_batch_id IS NULL)) OR ((manual_order_id IS NULL) AND (order_row_id IS NOT NULL) AND (upload_batch_id IS NOT NULL)))),
-    CONSTRAINT vendor_order_placements_qty_positive CHECK ((order_qty > (0)::numeric))
-);
-
-
---
 -- Name: vendor_order_placements_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1619,26 +2201,6 @@ ALTER SEQUENCE public.vendor_order_placements_id_seq OWNED BY public.vendor_orde
 
 
 --
--- Name: vendor_order_receipts; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.vendor_order_receipts (
-    id bigint NOT NULL,
-    vendor_order_id bigint NOT NULL,
-    received_on date NOT NULL,
-    invoice_number character varying NOT NULL,
-    qty numeric(15,3) NOT NULL,
-    rate numeric(15,4),
-    value numeric(15,2),
-    vendor_po_import_id bigint,
-    created_by_id bigint NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT vendor_order_receipts_qty_positive CHECK ((qty > (0)::numeric))
-);
-
-
---
 -- Name: vendor_order_receipts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1655,44 +2217,6 @@ CREATE SEQUENCE public.vendor_order_receipts_id_seq
 --
 
 ALTER SEQUENCE public.vendor_order_receipts_id_seq OWNED BY public.vendor_order_receipts.id;
-
-
---
--- Name: vendor_orders; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.vendor_orders (
-    id bigint NOT NULL,
-    vendor_order_placement_id bigint NOT NULL,
-    vendor_id bigint NOT NULL,
-    number character varying NOT NULL,
-    qty numeric(15,3) NOT NULL,
-    unit_price numeric(15,4),
-    price_currency character varying(3),
-    price_note character varying,
-    email_status character varying DEFAULT 'not_sent'::character varying NOT NULL,
-    email_recipient character varying,
-    email_attempts integer DEFAULT 0 NOT NULL,
-    email_last_error text,
-    email_last_attempt_at timestamp(6) without time zone,
-    email_sent_at timestamp(6) without time zone,
-    email_provider_message_id character varying,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    unit character varying DEFAULT 'sets'::character varying NOT NULL,
-    ship_date date,
-    order_placed_at timestamp(6) without time zone,
-    order_placed_by_id bigint,
-    source character varying DEFAULT 'app'::character varying NOT NULL,
-    goods_received_at timestamp(6) without time zone,
-    goods_received_by_id bigint,
-    order_date date,
-    source_order_key character varying(64),
-    CONSTRAINT vendor_orders_email_status_valid CHECK (((email_status)::text = ANY (ARRAY[('not_sent'::character varying)::text, ('pending'::character varying)::text, ('sent'::character varying)::text, ('failed'::character varying)::text, ('no_email'::character varying)::text]))),
-    CONSTRAINT vendor_orders_qty_positive CHECK ((qty > (0)::numeric)),
-    CONSTRAINT vendor_orders_source_valid CHECK (((source)::text = ANY (ARRAY[('app'::character varying)::text, ('file'::character varying)::text]))),
-    CONSTRAINT vendor_orders_unit_valid CHECK (((unit)::text = ANY (ARRAY[('sets'::character varying)::text, ('pcs'::character varying)::text])))
-);
 
 
 --
@@ -1755,41 +2279,6 @@ ALTER SEQUENCE public.vendor_po_imports_id_seq OWNED BY public.vendor_po_imports
 
 
 --
--- Name: vendor_products; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.vendor_products (
-    id bigint NOT NULL,
-    vendor_id bigint NOT NULL,
-    product_id bigint NOT NULL,
-    sash_part character varying,
-    vendor_part character varying,
-    description text,
-    moq numeric(15,3),
-    weight_kg numeric(12,4),
-    price_amount numeric(15,4),
-    price_currency character varying(3) DEFAULT 'INR'::character varying NOT NULL,
-    price_note character varying,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    pack_size integer DEFAULT 1 NOT NULL,
-    moq_sets numeric(15,3),
-    set_price_amount numeric(15,4),
-    moq_text character varying(200),
-    price_text character varying(200),
-    available_qty numeric(15,3),
-    CONSTRAINT vendor_products_available_qty_non_negative CHECK (((available_qty IS NULL) OR (available_qty >= (0)::numeric))),
-    CONSTRAINT vendor_products_currency_valid CHECK (((price_currency)::text = ANY (ARRAY[('INR'::character varying)::text, ('USD'::character varying)::text, ('EUR'::character varying)::text, ('CNY'::character varying)::text, ('GBP'::character varying)::text]))),
-    CONSTRAINT vendor_products_moq_positive CHECK (((moq IS NULL) OR (moq > (0)::numeric))),
-    CONSTRAINT vendor_products_moq_sets_positive CHECK (((moq_sets IS NULL) OR (moq_sets > (0)::numeric))),
-    CONSTRAINT vendor_products_pack_size_positive CHECK ((pack_size >= 1)),
-    CONSTRAINT vendor_products_price_valid CHECK (((price_amount IS NULL) OR (price_amount >= (0)::numeric))),
-    CONSTRAINT vendor_products_set_price_valid CHECK (((set_price_amount IS NULL) OR (set_price_amount >= (0)::numeric))),
-    CONSTRAINT vendor_products_weight_valid CHECK (((weight_kg IS NULL) OR (weight_kg >= (0)::numeric)))
-);
-
-
---
 -- Name: vendor_products_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1806,45 +2295,6 @@ CREATE SEQUENCE public.vendor_products_id_seq
 --
 
 ALTER SEQUENCE public.vendor_products_id_seq OWNED BY public.vendor_products.id;
-
-
---
--- Name: vendors; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.vendors (
-    id bigint NOT NULL,
-    name character varying NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    email character varying,
-    address text,
-    gst character varying(32),
-    phone character varying(200),
-    code character varying(20),
-    vendor_type character varying DEFAULT 'business'::character varying NOT NULL,
-    salutation character varying(10),
-    first_name character varying(100),
-    last_name character varying(100),
-    company_name character varying(200),
-    mobile character varying(200),
-    language character varying(40) DEFAULT 'English'::character varying NOT NULL,
-    gst_treatment character varying,
-    place_of_supply character varying(60),
-    pan character varying(10),
-    tax_preference character varying DEFAULT 'taxable'::character varying NOT NULL,
-    currency character varying(3) DEFAULT 'INR'::character varying NOT NULL,
-    payment_terms character varying(200),
-    lead_days integer,
-    gst_rate numeric(5,2),
-    tax_officer_address text,
-    portal_enabled boolean DEFAULT false NOT NULL,
-    remarks text,
-    CONSTRAINT vendors_gst_rate_valid CHECK (((gst_rate IS NULL) OR (gst_rate >= (0)::numeric))),
-    CONSTRAINT vendors_lead_days_valid CHECK (((lead_days IS NULL) OR (lead_days >= 0))),
-    CONSTRAINT vendors_tax_preference_valid CHECK (((tax_preference)::text = ANY (ARRAY[('taxable'::character varying)::text, ('tax_exempt'::character varying)::text]))),
-    CONSTRAINT vendors_type_valid CHECK (((vendor_type)::text = ANY (ARRAY[('business'::character varying)::text, ('individual'::character varying)::text])))
-);
 
 
 --
@@ -1906,6 +2356,20 @@ ALTER TABLE ONLY public.ageing_digests ALTER COLUMN id SET DEFAULT nextval('publ
 --
 
 ALTER TABLE ONLY public.ageing_notifications ALTER COLUMN id SET DEFAULT nextval('public.ageing_notifications_id_seq'::regclass);
+
+
+--
+-- Name: ai_conversations id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_conversations ALTER COLUMN id SET DEFAULT nextval('public.ai_conversations_id_seq'::regclass);
+
+
+--
+-- Name: ai_messages id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_messages ALTER COLUMN id SET DEFAULT nextval('public.ai_messages_id_seq'::regclass);
 
 
 --
@@ -2178,6 +2642,22 @@ ALTER TABLE ONLY public.ageing_digests
 
 ALTER TABLE ONLY public.ageing_notifications
     ADD CONSTRAINT ageing_notifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ai_conversations ai_conversations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_conversations
+    ADD CONSTRAINT ai_conversations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ai_messages ai_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_messages
+    ADD CONSTRAINT ai_messages_pkey PRIMARY KEY (id);
 
 
 --
@@ -2562,6 +3042,27 @@ CREATE INDEX index_ageing_notifications_on_order_snapshot_row_id ON public.agein
 --
 
 CREATE UNIQUE INDEX index_ageing_notifications_once_per_threshold ON public.ageing_notifications USING btree (business_key_hash, threshold);
+
+
+--
+-- Name: index_ai_conversations_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ai_conversations_on_user_id ON public.ai_conversations USING btree (user_id);
+
+
+--
+-- Name: index_ai_conversations_on_user_id_and_updated_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ai_conversations_on_user_id_and_updated_at ON public.ai_conversations USING btree (user_id, updated_at);
+
+
+--
+-- Name: index_ai_messages_on_ai_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ai_messages_on_ai_conversation_id ON public.ai_messages USING btree (ai_conversation_id);
 
 
 --
@@ -3761,6 +4262,14 @@ ALTER TABLE ONLY public.quantity_changes
 
 
 --
+-- Name: ai_messages fk_rails_4a646eee8b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_messages
+    ADD CONSTRAINT fk_rails_4a646eee8b FOREIGN KEY (ai_conversation_id) REFERENCES public.ai_conversations(id);
+
+
+--
 -- Name: ageing_notifications fk_rails_53aeabf9c2; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4129,6 +4638,14 @@ ALTER TABLE ONLY public.products
 
 
 --
+-- Name: ai_conversations fk_rails_faada8ac9a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_conversations
+    ADD CONSTRAINT fk_rails_faada8ac9a FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: help_videos fk_rails_fb1b505a49; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4167,6 +4684,9 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261203000003'),
+('20261203000002'),
+('20261203000001'),
 ('20261202000003'),
 ('20261202000002'),
 ('20261202000001'),

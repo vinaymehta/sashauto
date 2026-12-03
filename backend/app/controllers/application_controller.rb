@@ -77,7 +77,8 @@ class ApplicationController < ActionController::Base
     "api/product_conflicts" => %w[products],
     "api/vendors" => %w[vendors], "api/vendor_products" => %w[vendors products], "api/import_issues" => %w[products vendors],
     "api/settings" => %w[settings], "api/portal_sync" => :all, # PortalSyncController checks who (#require_sync_access)
-    "api/rfqs" => :all, "api/rfq_commodities" => :all # check who themselves: users with RFQ access only, admins included
+    "api/rfqs" => :all, "api/rfq_commodities" => :all, # check who themselves: users with RFQ access only, admins included
+    "api/assistant" => :all # AssistantController reads only the data the user's sections allow (Ai::Catalog)
   }.freeze
   # Actions that only need view although they are not a GET: a delivery mark is set by the role it belongs to (the
   # Warehouse Manager's inbound / outbound with view of the Orders; OrderDeliveriesController checks the kind); the
