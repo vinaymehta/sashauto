@@ -17,11 +17,13 @@ import { Alert, EmptyState, Spinner } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/field";
 import { ListToolbar } from "@/components/ui/list-toolbar";
 import { PageHeader, Panel } from "@/components/ui/panel";
+import { PdfViewer } from "@/components/ui/pdf-viewer";
 import { SearchInput } from "@/components/ui/search-input";
 import { Sheet } from "@/components/ui/sheet";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { SortTh } from "@/components/ui/sort-header";
 import { Pagination, Table, Td, Th } from "@/components/ui/table";
+import { Tabs } from "@/components/ui/tabs";
 
 const ENTITIES: { key: RfqEntity; label: string; short: string; code: string }[] = [
   { key: "india", label: "SASH India", short: "India", code: "0000372699" },
@@ -55,6 +57,9 @@ export default function RfqsPage() {
   const [letters, setLetters] = useState(false);
   const [viewing, setViewing] = useState<Rfq | null>(null);
   const sync = useRfqSync(reload);
+  // The RFQ list, or what went wrong in the last JDSN sync (its own tab, so the list is not pushed down).
+  const [tab, setTab] = useState<"rfqs" | "problems">("rfqs");
+  const problems = syncProblems(sync);
 
   async function save(rfq: Rfq, body: Partial<Pick<Rfq, "part_category" | "quote_submitted">>, done: string) {
     try {
@@ -80,13 +85,22 @@ export default function RfqsPage() {
                     <Button onClick={() => setUploading(true)}><UploadIcon size={15} className="text-ink-muted" />Upload RFQ dump</Button>
                     <SyncButton sync={sync} />
                   </>} />
-      <SyncBar dumps={data?.dumps} sync={sync} picked={{ entity, kind: barKind }} onPick={(e, kind) => {
+      <SyncBar dumps={data?.dumps} sync={sync} problems={problems.length} onShowProblems={() => setTab("problems")}
+               picked={{ entity, kind: barKind }} onPick={(e, kind) => {
         // A count in the bar shows those RFQs: the entity's open list, its new ones, its moved due dates, or its closed ones.
         list.setFilter("entity", e);
         list.setFilter("status", kind === "closed" ? "closed" : "open");
         list.setFilter("flag", kind === "new" || kind === "due_changed" ? kind : "");
         setSearch("");
+        setTab("rfqs");
       }} />
+      <div className="mb-4 border-b border-line">
+        <Tabs active={tab} onChange={setTab} tabs={[
+          { key: "rfqs", label: "RFQs", icon: <FileSearchIcon size={15} />, count: counts?.open ?? null },
+          { key: "problems", label: "Sync problems", icon: <AlertIcon size={15} />, count: problems.length || null },
+        ]} />
+      </div>
+      {tab === "problems" ? <SyncProblems problems={problems} sync={sync} /> : <>
       {counts && (
         <dl className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5">
           <Kpi label="Open RFQs" value={formatCount(counts.open)} hint={entity ? SHORT[entity as RfqEntity] : "Both entities"} icon={<FileSearchIcon size={16} />}
@@ -157,6 +171,7 @@ export default function RfqsPage() {
           </div>
         ) : null}
       </Panel>
+      </>}
       {uploading && <UploadSheet onClose={() => setUploading(false)} onDone={reload} />}
       {letters && <CommoditySheet onClose={() => setLetters(false)} />}
       {viewing && <RfqPanel rfq={viewing} sync={sync} onClose={() => setViewing(null)} onSave={save} onChanged={reload} />}
@@ -309,6 +324,37 @@ const CHIP_TONE: Record<BarKind, string> = {
   closed: "border-line bg-subtle text-ink-muted hover:border-neutral-300 hover:text-ink",
 };
 
+// What went wrong in the last JDSN sync (none while one runs): the sync itself, an entity's list, each RFQ not read.
+type SyncProblem = { key: string; title: string; message?: string | null; tone: "error" | "info" };
+function syncProblems({ status, busy }: RfqSyncState): SyncProblem[] {
+  if (!status || busy) return [];
+  const out: SyncProblem[] = [];
+  if (status.state === "failed") out.push({ key: "sync", title: "The last JDSN sync failed", message: status.error, tone: "error" });
+  status.results?.filter((r) => r.status === "failed").forEach((r) => out.push({ key: `list-${r.entity}`, title: `${SHORT[r.entity]}: RFQ list not downloaded`, message: r.message, tone: "error" }));
+  status.details?.filter((d) => d.status !== "read").forEach((d) => out.push({
+    key: `rfq-${d.entity}-${d.rfq_number}`, tone: d.status === "skipped" ? "info" : "error", message: d.message,
+    title: `RFQ ${d.rfq_number} (${SHORT[d.entity]}): ${d.status === "skipped" ? "not read this time" : "parts and drawings not read"}`,
+  }));
+  return out;
+}
+
+// The Sync problems tab: when the last sync ran and each problem with JDSN's message. A later sync that reads an RFQ
+// clears its line.
+function SyncProblems({ problems, sync }: { problems: SyncProblem[]; sync: RfqSyncState }) {
+  const status = sync.status;
+  if (problems.length === 0) {
+    return <Panel><EmptyState title="No sync problems" description={sync.busy ? "A JDSN sync is running." : "The last JDSN sync had no problems."} /></Panel>;
+  }
+  return (
+    <Panel title="Problems in the last JDSN sync"
+           description={status ? `Started ${formatDateTime(status.started_at)}${status.by ? ` by ${status.by}` : ""} · ended ${formatDateTime(status.finished_at)}. The next sync tries these again.` : undefined}>
+      <ul className="space-y-2">
+        {problems.map((p) => <li key={p.key}><Alert tone={p.tone} title={p.title}>{p.message}</Alert></li>)}
+      </ul>
+    </Panel>
+  );
+}
+
 // One count of the bar as a chip: clicking it shows those RFQs (highlighted while shown); a 0 is a quiet, unclickable chip.
 function Chip({ n, label, kind, active, onClick }: { n: number; label: string; kind: BarKind; active: boolean; onClick: () => void }) {
   if (!n) {
@@ -327,9 +373,9 @@ function Chip({ n, label, kind, active, onClick }: { n: number; label: string; k
   );
 }
 
-function SyncBar({ dumps, sync, onPick, picked }: {
-  dumps?: Record<RfqEntity, RfqDumpInfo | null>; sync: RfqSyncState; onPick: (entity: RfqEntity, kind: BarKind) => void;
-  picked: { entity: string; kind: BarKind | null };
+function SyncBar({ dumps, sync, problems, onShowProblems, onPick, picked }: {
+  dumps?: Record<RfqEntity, RfqDumpInfo | null>; sync: RfqSyncState; problems: number; onShowProblems: () => void;
+  onPick: (entity: RfqEntity, kind: BarKind) => void; picked: { entity: string; kind: BarKind | null };
 }) {
   const { status, busy, reload } = sync;
   return (
@@ -358,7 +404,7 @@ function SyncBar({ dumps, sync, onPick, picked }: {
           );
         })}
       </div>
-      {status && (busy || status.otp || status.state === "failed" || status.results?.some((r) => r.status === "failed") || status.details?.some((d) => d.status !== "read")) && (
+      {status && (busy || status.otp || problems > 0) && (
         <div className="border-t border-line px-4 py-3 sm:px-5">
           {busy && !status.otp && (
             <p className="flex items-center gap-2 text-sm text-ink"><Spinner className="h-4 w-4" />
@@ -367,13 +413,14 @@ function SyncBar({ dumps, sync, onPick, picked }: {
             </p>
           )}
           {status.otp && <OtpBox otp={status.otp} onSent={reload} />}
-          {!busy && status.state === "failed" && <Alert title="The last JDSN sync failed">{status.error}</Alert>}
-          {!busy && status.state === "done" && status.results?.filter((r) => r.status === "failed").map((r) => (
-            <Alert key={r.entity} title={`${SHORT[r.entity]}: not downloaded`}>{r.message}</Alert>
-          ))}
-          {!busy && status.details?.filter((d) => d.status !== "read").map((d) => (
-            <Alert key={`${d.entity}-${d.rfq_number}`} tone={d.status === "skipped" ? "info" : "error"} title={`RFQ ${d.rfq_number}: ${d.status === "skipped" ? "not read this time" : "parts and drawings not read"}`}>{d.message}</Alert>
-          ))}
+          {!busy && problems > 0 && (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink">
+              <AlertIcon size={15} className="text-dec" />
+              {status.state === "failed" ? "The last JDSN sync failed" : "The last JDSN sync had problems"}
+              <span className="text-ink-muted">({formatCount(problems)} item{problems === 1 ? "" : "s"}, {formatDateTime(status.finished_at)})</span>
+              <button type="button" onClick={onShowProblems} className="font-medium text-accent hover:underline">See sync problems</button>
+            </p>
+          )}
         </div>
       )}
     </section>
@@ -672,6 +719,8 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
 
 // A part's drawings (download / view) or, without one, where the "no drawing" comment stands.
 function DrawingCell({ rfqId, line, onTakeBack }: { rfqId: number; line: RfqLine; onTakeBack: () => void }) {
+  // A PDF drawing opens in the app's own viewer (over this page), not in a new browser window.
+  const [viewing, setViewing] = useState<{ id: number; filename: string } | null>(null);
   if (line.drawing_status === "unknown") return <span className="text-ink-faint">Not read yet</span>;
   if (line.drawing_status === "found") {
     return (
@@ -682,11 +731,15 @@ function DrawingCell({ rfqId, line, onTakeBack }: { rfqId: number; line: RfqLine
               <DownloadIcon size={13} className="shrink-0" /><span className="truncate">{d.filename}</span>
             </a>
             {d.filename.toLowerCase().endsWith(".pdf") && (
-              <a href={`/api/rfqs/${rfqId}/drawings/${d.id}?inline=1`} target="_blank" rel="noopener" className="text-xs text-ink-muted hover:text-accent">View</a>
+              <button type="button" onClick={() => setViewing(d)} className="text-xs text-ink-muted hover:text-accent">View</button>
             )}
           </li>
         ))}
         {line.drawings.length === 0 && <li className="text-xs text-tint-amber-ink">Listed in JDSN, not downloaded</li>}
+        {viewing && (
+          <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${viewing.id}?inline=1`} title={`${line.part_number ?? "Drawing"} · ${viewing.filename}`}
+                     downloadUrl={`/api/rfqs/${rfqId}/drawings/${viewing.id}`} onClose={() => setViewing(null)} />
+        )}
       </ul>
     );
   }

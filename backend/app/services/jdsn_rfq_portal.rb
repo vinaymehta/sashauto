@@ -49,6 +49,8 @@ class JdsnRfqPortal < SecurePortal
   # What a clickable control is, for click_text: links, buttons, inputs, tabs and menu items.
   CLICKABLE = "self::a or self::button or self::input or self::li or self::span or self::label or self::div or self::td".freeze
   STEP_TIMEOUT = 30
+  # A Quote # link of the Bulk Quote grid (it opens that quote line's pop-up).
+  QUOTE_LINK_XPATH = "//a[contains(@onclick, 'openQuoteNumberScreen')]".freeze
   # Quote Search / Work Queue's site, with its own session cookies.
   TCS_DOMAIN = "jdsn-tcs.deere.com".freeze
   # The comment the SOP has typed on a quote line without a drawing (Part B step 6), exactly.
@@ -96,6 +98,8 @@ class JdsnRfqPortal < SecurePortal
     FileUtils.mkdir_p(dir)
     search_rfq(entity, rfq_number)
     step("open RFQ #{rfq_number}") { click_text(rfq_number, links_only: true) }
+    # The Bulk Quote page builds its quote grid after it loads; Download to Excel clicked before that gives no file.
+    step("Bulk Quote grid") { wait_for_quote_grid }
 
     result = { lines: [] }
     begin
@@ -103,6 +107,7 @@ class JdsnRfqPortal < SecurePortal
       result[:line_items_path] = rename_in(path, "RFQ #{rfq_number} Quote Line Items#{File.extname(path).presence || '.xlsx'}")
     rescue StandardError => e
       result[:line_items_error] = e.message.lines.first&.strip
+      back_to_bulk_quote
     end
 
     quote_numbers = step("Quote # list") { quote_links }
@@ -227,14 +232,29 @@ class JdsnRfqPortal < SecurePortal
   end
 
   # Part A steps 6 to 8 for one entity. Returns the saved file.
+  # A Download to Excel that gave no file can leave the tab on JDSN's download address (ExcelDownloadController) instead
+  # of the Bulk Quote page: goes back to it, so the quote lines can still be read.
+  def back_to_bulk_quote
+    return unless @driver.current_url.include?("ExcelDownloadController")
+
+    @driver.navigate.back
+    settle
+    step("Bulk Quote grid") { wait_for_quote_grid }
+  end
+
   def download_dump(entity)
     choose_supplier(entity)
     step("RFQ Number left empty") { fill_rfq_number("") }
     step("Search") { click_text("Search") }
     step("Table Options") { click_text("Table Options") }
     path = download_file(DUMP_DIR) { step("Excel Download") { click_text("Excel Download") } }
+    # The SOP's name (Part A step 9): "JDSN RFQ Dump - SASH India - YYYY-MM-DD.xlsx". A second download the same day
+    # replaces that day's file here; every download the app imports is kept with its RFQ dump anyway.
     label = entity == "india" ? "SASH India" : "SASH Inc"
-    path = rename_in(path, "JDSN RFQ Dump - #{label} - #{ist_now.strftime('%Y-%m-%d %H%M')}#{File.extname(path).presence || '.xlsx'}")
+    target = File.join(DUMP_DIR, "JDSN RFQ Dump - #{label} - #{ist_now.strftime('%Y-%m-%d')}#{File.extname(path).presence || '.xlsx'}")
+    FileUtils.rm_f(target) unless target == path
+    File.rename(path, target)
+    path = target
     puts "[jdsn_rfq] #{entity}: downloaded #{path} (#{File.size(path)} bytes)"
     path
   end
@@ -248,6 +268,11 @@ class JdsnRfqPortal < SecurePortal
     rescue Forbidden => e
       puts "[jdsn_rfq] #{e.message.lines.first&.strip}: clearing the #{TCS_DOMAIN} session and trying once more"
       clear_tcs_session
+      step("JDSN Collaboration") { open_page(COLLAB_URL) }
+      open_tcs_home
+    rescue Selenium::WebDriver::Error::TimeoutError => e
+      # No "Quote Search / Work Queue" link on the page (it did not load: a network blip): from the Main Menu once more.
+      puts "[jdsn_rfq] #{e.message.lines.first&.strip}: opening Quote Search once more from the Collaboration Main Menu"
       step("JDSN Collaboration") { open_page(COLLAB_URL) }
       open_tcs_home
     end
@@ -278,20 +303,20 @@ class JdsnRfqPortal < SecurePortal
     input.send_keys(value) if value.present?
   end
 
-  # The Quote # links of the Bulk Quote page's grid.
+  # The Quote # links of the Bulk Quote page's grid: the links that open a quote line's pop-up (openQuoteNumberScreen).
+  # The grid draws each one twice (a fixed and a scrolling copy), so the numbers are made unique.
   def quote_links
-    table = @driver.find_elements(xpath: "//table[.//*[normalize-space(.)='Quote #']]").select(&:displayed?).last
-    raise "no grid with a Quote # column" unless table
+    links = @driver.find_elements(xpath: QUOTE_LINK_XPATH)
+    raise "no Quote # links on the Bulk Quote page" if links.empty?
 
-    table.find_elements(xpath: ".//a").map { |a| a.attribute("textContent").to_s.squish }.select { |t| t.match?(/\A\d{4,}\z/) }.uniq
+    links.map { |a| a.attribute("textContent").to_s.squish }.select { |t| t.match?(/\A\d{4,}\z/) }.uniq
   end
 
   # Part B steps 3 to 7 for one quote line: open its pop-up, read it, download its attached files, post the comment
   # when asked, close it.
   def read_line(quote, dir, comment:)
     line = { quote_number: quote, attachments: [] }
-    step("Quote # #{quote}") { click_text(quote, links_only: true) }
-    box = step("pop-up of #{quote}") { popup }
+    box = open_popup(quote)
     line[:fields] = read_fields(box)
     names = attachment_names(box)
     names.each do |name|
@@ -311,6 +336,30 @@ class JdsnRfqPortal < SecurePortal
     line
   ensure
     @driver.switch_to.default_content
+  end
+
+  # Clicks a Quote # and returns its pop-up. A pop-up that does not load (Chrome's "A network change was detected" page
+  # after a network blip, or JDSN slow to answer) is closed and the Quote # clicked once more. Nothing has been read or
+  # written in that pop-up yet, so trying again changes nothing.
+  def open_popup(quote)
+    attempts = 0
+    begin
+      attempts += 1
+      step("Quote # #{quote}") { click_text(quote, links_only: true) }
+      step("pop-up of #{quote}") { popup }
+    rescue Selenium::WebDriver::Error::TimeoutError
+      raise if attempts > 1
+
+      puts "[jdsn_rfq] quote #{quote}: the pop-up did not load, opening it once more"
+      @driver.switch_to.default_content
+      begin
+        close_popup
+      rescue StandardError
+        @driver.action.send_keys(:escape).perform
+      end
+      sleep 3
+      retry
+    end
   end
 
   # The quote line pop-up: the deepest visible box whose visible text has its Quote Line Item, Attached Files and
@@ -405,11 +454,17 @@ class JdsnRfqPortal < SecurePortal
     @driver.switch_to.default_content
     close = @driver.find_elements(xpath: "//*[(@title or @aria-label) and (contains(translate(@title,'CLOSE','close'),'close') or " \
                                          "contains(translate(@aria-label,'CLOSE','close'),'close'))] | //*[self::a or self::button or self::span][normalize-space(.)='×' or normalize-space(.)='⊗']")
-                   .select(&:displayed?).last
+                   .select(&:displayed?).reject { |e| writes?(e) }.last
     close ? close.click : @driver.action.send_keys(:escape).perform
     Selenium::WebDriver::Wait.new(timeout: 10).until { !popup_open? }
   rescue Selenium::WebDriver::Error::TimeoutError
     raise "the quote line pop-up did not close"
+  end
+
+  # A control whose text, title or value says it writes to JDSN ("Save & Close", "Submit" …): never clicked to close.
+  def writes?(element)
+    label = %w[title aria-label value].map { |a| element.attribute(a) }.push(element.text).compact.join(" ")
+    label.match?(/save|submit|delete|remove|upload|no.?quote|paste/i)
   end
 
   # Runs the block (a click that downloads) and waits for the file in `dir`; returns its path.
@@ -439,19 +494,30 @@ class JdsnRfqPortal < SecurePortal
     literal = xpath_literal(text)
     kinds = links_only ? "self::a" : CLICKABLE
     xpath = "//*[(#{kinds}) and (contains(normalize-space(.), #{literal}) or normalize-space(@value)=#{literal})]"
-    element = nil
-    Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
-      element = @driver.find_elements(xpath: xpath).select { |e| e.displayed? && control_label(e) == text }.last
-    end
-    label = control_label(element)
-    raise ArgumentError, "refusing to click \"#{label}\": it writes to JDSN" if label.match?(FORBIDDEN)
-
     windows = @driver.window_handles
-    @driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+    attempts = 0
     begin
-      element.click
-    rescue Selenium::WebDriver::Error::ElementClickInterceptedError, Selenium::WebDriver::Error::ElementNotInteractableError
-      @driver.execute_script("arguments[0].click();", element)
+      attempts += 1
+      element = nil
+      Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+        element = @driver.find_elements(xpath: xpath).select { |e| e.displayed? && control_label(e) == text }.last
+      end
+      label = control_label(element)
+      raise ArgumentError, "refusing to click \"#{label}\": it writes to JDSN" if label.match?(FORBIDDEN)
+
+      @driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+      begin
+        element.click
+      rescue Selenium::WebDriver::Error::ElementClickInterceptedError, Selenium::WebDriver::Error::ElementNotInteractableError
+        @driver.execute_script("arguments[0].click();", element)
+      end
+    rescue Selenium::WebDriver::Error::StaleElementReferenceError
+      # The page redrew the control between finding and clicking it (a pop-up closing refreshes the grid): the click did
+      # not happen, so it is found again and clicked, up to three times.
+      raise if attempts >= 3
+
+      sleep 1
+      retry
     end
     switch_to_new_window(windows) if new_window
     settle
@@ -473,15 +539,28 @@ class JdsnRfqPortal < SecurePortal
     sleep 2 # the JDSN pages still build their forms and tables after readyState
   end
 
-  # The Supplier dropdown of the By RFQ form: the visible <select> with an option for this supplier code (the By Part
-  # form has one too, hidden while By RFQ is open).
-  def supplier_select(code)
-    selects = @driver.find_elements(css: "select").select do |s|
-      Selenium::WebDriver::Support::Select.new(s).options.any? { |o| option_label(o).include?(code) }
+  # Waits up to STEP_TIMEOUT for the Bulk Quote page's quote grid (its Quote # links, which open each line's pop-up).
+  def wait_for_quote_grid
+    Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, interval: 1, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+      @driver.find_elements(xpath: QUOTE_LINK_XPATH).any?(&:displayed?)
     end
-    raise "no Supplier dropdown with #{code} on the page" if selects.empty?
+    sleep 2 # the rest of the page's scripts (Download to Excel among them) settle after the grid shows
+  end
 
+  # The Supplier dropdown of the By RFQ form: the visible <select> with an option for this supplier code (the By Part
+  # form has one too, hidden while By RFQ is open). A fresh Quote Search session fills its options a few seconds after
+  # the page loads: waits up to STEP_TIMEOUT for them.
+  def supplier_select(code)
+    selects = []
+    Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, interval: 1, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+      selects = @driver.find_elements(css: "select").select do |s|
+        Selenium::WebDriver::Support::Select.new(s).options.any? { |o| option_label(o).include?(code) }
+      end
+      selects.any?
+    end
     selects.find(&:displayed?) || selects.first
+  rescue Selenium::WebDriver::Error::TimeoutError
+    raise "no Supplier dropdown with #{code} on the page"
   end
 
   def option_label(option)
