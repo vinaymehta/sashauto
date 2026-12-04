@@ -24,8 +24,8 @@ require 'fileutils'
 class BrowserSessionStore
   SESSIONS_DIR = Rails.root.join('tmp', 'browser_sessions')
   # CookieParam fields replayed into Network.setCookies; everything else returned
-  # by getAllCookies (size, session, priority, partitionKey, ...) is dropped.
-  COOKIE_PARAM_KEYS = %w[name value domain path secure httpOnly sameSite expires].freeze
+  # by getAllCookies (size, session, partitionKey, ...) is dropped.
+  COOKIE_PARAM_KEYS = %w[name value domain path secure httpOnly sameSite expires priority sourceScheme sourcePort].freeze
   # Cookies never replayed: JDSN Quote Search (jdsn-tcs.deere.com) sets its own
   # JSESSIONID / XSRF-TOKEN on each visit; one left from an earlier run is stale.
   SKIP_COOKIE_DOMAINS = %w[jdsn-tcs.deere.com].freeze
