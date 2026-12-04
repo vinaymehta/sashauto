@@ -31,7 +31,9 @@ class WebdriverSetup
   SLOT_WAIT_TIMEOUT   = 120
   SLOT_POLL_INTERVAL  = 2
 
-  def initialize(download_folder = nil)
+  # `user_data_dir`: a persistent Chrome profile folder (Chrome keeps its own
+  # cookies there between runs); only one Chrome can open it at a time.
+  def initialize(download_folder = nil, user_data_dir: nil)
     root_path = Dir.pwd
     file_path = download_folder ? "#{root_path}/public/#{download_folder}/" : "#{root_path}/public/"
     FileUtils.mkdir_p(file_path) if download_folder
@@ -79,6 +81,10 @@ class WebdriverSetup
     @options.add_option(:exclude_switches, ['enable-automation'])
     @options.add_preference(:download, download_prefs)
     @options.add_preference(:plugins, plugin_prefs)
+    return unless user_data_dir
+
+    FileUtils.mkdir_p(user_data_dir)
+    @options.add_argument("--user-data-dir=#{user_data_dir}")
   end
 
   # Injected into every page (via CDP, before any site JS runs) to remove the

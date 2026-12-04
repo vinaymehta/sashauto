@@ -210,6 +210,14 @@ module AppConfig
     env("RFQ_IN_DAILY_SYNC").to_s.strip.casecmp?("true")
   end
 
+  # A Chrome profile folder for the RFQ browser (JdsnRfqPortal), e.g. storage/jdsn_chrome_profile: Chrome keeps every
+  # Deere cookie in it and the saved-session file is not used. Blank: the saved-session file, as for the order sync.
+  # A relative path is under the app folder.
+  def jdsn_chrome_profile_dir
+    dir = env("JDSN_CHROME_PROFILE_DIR") or return nil
+    File.expand_path(dir, Rails.root)
+  end
+
   def portal_supplier(business)
     setting("PORTAL_SUPPLIER_#{business.to_s.upcase}", PORTAL_SUPPLIERS[business.to_s])
   end

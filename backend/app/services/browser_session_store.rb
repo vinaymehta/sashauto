@@ -23,17 +23,23 @@ require 'fileutils'
 #   store.save(driver)               # persist cookies + captured storage
 class BrowserSessionStore
   SESSIONS_DIR = Rails.root.join('tmp', 'browser_sessions')
-  # CookieParam fields Network.setCookies accepts; everything else returned by
-  # getAllCookies (size, session, partitionKey, ...) is dropped.
-  COOKIE_PARAM_KEYS = %w[name value domain path secure httpOnly sameSite expires priority sourceScheme sourcePort].freeze
+  # CookieParam fields replayed into Network.setCookies; everything else returned
+  # by getAllCookies (size, session, priority, partitionKey, ...) is dropped.
+  COOKIE_PARAM_KEYS = %w[name value domain path secure httpOnly sameSite expires].freeze
+  # Cookies never replayed: JDSN Quote Search (jdsn-tcs.deere.com) sets its own
+  # JSESSIONID / XSRF-TOKEN on each visit; one left from an earlier run is stale.
+  SKIP_COOKIE_DOMAINS = %w[jdsn-tcs.deere.com].freeze
 
-  def initialize(key)
+  # `enabled: false`: nothing is restored or saved (Chrome keeps the session in
+  # its own --user-data-dir profile instead, WebdriverSetup's user_data_dir).
+  def initialize(key, enabled: true)
     @path = SESSIONS_DIR.join("#{key}.json")
+    @enabled = enabled
     @storage = {} # origin => { 'local' => {...}, 'session' => {...} }
   end
 
   def exists?
-    File.exist?(@path)
+    @enabled && File.exist?(@path)
   end
 
   # Loads the saved cookies into the browser and registers a pre-page script
@@ -45,12 +51,21 @@ class BrowserSessionStore
     data = JSON.parse(File.read(@path))
     @storage = data['storage'] || {}
 
-    cookies = (data['cookies'] || []).map do |c|
-      param = c.slice(*COOKIE_PARAM_KEYS)
-      param.delete('expires') if c['session'] || c['expires'].to_f <= 0
+    now = Time.now.to_f
+    cookies = (data['cookies'] || []).filter_map do |c|
+      next if SKIP_COOKIE_DOMAINS.any? { |d| c['domain'].to_s.end_with?(d) }
+
+      session = c['session'] || c['expires'].to_f <= 0
+      next if !session && c['expires'].to_f < now # expired since it was saved
+
+      param = c.slice(*COOKIE_PARAM_KEYS).compact
+      param.delete('expires') if session
       param
     end
-    driver.execute_cdp('Network.setCookies', cookies: cookies) if cookies.any?
+    if cookies.any?
+      driver.execute_cdp('Network.enable')
+      driver.execute_cdp('Network.setCookies', cookies: cookies)
+    end
 
     driver.execute_cdp('Page.addScriptToEvaluateOnNewDocument', source: storage_seed_script) if @storage.any?
     true
@@ -61,6 +76,8 @@ class BrowserSessionStore
 
   # Snapshots Web Storage for the page currently loaded in the driver.
   def capture_storage(driver)
+    return unless @enabled
+
     snapshot = driver.execute_script(<<~JS)
       const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) { const k = s.key(i); o[k] = s.getItem(k); } return o; };
       return { origin: location.origin, local: dump(localStorage), session: dump(sessionStorage) };
@@ -73,6 +90,8 @@ class BrowserSessionStore
   end
 
   def save(driver)
+    return unless @enabled
+
     cookies = driver.execute_cdp('Network.getAllCookies')['cookies']
     FileUtils.mkdir_p(SESSIONS_DIR)
     tmp_path = "#{@path}.#{Process.pid}.tmp"

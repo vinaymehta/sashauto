@@ -6,6 +6,11 @@
 # knows. Only when that page does not open the Collaboration menu: the SOP's route from jdsn.deere.com (Sign In there,
 # then steps 1-4), which Deere may answer with a new SMS OTP.
 #
+# Quote Search (jdsn-tcs.deere.com/HomeController) keeps its own session cookies (JSESSIONID, XSRF-TOKEN): they are
+# never restored from the saved session (BrowserSessionStore::SKIP_COOKIE_DOMAINS) and are cleared before the first
+# visit (#clear_tcs_session), so it starts a fresh one. When HomeController answers with an error page (403), the run
+# stops with Forbidden, naming the status and what the page says; its HTML is kept in DUMP_DIR (tcs_<status>_<time>.html).
+#
 # Part A, the RFQ dump of each SASH entity (#download_dumps):
 #   1-2. jdsn.deere.com home → Cost dropdown → "JDSN Collaboration - Quote"   (skipped when COLLAB_URL opens)
 #   4.   "Launch Application" (opens in a new tab)                            (skipped when COLLAB_URL opens)
@@ -29,6 +34,9 @@
 #     portal.fetch_rfq("india", "721454", comment_on: [])  # => { line_items_path:, lines: [...] }
 #   end
 class JdsnRfqPortal < SecurePortal
+  # Quote Search (HomeController) answered with an error page (403 …).
+  class Forbidden < StandardError; end
+
   HOME_URL = "https://jdsn.deere.com/".freeze
   # The JDSN Collaboration application that "Launch Application" opens (SOP Part A step 5's page).
   COLLAB_URL = "https://jdsn-collab.deere.com/sc/servlet/com.deere.u90242.sc.view.servlet.SupplierCollaborationServlet".freeze
@@ -41,6 +49,8 @@ class JdsnRfqPortal < SecurePortal
   # What a clickable control is, for click_text: links, buttons, inputs, tabs and menu items.
   CLICKABLE = "self::a or self::button or self::input or self::li or self::span or self::label or self::div or self::td".freeze
   STEP_TIMEOUT = 30
+  # Quote Search / Work Queue's site, with its own session cookies.
+  TCS_DOMAIN = "jdsn-tcs.deere.com".freeze
   # The comment the SOP has typed on a quote line without a drawing (Part B step 6), exactly.
   NO_DRAWING_COMMENT = "No drawing available, please share drawing for quotation purposes".freeze
 
@@ -110,6 +120,11 @@ class JdsnRfqPortal < SecurePortal
     @download_to
   end
 
+  # A persistent Chrome profile for the RFQ browser when AppConfig.jdsn_chrome_profile_dir is set (SecurePortal).
+  def chrome_profile_dir
+    AppConfig.jdsn_chrome_profile_dir
+  end
+
   # jdsn.deere.com shows its public home page (Sign In, no Cost menu) until it is signed in, even with a valid Deere
   # sign-in: Sign In there, which the saved session usually completes at once; a password or SMS OTP page that shows is
   # handled as for the order sync (SecurePortal#login / #verify_otp).
@@ -141,7 +156,7 @@ class JdsnRfqPortal < SecurePortal
 
   # Part A steps 1 to 5, then the By RFQ tab.
   # The JDSN Collaboration menu straight away (COLLAB_URL); when it does not open, the SOP's route from jdsn.deere.com.
-  # Then Quote Search / Work Queue and the By RFQ tab.
+  # Then Quote Search / Work Queue (with its own session cleared first) and the By RFQ tab.
   def open_quote_search
     step("JDSN Collaboration") { open_page(COLLAB_URL) }
     unless collab_menu?
@@ -151,8 +166,55 @@ class JdsnRfqPortal < SecurePortal
       step("JDSN Collaboration - Quote") { click_text("JDSN Collaboration - Quote") }
       step("Launch Application") { click_text("Launch Application", new_window: true) }
     end
-    step("Quote Search / Work Queue") { click_text("Quote Search / Work Queue", new_window: true) }
+    clear_tcs_session
+    open_tcs_home
     step("By RFQ tab") { click_text("By RFQ") }
+  end
+
+  # SOP step 5: "Quote Search / Work Queue" (Main Menu, or the Collab Navigation on a Quote Search page), which opens
+  # jdsn-tcs.deere.com/HomeController in the same tab. An error page there raises Forbidden.
+  def open_tcs_home
+    step("Quote Search / Work Queue") do
+      before = page_time_origin
+      click_text("Quote Search / Work Queue", new_window: true)
+      raise_if_forbidden(before)
+    end
+  end
+
+  # Deletes the browser's jdsn-tcs.deere.com cookies (Quote Search's JSESSIONID, XSRF-TOKEN …), so the next visit to
+  # Quote Search starts its own session. The Deere sign-in cookies (.deere.com, Okta) are kept.
+  def clear_tcs_session
+    @driver.execute_cdp("Network.enable")
+    cookies = @driver.execute_cdp("Network.getAllCookies")["cookies"].select { |c| c["domain"].to_s.end_with?(TCS_DOMAIN) }
+    cookies.each { |c| @driver.execute_cdp("Network.deleteCookies", name: c["name"], domain: c["domain"], path: c["path"]) }
+    puts "[jdsn_rfq] cleared #{cookies.size} #{TCS_DOMAIN} cookie(s)" if cookies.any?
+  end
+
+  # After the Quote Search click: waits for the new page (its performance.timeOrigin differs from `before`), then reads
+  # its HTTP status. A status of 400 or more, or a title such as "403 Forbidden" / "Access Denied", keeps the page's
+  # HTML in DUMP_DIR and raises Forbidden with the status, the title and the start of the page's text (an Akamai
+  # "Access Denied … Reference #" or AWS load balancer page is Deere's gate, reported as it is).
+  def raise_if_forbidden(before)
+    begin
+      Selenium::WebDriver::Wait.new(timeout: 15, ignore: Selenium::WebDriver::Error::JavascriptError).until { page_time_origin != before }
+      settle
+    rescue Selenium::WebDriver::Error::TimeoutError
+      nil # no new page: the screen as it is
+    end
+    status = @driver.execute_script("const n = performance.getEntriesByType('navigation')[0]; return n ? n.responseStatus : null;").to_i
+    title = @driver.title.to_s.squish
+    return unless status >= 400 || title.match?(/denied|forbidden/i)
+
+    FileUtils.mkdir_p(DUMP_DIR)
+    file = File.join(DUMP_DIR, "tcs_#{status}_#{ist_now.strftime('%Y%m%d%H%M%S')}.html")
+    File.write(file, @driver.page_source)
+    text = @driver.execute_script("return document.body ? document.body.innerText : '';").to_s.squish[0, 300]
+    puts "[jdsn_rfq] Quote Search answered #{status} on #{@driver.current_url}; page kept in #{file}"
+    raise Forbidden, "HomeController #{status}: #{title} | #{text}"
+  end
+
+  def page_time_origin
+    @driver.execute_script("return performance.timeOrigin;")
   end
 
   # The Collaboration application's Main Menu (its Quote Search / Work Queue link) is on the page.
@@ -177,9 +239,18 @@ class JdsnRfqPortal < SecurePortal
     path
   end
 
-  # Back to Quote Search (the Collab Navigation link), By RFQ, the entity, this RFQ Number, Search.
+  # Back to Quote Search (the Collab Navigation link), By RFQ, the entity, this RFQ Number, Search. Quote Search's
+  # session is kept here (it works from #open_quote_search); only when Quote Search refuses the visit is it cleared,
+  # and Quote Search opened once more from the Collaboration Main Menu.
   def search_rfq(entity, rfq_number)
-    step("Quote Search / Work Queue") { click_text("Quote Search / Work Queue", new_window: true) }
+    begin
+      open_tcs_home
+    rescue Forbidden => e
+      puts "[jdsn_rfq] #{e.message.lines.first&.strip}: clearing the #{TCS_DOMAIN} session and trying once more"
+      clear_tcs_session
+      step("JDSN Collaboration") { open_page(COLLAB_URL) }
+      open_tcs_home
+    end
     choose_supplier(entity)
     step("RFQ Number #{rfq_number}") { fill_rfq_number(rfq_number) }
     step("Search") { click_text("Search") }

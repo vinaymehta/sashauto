@@ -25,10 +25,12 @@ class SecurePortal
 
   def initialize
     @errors = {}
-    @webdriversetup = WebdriverSetup.new('secure_portal')
+    profile = chrome_profile_dir
+    @webdriversetup = WebdriverSetup.new('secure_portal', user_data_dir: profile)
     @driver = @webdriversetup.driver
     @wait = @webdriversetup.wait
-    @session_store = BrowserSessionStore.new('secure_portal')
+    # With a Chrome profile, Chrome keeps the cookies itself: the saved-session file is neither restored nor saved.
+    @session_store = BrowserSessionStore.new('secure_portal', enabled: profile.nil?)
   end
 
   # Downloads the requirement report of each business, in one sign-in: `suppliers` maps a business to its Supplier
@@ -168,6 +170,12 @@ class SecurePortal
 
   def download_dir
     DOWNLOAD_DIR
+  end
+
+  # A persistent Chrome profile folder, or nil for the saved-session file: the order sync uses the file; JdsnRfqPortal
+  # may give a folder (AppConfig.jdsn_chrome_profile_dir).
+  def chrome_profile_dir
+    nil
   end
 
   def enter_otp(code)
