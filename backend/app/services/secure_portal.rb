@@ -13,6 +13,11 @@ class SecurePortal
   OTP_SEND_CODE_CSS = 'input.button.button-primary'.freeze
   OTP_INPUT_CSS = 'input[name="credentials.passcode"]'.freeze
   OTP_SUBMIT_CSS = 'input.button.button-primary'.freeze
+  # The "Remember this device" box of Deere's SMS code page: ticked, Deere trusts this browser (its DT cookie, kept in
+  # the saved session) and skips the SMS code at the next sign-ins for the period Deere allows. Found by its label's
+  # words, else by an Okta-style name (never the sign-in page's "Keep me signed in", rememberMe).
+  REMEMBER_DEVICE_LABEL = /remember\s+(this\s+)?device|don.?t\s+(challenge|ask)/i
+  REMEMBER_DEVICE_CSS = "input[type=checkbox][name*=rememberDevice i], input[type=checkbox][name*=remember_device i]".freeze
   # The OtpHandoff request the Deere sync popup shows (Api::PortalSyncController).
   OTP_KEY = 'secure_portal'.freeze
 
@@ -137,6 +142,7 @@ class SecurePortal
   def verify_otp
     handoff = OtpHandoff.new(OTP_KEY, label: 'John Deere')
     deadline = Time.now + OtpHandoff::WAIT_TIMEOUT
+    tick_remember_device
     send_code = @driver.find_elements(css: OTP_SEND_CODE_CSS).find(&:displayed?)
     if send_code
       send_code.click
@@ -178,12 +184,32 @@ class SecurePortal
     nil
   end
 
+  # Ticks "Remember this device" on the SMS code page when it is there and not ticked yet (it may sit on the Send code
+  # step or on the code step: called on both). Without it Deere asks for a code every time its sign-in session ends.
+  def tick_remember_device
+    box = @driver.find_elements(css: REMEMBER_DEVICE_CSS).find { |b| b.displayed? || b.attribute("id").present? }
+    box ||= @driver.find_elements(xpath: "//label").filter_map do |label|
+      next unless label.text.to_s.squish.match?(REMEMBER_DEVICE_LABEL)
+
+      target = label.attribute("for").presence
+      (target && @driver.find_elements(id: target).first) || label.find_elements(css: "input[type=checkbox]").first
+    end.first
+    return puts("No \"Remember this device\" box on this page") unless box
+    return if box.selected?
+
+    @driver.execute_script("arguments[0].click();", box) # Okta hides the real box behind a styled one
+    puts box.selected? ? "Ticked \"Remember this device\"" : "Could not tick \"Remember this device\""
+  rescue Selenium::WebDriver::Error::WebDriverError => e
+    puts "Remember this device: #{e.class.name.demodulize}"
+  end
+
   def enter_otp(code)
     input = @driver.find_elements(css: OTP_INPUT_CSS).find(&:displayed?)
     raise "SecurePortal: OTP input not found on #{@driver.current_url} -- update OTP_INPUT_CSS" unless input
 
     input.clear
     input.send_keys(code)
+    tick_remember_device
     @driver.find_elements(css: OTP_SUBMIT_CSS).find(&:displayed?)&.click
     sleep 8
     @wait.until { @driver.execute_script('return document.readyState') == 'complete' }

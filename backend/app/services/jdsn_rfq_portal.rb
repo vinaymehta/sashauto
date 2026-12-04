@@ -171,6 +171,10 @@ class JdsnRfqPortal < SecurePortal
       step("JDSN Collaboration - Quote") { click_text("JDSN Collaboration - Quote") }
       step("Launch Application") { click_text("Launch Application", new_window: true) }
     end
+    # Keeps JDSN Collaboration's own sign-in (jdsn-collab.deere.com's AWSELBAuthSessionCookie, about 7 days) in the saved
+    # session: without it every run needs Deere's main sign-in (Okta), which expires within hours and then asks for the
+    # password and an SMS code. The order sync restores and saves the same file, so it keeps the cookie too.
+    @session_store.save(@driver)
     clear_tcs_session
     open_tcs_home
     step("By RFQ tab") { click_text("By RFQ") }
