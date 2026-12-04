@@ -77,6 +77,8 @@ class WebdriverSetup
     # stealth script below.
     @options.add_argument('--disable-blink-features=AutomationControlled')
     @options.add_option(:exclude_switches, ['enable-automation'])
+    # Chrome's network events (every request/response with headers), read with driver.logs.get(:performance).
+    @options.add_option("goog:loggingPrefs", { "performance" => "ALL" })
     @options.add_preference(:download, download_prefs)
     @options.add_preference(:plugins, plugin_prefs)
   end
