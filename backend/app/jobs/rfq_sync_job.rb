@@ -39,9 +39,11 @@ class RfqSyncJob < ApplicationJob
     failure = nil
     finished = false
     begin
-      JdsnRfqPortal.session do |portal|
-        dumps(portal) unless only
-        details(portal, only)
+      with_vpn do
+        JdsnRfqPortal.session do |portal|
+          dumps(portal) unless only
+          details(portal, only)
+        end
       end
       finished = true
     rescue OtpHandoff::TimedOut => e
@@ -58,6 +60,15 @@ class RfqSyncJob < ApplicationJob
   end
 
   private
+
+  # Runs the Deere browser through the USA New York VPN (VpnSplitRouter: connect openvpn, keep SSH/web reachable via
+  # split routing, then kill the tunnel), so Deere sees that exit IP instead of the server's own (jdsn-tcs returns 403
+  # to the server address). One Deere session at a time (PortalSync), so one tunnel at a time.
+  VPN_CONFIG = "my_expressvpn_usa_-_new_york_udp.ovpn".freeze
+
+  def with_vpn(&block)
+    VpnSplitRouter.with_vpn(config: VPN_CONFIG, &block)
+  end
 
   def dumps(portal)
     files = portal.download_dumps(Rfq::ENTITY_KEYS)
