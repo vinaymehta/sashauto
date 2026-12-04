@@ -5,7 +5,8 @@ module Serializers
   def user(user)
     user.slice(:id, :name, :email, :role, :active, :must_change_password, :last_login_at, :last_login_ip, :created_at)
         .merge(permissions: user.effective_permissions, orders_columns: user.orders_columns, table_columns: user.table_columns, deere_sync_alerts: user.deere_sync_alerts?, rfq_access: user.rfq_access?,
-               assistant: AppConfig.ai_assistant_enabled? && Ai::Catalog.views_for(user).any?)
+               assistant_access: user.assistant_access?,
+               assistant: user.assistant_access? && AppConfig.ai_assistant_enabled? && Ai::Catalog.views_for(user).any?)
   end
 
   def qty(value)

@@ -97,7 +97,8 @@ module Api
 
     private
 
-    # `permissions`: { section => "none" | "view" | "edit" }, `deere_sync_alerts` and `rfq_access` (Users → a user → Permissions).
+    # `permissions`: { section => "none" | "view" | "edit" }, `deere_sync_alerts`, `rfq_access` and `assistant_access`
+    # (Users → a user → Permissions).
     def user_params
       attrs = params.permit(:name, :email, :role).to_h.symbolize_keys
       attrs[:permissions] = params.require(:permissions).permit(*User::SECTIONS).to_h if params.key?(:permissions)
@@ -105,6 +106,7 @@ module Api
       # RFQ access is given or taken only by an admin who has it: Deere RFQ data must not reach anyone else, so an admin
       # without it cannot give it to themselves or others.
       attrs[:rfq_access] = ActiveModel::Type::Boolean.new.cast(params[:rfq_access]) == true if params.key?(:rfq_access) && current_user.rfq_access?
+      attrs[:assistant_access] = ActiveModel::Type::Boolean.new.cast(params[:assistant_access]) == true if params.key?(:assistant_access)
       attrs
     end
 

@@ -15,7 +15,8 @@ export interface User {
   table_columns: Record<string, string[]>; // keys of the columns this user shows in each other table, by table name (a table not in it: the default ones)
   deere_sync_alerts: boolean; // gets the John Deere sync popup, bell items and emails (ticked in Users → Permissions, admins too)
   rfq_access: boolean; // sees the RFQs page (only the people the RFQ SOP names; admins only when ticked)
-  assistant: boolean; // the AI assistant (Ask AI) is set up and this user can see data it reads
+  assistant_access: boolean; // an admin ticked Ask AI for this user (Users → Permissions; admins only when ticked)
+  assistant: boolean; // sees Ask AI: ticked, the AI assistant is set up, and this user can see data it reads
 }
 
 // Response of creating a user or resetting a password. When the email could not be sent, the password is

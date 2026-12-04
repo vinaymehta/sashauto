@@ -56,6 +56,7 @@ module Api
 
     def require_assistant
       return render_error("The AI assistant is not set up.", :not_found) unless AppConfig.ai_assistant_enabled?
+      return render_error("You have no access to Ask AI.", :forbidden) unless current_user.assistant_access?
 
       render_error("You have no access to any data the assistant can read.", :forbidden) if Ai::Catalog.views_for(current_user).empty?
     end
