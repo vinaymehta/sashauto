@@ -157,6 +157,10 @@ Rails.application.routes.draw do
         post :cancel_request
         get :line_items
         get "drawings/:drawing_id", action: :drawing, as: :drawing
+        post "drawings/:drawing_id/sanitise", action: :sanitise_drawing, as: :sanitise_drawing
+        get "drawings/:drawing_id/sanitised", action: :sanitised_drawing, as: :sanitised_drawing
+        post "drawings/:drawing_id/sanitise_decision", action: :sanitise_decision, as: :sanitise_decision
+        get "standards/:standard_id", action: :standard, as: :standard
         get :sheet
         patch "lines/:line_id", action: :update_line, as: :line
         get "lines/:line_id/image", action: :line_image, as: :line_image

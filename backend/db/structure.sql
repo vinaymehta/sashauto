@@ -1898,7 +1898,8 @@ CREATE TABLE public.rfq_drawing_standards (
     rfq_standard_id bigint NOT NULL,
     reference character varying NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    requirement text
 );
 
 
@@ -1933,7 +1934,13 @@ CREATE TABLE public.rfq_drawings (
     checksum character varying,
     downloaded_at timestamp(6) without time zone NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    sanitise_status character varying DEFAULT 'none'::character varying NOT NULL,
+    sanitise_warnings jsonb DEFAULT '[]'::jsonb NOT NULL,
+    sanitised_filename character varying,
+    sanitised_at timestamp(6) without time zone,
+    sanitised_by_id bigint,
+    CONSTRAINT rfq_drawings_sanitise_status_valid CHECK (((sanitise_status)::text = ANY ((ARRAY['none'::character varying, 'ready'::character varying, 'approved'::character varying, 'rejected'::character varying])::text[])))
 );
 
 
@@ -3714,6 +3721,13 @@ CREATE UNIQUE INDEX index_rfq_drawings_on_rfq_line_id_and_filename ON public.rfq
 
 
 --
+-- Name: index_rfq_drawings_on_sanitised_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_drawings_on_sanitised_by_id ON public.rfq_drawings USING btree (sanitised_by_id);
+
+
+--
 -- Name: index_rfq_dumps_on_entity_and_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4328,6 +4342,14 @@ ALTER TABLE ONLY public.vendor_orders
 
 
 --
+-- Name: rfq_drawings fk_rails_3a00070a00; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawings
+    ADD CONSTRAINT fk_rails_3a00070a00 FOREIGN KEY (sanitised_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: order_deliveries fk_rails_3af6b051b4; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4830,6 +4852,8 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261207000003'),
+('20261207000002'),
 ('20261207000001'),
 ('20261204000001'),
 ('20261203000003'),

@@ -5,7 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayIst } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
-import { AlertIcon, CalendarIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { AlertIcon, CalendarIcon, CheckIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
 import { useToast } from "@/components/toast";
@@ -671,7 +671,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
                           <td className="px-3 py-2.5 align-top text-ink">{l.description ?? dash}</td>
                           <td className="tabular px-3 py-2.5 text-right align-top">{l.eau ? formatQty(l.eau) : dash}</td>
                           <td className="tabular px-3 py-2.5 text-right align-top">{l.moq ? formatQty(l.moq) : dash}</td>
-                          <td className="px-3 py-2.5 pr-5 align-top"><DrawingCell rfqId={rfq.id} line={l} onTakeBack={() => takeBack(l)} /></td>
+                          <td className="px-3 py-2.5 pr-5 align-top"><DrawingCell rfqId={rfq.id} line={l} onTakeBack={() => takeBack(l)} onChanged={reload} /></td>
                         </tr>
                       );
                     })}
@@ -718,28 +718,119 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
 }
 
 // A part's drawings (download / view) or, without one, where the "no drawing" comment stands.
-function DrawingCell({ rfqId, line, onTakeBack }: { rfqId: number; line: RfqLine; onTakeBack: () => void }) {
-  // A PDF drawing opens in the app's own viewer (over this page), not in a new browser window.
-  const [viewing, setViewing] = useState<{ id: number; filename: string } | null>(null);
+// One drawing: the original (download / view), and the SOP Part F sanitise flow — Sanitise, then view the cleaned copy
+// and Approve or Reject it. A person must approve before a supplier gets it. PDFs open in the app's own viewer.
+function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
+  rfqId: number; partNumber: string | null; drawing: RfqLine["drawings"][number]; onChanged: () => void;
+}) {
+  const notify = useToast();
+  const [viewing, setViewing] = useState<"original" | "sanitised" | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The requirement note typed for each standard the drawing references (put back on the drawing in place of the removed
+  // Deere standard reference). Starts from what is saved.
+  const [reqs, setReqs] = useState<Record<number, string>>(() => Object.fromEntries(drawing.standards.map((s) => [s.id, s.requirement ?? ""])));
+  const isPdf = drawing.filename.toLowerCase().endsWith(".pdf");
+  const s = drawing.sanitise_status;
+  const BADGE: Record<string, { label: string; cls: string }> = {
+    none: { label: "Not sanitised", cls: "bg-neutral-100 text-ink-muted" },
+    ready: { label: "Needs check", cls: "bg-tint-amber text-tint-amber-ink" },
+    approved: { label: "Approved for supplier", cls: "bg-inc-bg text-inc" },
+    rejected: { label: "Rejected", cls: "bg-dec-bg text-dec" },
+  };
+  const size = drawing.byte_size > 0 ? `${Math.max(1, Math.round(drawing.byte_size / 1024))} KB` : null;
+
+  async function act(path: string, body: object, done: string) {
+    setBusy(true);
+    try {
+      await api.post(`/api/rfqs/${rfqId}/drawings/${drawing.id}/${path}`, body);
+      notify(done);
+      onChanged();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not do that.", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const sanitise = (done: string) => act("sanitise", { requirements: reqs }, done);
+  const link = "text-xs font-medium text-accent hover:underline disabled:opacity-40";
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-white shadow-sm">
+      {/* File row */}
+      <div className="flex items-center gap-2 border-b border-neutral-100 px-3 py-2">
+        <FileIcon size={15} className="shrink-0 text-ink-faint" />
+        <a href={`/api/rfqs/${rfqId}/drawings/${drawing.id}`} className="min-w-0 flex-1 truncate text-sm font-medium text-ink hover:text-accent hover:underline" title={`Download ${drawing.filename}`}>
+          {drawing.filename}
+        </a>
+        {size && <span className="shrink-0 text-2xs text-ink-faint">{size}</span>}
+        {isPdf && <button type="button" onClick={() => setViewing("original")} className={`${link} shrink-0`}>View</button>}
+      </div>
+
+      {isPdf && (
+        <div className="px-3 py-2">
+          {/* Status + actions */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-semibold ${BADGE[s].cls}`}>{BADGE[s].label}</span>
+            {busy && <Spinner className="h-3.5 w-3.5" />}
+            <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+              {(s === "ready" || s === "approved") && <button type="button" onClick={() => setViewing("sanitised")} className={link}>View cleaned</button>}
+              {(s === "none" || s === "rejected") && <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised. Check it, then approve.")} className={link}>{s === "rejected" ? "Sanitise again" : "Sanitise"}</button>}
+              {s === "ready" && <>
+                <button type="button" disabled={busy} onClick={() => sanitise("Re-sanitised.")} className="text-xs text-ink-muted hover:text-accent disabled:opacity-40">Re-sanitise</button>
+                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Rejected.")} className="text-xs font-medium text-dec hover:underline disabled:opacity-40">Reject</button>
+                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "approve" }, "Approved for the supplier.")} className="inline-flex items-center gap-1 rounded-md bg-inc px-2.5 py-1 text-xs font-semibold text-white hover:bg-inc/90 disabled:opacity-40"><CheckIcon size={13} />Approve</button>
+              </>}
+              {s === "approved" && <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Approval taken back.")} className="text-xs text-ink-muted hover:text-dec disabled:opacity-40">Take back</button>}
+            </span>
+          </div>
+          {drawing.sanitise_warnings.length > 0 && (
+            <ul className="mt-2 space-y-0.5 rounded-md bg-tint-amber/40 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
+              {drawing.sanitise_warnings.map((w, i) => <li key={i} className="flex gap-1"><AlertIcon size={12} className="mt-px shrink-0" />{w}</li>)}
+            </ul>
+          )}
+
+          {/* Deere standards → requirement notes */}
+          {drawing.standards.length > 0 && (s === "none" || s === "ready" || s === "rejected") && (
+            <div className="mt-2.5 rounded-md border border-line bg-subtle p-2.5">
+              <p className="text-2xs font-semibold uppercase tracking-wider text-ink-muted">Deere standards referenced</p>
+              <p className="mt-0.5 text-2xs text-ink-faint">The reference is removed from the drawing. Open the standard, copy only the requirement the supplier needs, and paste it here — it is added as a plain note (no Deere standard number).</p>
+              <div className="mt-2 space-y-2">
+                {drawing.standards.map((st) => (
+                  <div key={st.id}>
+                    <div className="mb-0.5 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center rounded bg-neutral-200/70 px-1.5 py-0.5 text-2xs font-semibold text-ink">{st.reference}</span>
+                      <a href={`/api/rfqs/${rfqId}/standards/${st.id}?inline=1`} target="_blank" rel="noopener" className="text-2xs font-medium text-accent hover:underline" title="Open the standard PDF to copy the requirement from (once it is downloaded from JDSN)">View standard</a>
+                    </div>
+                    <textarea value={reqs[st.id] ?? ""} rows={2} onChange={(e) => setReqs((r) => ({ ...r, [st.id]: e.target.value }))}
+                              placeholder="e.g. Material: low-carbon steel, 200–250 HV; finish per note"
+                              className="w-full rounded-md border border-line bg-white px-2 py-1.5 text-xs focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20" />
+                  </div>
+                ))}
+              </div>
+              <p className="mt-1.5 text-2xs text-ink-faint">Left blank, the cleaned drawing shows “[REQUIREMENT TO BE ADDED]”. Click Sanitise to apply.</p>
+            </div>
+          )}
+        </div>
+      )}
+      {viewing === "original" && (
+        <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${drawing.id}?inline=1`} title={`Original · ${partNumber ?? "Drawing"} · ${drawing.filename}`}
+                   downloadUrl={`/api/rfqs/${rfqId}/drawings/${drawing.id}`} onClose={() => setViewing(null)} />
+      )}
+      {viewing === "sanitised" && (
+        <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised?inline=1`} title={`Cleaned (for supplier) · ${drawing.sanitised_filename ?? ""}`}
+                   downloadUrl={`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised`} onClose={() => setViewing(null)} />
+      )}
+    </div>
+  );
+}
+
+function DrawingCell({ rfqId, line, onTakeBack, onChanged }: { rfqId: number; line: RfqLine; onTakeBack: () => void; onChanged: () => void }) {
   if (line.drawing_status === "unknown") return <span className="text-ink-faint">Not read yet</span>;
   if (line.drawing_status === "found") {
     return (
-      <ul className="space-y-0.5">
-        {line.drawings.map((d) => (
-          <li key={d.id} className="flex items-center gap-2">
-            <a href={`/api/rfqs/${rfqId}/drawings/${d.id}`} className="inline-flex min-w-0 items-center gap-1 font-medium text-accent hover:underline" title={`Download ${d.filename}`}>
-              <DownloadIcon size={13} className="shrink-0" /><span className="truncate">{d.filename}</span>
-            </a>
-            {d.filename.toLowerCase().endsWith(".pdf") && (
-              <button type="button" onClick={() => setViewing(d)} className="text-xs text-ink-muted hover:text-accent">View</button>
-            )}
-          </li>
-        ))}
+      <ul className="space-y-1.5">
+        {line.drawings.map((d) => <li key={d.id}><DrawingRow rfqId={rfqId} partNumber={line.part_number} drawing={d} onChanged={onChanged} /></li>)}
         {line.drawings.length === 0 && <li className="text-xs text-tint-amber-ink">Listed in JDSN, not downloaded</li>}
-        {viewing && (
-          <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${viewing.id}?inline=1`} title={`${line.part_number ?? "Drawing"} · ${viewing.filename}`}
-                     downloadUrl={`/api/rfqs/${rfqId}/drawings/${viewing.id}`} onClose={() => setViewing(null)} />
-        )}
       </ul>
     );
   }

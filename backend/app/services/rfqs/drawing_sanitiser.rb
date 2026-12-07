@@ -52,9 +52,14 @@ module Rfqs
     STANDARD = /\AJD[A-Z]{0,2}(?:-?[A-Z]?\d{1,5}[A-Z]?)?[[:punct:]]*\z/
     STANDARD_CODE = /\A[A-Z]{0,2}-?\d{1,5}[A-Z]?[[:punct:]]*\z/
     DATE = %r{\A(?:\d{1,2}[-/.](?:\d{1,2}|[A-Z]{3})[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[A-Z]{3}\d{2,4})[[:punct:]]*\z}i
-    TITLE_LABEL = /\A(?:drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|originator|title|scale|sheet|dwg|release)[[:punct:]]*\z/i
+    TITLE_LABEL = /\A(?:drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|originator|title|scale|sheet|dwg|release|
+                      zone|sym|description|change|doc|date|material|part|rev|revision|qty|size|cage|fscm|weight|finish|appr|unit|units|dr|chk|
+                      app|eng|mfg|sheets|of|no|number)[[:punct:]]*\z/ix
     REV_HEADER = /\A(?:rev|revision)[[:punct:]]*\z/i
     REV_COLUMN = /\A(?:date|description|descr|ecn|eco|zone|by|appr|approved)[[:punct:]]*\z/i
+    # Title-block labels that sit next to a person's name or a date and never appear in engineering notes; the text on the
+    # same line and just below (the name/date value) is blanked with the label.
+    PERSON_LABEL = /\A(?:originator|drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|dwg|eng|mfg|appr|released|release)[[:punct:]]*\z/i
     PREVIEW_COLOURS = { part_number: "blue", brand: "red", notice: "red", standard: "orange", date: "magenta",
                         title_block: "green", revision_table: "purple" }.freeze
 
@@ -62,7 +67,7 @@ module Rfqs
       new(...).call
     end
 
-    def initialize(pdf_data, deere_pn:, sash_pn:, revision: nil, preview: false)
+    def initialize(pdf_data, deere_pn:, sash_pn:, revision: nil, preview: false, requirements: nil)
       raise Error, "No SASH PN for this part yet: give it one first (SOP Part E)." if sash_pn.blank?
 
       @pdf_data = pdf_data
@@ -70,6 +75,9 @@ module Rfqs
       @sash_pn = sash_pn.to_s.strip
       @revision = revision.to_s.strip.presence
       @preview = preview
+      # The requirement notes to add in place of the removed Deere standard references (SOP Part F): [{ ref:, text: }].
+      # A blank text leaves a "to be added" skeleton line so the checker fills it before handover.
+      @requirements = Array(requirements)
       @warnings = []
     end
 
@@ -82,7 +90,18 @@ module Rfqs
         png, dpi = render(source, dir)
         preview = outline(png, boxes, dpi, dir) if @preview
         blank(png, boxes, dpi)
-        pdf = build_pdf(png, boxes.select { |b| b.kind == :part_number })
+        # The requirement notes go into the bottom-RIGHT corner we cleared (where the Deere title block / codes were). Use
+        # the title-block boxes on the right side and anchor to their lower-right so the note sits in that corner, clear of
+        # the kept engineering notes on the left; if none were found there, use a bottom-right rectangle.
+        corner = boxes.select { |b| b.kind == :title_block && b.x0 >= @width * 0.55 && b.y1 >= @height * 0.6 }
+        area = if corner.any?
+                 u = corner.reduce(:union)
+                 Box.new(kind: :title_block, x0: [ u.x0, @width * 0.78 ].max, y0: [ u.y0, @height * 0.74 ].max,
+                         x1: [ u.x1, @width * 0.97 ].min, y1: [ u.y1, @height * 0.97 ].min)
+        else
+                 Box.new(kind: :title_block, x0: @width * 0.78, y0: @height * 0.78, x1: @width * 0.97, y1: @height * 0.96)
+        end
+        pdf = build_pdf(png, boxes.select { |b| b.kind == :part_number }, area)
         Result.new(pdf: pdf, filename: filename, report: report(boxes), preview_png: preview)
       end
     end
@@ -119,8 +138,8 @@ module Rfqs
       boxes.concat(notice_boxes)
       boxes.concat(standard_boxes)
       boxes.concat(@words.select { |w| w.text.match?(DATE) }.map { |w| w.box.with(kind: :date).padded(PAD) })
-      title = title_block
-      boxes << title if title
+      boxes.concat(person_boxes)
+      boxes.concat(title_blocks)
       boxes.concat(revision_tables)
       boxes
     end
@@ -165,25 +184,53 @@ module Rfqs
       end
     end
 
-    # The title block: at least three of its labels (Drawn, Checked, Approved, Title, Scale, Sheet …) in the bottom right
-    # of the sheet. Blanked from just above its top labels to the sheet's right and bottom edges, and left as far as the
-    # words that sit in those rows.
-    def title_block
-      labels = @words.select { |w| w.text.match?(TITLE_LABEL) && w.box.x0 > @width * 0.45 && w.box.y0 > @height * 0.55 }
-      if labels.size < 3
-        @warnings << "No title block was found (bottom right): nothing was blanked there; check it by hand."
-        return nil
+    # Each person/date label in the title area (Originator, Drawn, Checked, Approved …, on the right side of the sheet),
+    # with the name or date that sits beside and just below it: blanked from a little left of the label to the sheet's
+    # right edge, and down far enough to cover the value rows under it (about four lines). These labels never appear in
+    # the engineering notes, so blanking rightward from them does not touch the kept content.
+    def person_boxes
+      @words.select { |w| w.text.match?(PERSON_LABEL) && w.box.x0 > @width * 0.45 }.map do |w|
+        rows = [ w.box.height, 8 ].max
+        Box.new(kind: :title_block, x0: w.box.x0 - 4, y0: w.box.y0 - 2, x1: @width, y1: [ w.box.y1 + rows * 4, @height ].min)
+      end
+    end
+
+    # The title block(s): the clusters of title-block labels (Drawn, Checked, Approved, Description, Zone, Sym, Material,
+    # Sheet, Rev …) in the right part of the sheet. A Creo drawing often has two — a strip along the top right and a block
+    # in the bottom right — so each cluster is blanked, from its label rows out to the nearest top/bottom edge and the
+    # right edge. The SASH PN is drawn back on afterwards (build_pdf), so blanking the strip it sits in is fine.
+    def title_blocks
+      labels = @words.select { |w| w.text.match?(TITLE_LABEL) }
+      if labels.select { |w| w.box.x0 > @width * 0.55 }.size < 3
+        @warnings << "No title block was found (right side): nothing was blanked there; check it by hand."
+        return []
       end
 
+      # The top strip (a header band across the top) and the bottom block (bottom-right corner) are each their own band,
+      # so growing one never reaches the other or the Notes block that sits to the left of the bottom corner.
+      top = title_box(labels.select { |w| w.box.y0 < @height * 0.1 },
+                      ->(b) { b.y0 < @height * 0.12 }, :top)
+      bottom = title_box(labels.select { |w| w.box.x0 > @width * 0.72 && w.box.y0 > @height * 0.55 },
+                         ->(b) { b.y0 > @height * 0.5 && b.x0 > @width * 0.7 }, :bottom)
+      [ top, bottom ].compact
+    end
+
+    # One title-block region from its label words: the box around them, grown only over nearby words inside the same band
+    # (`within`), out to the right edge and to the sheet's top (a top strip) or bottom (a bottom corner). The band keeps it
+    # away from the drawing and from the Notes block.
+    def title_box(labels, within, edge)
+      return nil if labels.size < 2
+
       area = labels.map(&:box).reduce(:union)
-      top = area.y0 - 6
       loop do
-        grown = @words.map(&:box).select { |b| b.y0 >= top && b.near?(area, 12) }.reduce(area, :union)
+        grown = @words.map(&:box).select { |b| within.call(b) && b.near?(area, 14) }.reduce(area, :union)
         break if grown == area
 
         area = grown
       end
-      Box.new(kind: :title_block, x0: area.x0 - 6, y0: top, x1: @width, y1: @height)
+      left = area.x0 - 6
+      edge == :top ? Box.new(kind: :title_block, x0: left, y0: 0, x1: @width, y1: area.y1 + 6)
+                   : Box.new(kind: :title_block, x0: left, y0: area.y0 - 6, x1: @width, y1: @height)
     end
 
     # The revision table: a line whose words include REV and a column such as DATE / DESCRIPTION / BY, with the rows
@@ -241,13 +288,35 @@ module Rfqs
     end
 
     # One page the size of the original: the cleaned image, and the SASH PN where each Deere PN was. Empty metadata.
-    def build_pdf(png, part_number_boxes)
+    def build_pdf(png, part_number_boxes, notes_area)
       doc = Prawn::Document.new(page_size: [ @width, @height ], margin: 0,
                                 info: { Title: "", Author: "", Subject: "", Keywords: "", Creator: "", Producer: "" })
       doc.image png, at: [ 0, @height ], width: @width, height: @height
       doc.fill_color "000000"
       part_number_boxes.each { |b| stamp(doc, b.padded(-PAD)) }
+      requirement_notes(doc, notes_area)
       doc.render
+    end
+
+    # SOP Part F: in place of the removed Deere standard references, a plain "NOTES (REQUIREMENTS)" block in the cleared
+    # bottom-right title-block area — the requirement text where given, or a "to be added" skeleton line otherwise. Added
+    # whenever the drawing referenced a standard, so the checker always sees what still needs filling. No Deere standard
+    # number is written. (`area` is a Box in Prawn's bottom-left origin: y1 is the top, y0 the bottom.)
+    def requirement_notes(doc, area)
+      notes = @requirements.map { |r| r[:text].to_s.strip }
+      return if notes.empty?
+
+      @warnings << "A referenced standard has no requirement note yet: add it before handover." if notes.any?(&:blank?)
+      lines = [ "NOTES (REQUIREMENTS):" ] + notes.each_with_index.map { |t, i| t.present? ? "#{i + 1}. #{t}" : "#{i + 1}. [REQUIREMENT TO BE ADDED]" }
+      # A readable size tied to the sheet (not the box, which is tall and would force a tiny shrink_to_fit), to match the
+      # drawing's own note lettering.
+      size = (@height * 0.012).clamp(11, 16)
+      doc.font("Helvetica")
+      doc.fill_color "000000"
+      # Our boxes use a top-left origin (y0 = top edge from the top of the sheet); Prawn's origin is bottom-left and
+      # text_box places its top-left at (x, y) measured from the bottom, so the top edge is @height - area.y0.
+      doc.text_box(lines.join("\n"), at: [ area.x0 + 4, @height - area.y0 - 2 ], width: area.width - 8, height: area.height - 6,
+                   size: size, leading: size * 0.5, overflow: :shrink_to_fit)
     end
 
     # The SASH PN at the Deere PN's place and size: horizontal, or reading bottom to top for a vertical one.
