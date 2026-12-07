@@ -5,6 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import type { Paginated, PriceChange, Product, ProductConflict, ProductVendor, Vendor } from "@/lib/types";
 import { formatDateTime, formatQty } from "@/lib/format";
 import { BoxIcon, PencilIcon, PlusIcon, TrashIcon } from "../icons";
+import { PartInsights } from "./part-insights";
 import { useToast } from "../toast";
 import { useApi, useDebounced } from "../use-api";
 import { Badge } from "../ui/badge";
@@ -50,6 +51,7 @@ export function ProductPanel({ productId, canEdit, edit = false, onClose, onSave
           <CustomerPrice product={product} price={data.customer_price} canEdit={canEdit} onSaved={changed} />
           <Vendors product={product} items={data.data} canEdit={canEdit} onSaved={changed} />
           <History history={data.history} currency={product.customer_currency ?? "USD"} />
+          <PartInsights partNumber={product.part_number} />
         </div>
       ) : null}
     </Sheet>

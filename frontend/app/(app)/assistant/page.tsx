@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, TIME_ZONE, todayIst } from "@/lib/format";
 import type { AssistantConversation, AssistantMessage, AssistantOverview, AssistantStep } from "@/lib/types";
@@ -43,10 +44,20 @@ const istDay = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-dig
 // centred conversation column, and the question box at the bottom (in the middle of the page for a new chat). Answers
 // come from the app's data by read-only queries, shown under each answer (Analysed, Data) so every figure can be checked.
 export default function AssistantPage() {
+  return (
+    <Suspense fallback={<div className="flex justify-center py-16"><Spinner /></div>}>
+      <AssistantChat />
+    </Suspense>
+  );
+}
+
+function AssistantChat() {
   const notify = useToast();
   const { view: business } = useBusiness();
   const overview = useApi<Overview>("/api/assistant");
-  const [activeId, setActiveId] = useState<number | null>(null);
+  // A link from an AI insights panel (/assistant?c=<id>) opens that chat.
+  const params = useSearchParams();
+  const [activeId, setActiveId] = useState<number | null>(() => Number(params.get("c")) || null);
   const conversation = useApi<Conversation>(activeId ? `/api/assistant/${activeId}` : null);
   const chat = activeId ? conversation.data?.data : undefined;
   const [sending, setSending] = useState(false);

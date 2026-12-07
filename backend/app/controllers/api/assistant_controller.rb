@@ -20,10 +20,12 @@ module Api
       render json: { data: conversation_json(@conversation) }
     end
 
-    # POST /api/assistant { question }: a new conversation with this first question.
+    # POST /api/assistant { question, title }: a new conversation with this first question. `title` (optional): its name in
+    # the history (an AI insights button gives a short one, e.g. "Dashboard insights"); else the question.
     def create
       question = question_param or return
-      conversation = current_user_conversations.create!(title: question.squish.first(120), business: current_business)
+      title = params[:title].to_s.squish.presence || question.squish
+      conversation = current_user_conversations.create!(title: title.first(120), business: current_business)
       ask_in(conversation, question)
     end
 
