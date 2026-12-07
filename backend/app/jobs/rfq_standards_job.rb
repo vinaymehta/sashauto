@@ -1,0 +1,56 @@
+# SOP Part F, "Deere standards on the drawing": reads which Deere standards the RFQ drawings reference
+# (Rfqs::StandardReferences) and downloads each one not downloaded yet from JDSN's Engineering Standards page
+# (JdsnStandardsPortal) into the SOP's "02 JD Standards" (RfqStandard, internal: RFQ users only). Withdrawn or not on
+# JDSN: kept with that status and nothing downloaded (the SOP says stop and ask SASH).
+#
+# Run by hand (no schedule of its own), for one RFQ's drawings or all: RfqStandardsJob.perform_later(rfq_id). The saved
+# Deere session only: it never types the password and never asks for an SMS code (JdsnStandardsPortal::NeedsSignIn
+# stops the run). One Deere sign-in at a time: it takes the order sync's lock (PortalSync).
+class RfqStandardsJob < ApplicationJob
+  sidekiq_options retry: false # a retry would sign in to Deere again
+
+  def perform(rfq_id = nil)
+    drawings = RfqDrawing.joins(:file_attachment)
+    drawings = drawings.joins(:rfq_line).where(rfq_lines: { rfq_id: rfq_id }) if rfq_id
+    drawings.find_each { |drawing| Rfqs::StandardReferences.link!(drawing) }
+
+    standards = RfqStandard.to_fetch.where(id: RfqDrawingStandard.where(rfq_drawing_id: drawings.select(:id)).select(:rfq_standard_id)).order(:code).to_a
+    return log("no standard to download") if standards.empty?
+
+    token = SecureRandom.hex(8)
+    return log("another Deere sync is running: try again in a few minutes") unless PortalSync.lock(token)
+
+    begin
+      JdsnStandardsPortal.session do |portal|
+        standards.each { |standard| fetch(portal, standard) }
+      end
+    rescue JdsnStandardsPortal::NeedsSignIn => e
+      log(e.message)
+    ensure
+      PortalSync.unlock(token)
+    end
+  end
+
+  private
+
+  def fetch(portal, standard)
+    found = portal.fetch(standard.code)
+    if found[:path]
+      standard.file.attach(io: File.open(found[:path], "rb"), filename: File.basename(found[:path]), content_type: "application/pdf")
+      FileUtils.rm_f(found[:path])
+    end
+    standard.update!(status: found[:status], description: found[:description], published_on: found[:published_on],
+                     fetched_at: Time.current, error: nil)
+    log("#{standard.code}: #{found[:status]}")
+  rescue JdsnStandardsPortal::NeedsSignIn
+    raise
+  rescue StandardError => e
+    standard.update!(status: "failed", fetched_at: Time.current, error: e.message.lines.first&.strip.to_s.first(2000))
+    log("#{standard.code}: failed (#{e.class})")
+  end
+
+  def log(message)
+    Rails.logger.info("[jdsn_standards] #{message}")
+    puts "[jdsn_standards] #{message}"
+  end
+end

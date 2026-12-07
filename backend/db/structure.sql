@@ -1889,6 +1889,39 @@ ALTER SEQUENCE public.rfq_commodities_id_seq OWNED BY public.rfq_commodities.id;
 
 
 --
+-- Name: rfq_drawing_standards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfq_drawing_standards (
+    id bigint NOT NULL,
+    rfq_drawing_id bigint NOT NULL,
+    rfq_standard_id bigint NOT NULL,
+    reference character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: rfq_drawing_standards_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfq_drawing_standards_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfq_drawing_standards_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfq_drawing_standards_id_seq OWNED BY public.rfq_drawing_standards.id;
+
+
+--
 -- Name: rfq_drawings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2036,6 +2069,44 @@ CREATE SEQUENCE public.rfq_lines_id_seq
 --
 
 ALTER SEQUENCE public.rfq_lines_id_seq OWNED BY public.rfq_lines.id;
+
+
+--
+-- Name: rfq_standards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.rfq_standards (
+    id bigint NOT NULL,
+    code character varying NOT NULL,
+    prefix character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    description character varying,
+    published_on date,
+    fetched_at timestamp(6) without time zone,
+    error text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT rfq_standards_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'active'::character varying, 'withdrawn'::character varying, 'not_found'::character varying, 'failed'::character varying])::text[])))
+);
+
+
+--
+-- Name: rfq_standards_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.rfq_standards_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: rfq_standards_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.rfq_standards_id_seq OWNED BY public.rfq_standards.id;
 
 
 --
@@ -2514,6 +2585,13 @@ ALTER TABLE ONLY public.rfq_commodities ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: rfq_drawing_standards id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawing_standards ALTER COLUMN id SET DEFAULT nextval('public.rfq_drawing_standards_id_seq'::regclass);
+
+
+--
 -- Name: rfq_drawings id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2532,6 +2610,13 @@ ALTER TABLE ONLY public.rfq_dumps ALTER COLUMN id SET DEFAULT nextval('public.rf
 --
 
 ALTER TABLE ONLY public.rfq_lines ALTER COLUMN id SET DEFAULT nextval('public.rfq_lines_id_seq'::regclass);
+
+
+--
+-- Name: rfq_standards id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_standards ALTER COLUMN id SET DEFAULT nextval('public.rfq_standards_id_seq'::regclass);
 
 
 --
@@ -2830,6 +2915,14 @@ ALTER TABLE ONLY public.rfq_commodities
 
 
 --
+-- Name: rfq_drawing_standards rfq_drawing_standards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawing_standards
+    ADD CONSTRAINT rfq_drawing_standards_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: rfq_drawings rfq_drawings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2851,6 +2944,14 @@ ALTER TABLE ONLY public.rfq_dumps
 
 ALTER TABLE ONLY public.rfq_lines
     ADD CONSTRAINT rfq_lines_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: rfq_standards rfq_standards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_standards
+    ADD CONSTRAINT rfq_standards_pkey PRIMARY KEY (id);
 
 
 --
@@ -2931,6 +3032,13 @@ ALTER TABLE ONLY public.vendor_products
 
 ALTER TABLE ONLY public.vendors
     ADD CONSTRAINT vendors_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: idx_on_rfq_drawing_id_rfq_standard_id_d15ad08a80; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_on_rfq_drawing_id_rfq_standard_id_d15ad08a80 ON public.rfq_drawing_standards USING btree (rfq_drawing_id, rfq_standard_id);
 
 
 --
@@ -3578,6 +3686,20 @@ CREATE UNIQUE INDEX index_rfq_commodities_on_letter ON public.rfq_commodities US
 
 
 --
+-- Name: index_rfq_drawing_standards_on_rfq_drawing_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_drawing_standards_on_rfq_drawing_id ON public.rfq_drawing_standards USING btree (rfq_drawing_id);
+
+
+--
+-- Name: index_rfq_drawing_standards_on_rfq_standard_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_drawing_standards_on_rfq_standard_id ON public.rfq_drawing_standards USING btree (rfq_standard_id);
+
+
+--
 -- Name: index_rfq_drawings_on_rfq_line_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3645,6 +3767,13 @@ CREATE UNIQUE INDEX index_rfq_lines_on_rfq_id_and_quote_number ON public.rfq_lin
 --
 
 CREATE INDEX index_rfq_lines_on_sash_pn ON public.rfq_lines USING btree (sash_pn);
+
+
+--
+-- Name: index_rfq_standards_on_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_rfq_standards_on_code ON public.rfq_standards USING btree (code);
 
 
 --
@@ -4303,6 +4432,14 @@ ALTER TABLE ONLY public.vendor_order_receipts
 
 
 --
+-- Name: rfq_drawing_standards fk_rails_665f2b32e6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawing_standards
+    ADD CONSTRAINT fk_rails_665f2b32e6 FOREIGN KEY (rfq_drawing_id) REFERENCES public.rfq_drawings(id);
+
+
+--
 -- Name: import_issues fk_rails_66b84faf19; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4356,6 +4493,14 @@ ALTER TABLE ONLY public.rfqs
 
 ALTER TABLE ONLY public.manual_orders
     ADD CONSTRAINT fk_rails_7f5d78ffa7 FOREIGN KEY (updated_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: rfq_drawing_standards fk_rails_8823d4c4d6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_drawing_standards
+    ADD CONSTRAINT fk_rails_8823d4c4d6 FOREIGN KEY (rfq_standard_id) REFERENCES public.rfq_standards(id);
 
 
 --
@@ -4685,6 +4830,7 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261207000001'),
 ('20261204000001'),
 ('20261203000003'),
 ('20261203000002'),
