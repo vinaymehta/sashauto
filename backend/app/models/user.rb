@@ -11,6 +11,9 @@ class User < ApplicationRecord
   # (nothing on it to edit), Orders, Products and Vendors to see and change. An admin changes it per user (Users →
   # Permissions).
   DEFAULT_PERMISSIONS = { "dashboard" => "view", "orders" => "edit", "products" => "edit", "vendors" => "edit", "settings" => "none" }.freeze
+  # The only people who see and change a user's Ask AI access and RFQ access (Users → Permissions); every other admin
+  # sees neither box and cannot change either. Hard coded for now, on the manager's instruction (2026-12-07).
+  ACCESS_MANAGER_EMAILS = %w[ajay.agrawal@berylsystems.com].freeze
 
   has_secure_password
 
@@ -39,6 +42,11 @@ class User < ApplicationRecord
 
   def admin?
     role == "admin"
+  end
+
+  # May see and change Ask AI access and RFQ access in Users → Permissions (ACCESS_MANAGER_EMAILS).
+  def manages_access?
+    ACCESS_MANAGER_EMAILS.include?(email.to_s.downcase)
   end
 
   # Gets the Deere portal sync alerts (OTP timed out, sync failed): the popup in the app, the bell and an email

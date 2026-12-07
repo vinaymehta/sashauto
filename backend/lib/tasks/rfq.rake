@@ -1,5 +1,5 @@
 # RFQ access (the RFQs page): only the people the SOP names, admins included only when given it. The first ones are
-# given it here; after that a user with RFQ access who is an admin can tick it in Users → Permissions.
+# given it here; in the app only the access managers (User::ACCESS_MANAGER_EMAILS) see and tick it in Users → Permissions.
 #
 #   bin/rails "rfq:grant[sajal@example.com,neeraj@example.com]"
 #   bin/rails "rfq:revoke[someone@example.com]"

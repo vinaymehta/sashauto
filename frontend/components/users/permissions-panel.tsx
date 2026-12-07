@@ -16,8 +16,9 @@ import { ROLE_LABEL } from "./user-form-panel";
 // change it ("edit"), neither = the page is hidden ("none"). Edit needs View: ticking Edit ticks View, unticking View
 // unticks Edit. Admins always have everything. The server enforces the same rules. Below: whether the user gets the John
 // Deere sync alerts (the sync popup, bell items and emails), for admins too. Then Ask AI access (only the people ticked
-// see the Ask AI page, admins too). Last, RFQ access (the RFQs page): shown only to an admin who has it, since only they
-// may give it (Deere RFQ data must not reach anyone else).
+// see the Ask AI page, admins too) and RFQ access (the RFQs page): both shown only to the access managers
+// (user.manages_access, a hard-coded list on the server), who alone may change them; the server ignores both from anyone
+// else.
 export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: (user: User) => void }) {
   const notify = useToast();
   const admin = user.role === "admin";
@@ -29,7 +30,7 @@ export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClo
     return { ...current, [section]: next };
   });
   const [syncAlerts, setSyncAlerts] = useState(user.deere_sync_alerts);
-  const grantsRfq = !!useSession().user?.rfq_access;
+  const managesAccess = !!useSession().user?.manages_access;
   const [rfqAccess, setRfqAccess] = useState(user.rfq_access);
   const [assistantAccess, setAssistantAccess] = useState(user.assistant_access);
   const [saving, setSaving] = useState(false);
@@ -42,7 +43,7 @@ export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClo
     setError(null);
     try {
       // An admin's permissions are always everything: only the alerts are saved.
-      const extra = { deere_sync_alerts: syncAlerts, assistant_access: assistantAccess, ...(grantsRfq ? { rfq_access: rfqAccess } : {}) };
+      const extra = { deere_sync_alerts: syncAlerts, ...(managesAccess ? { assistant_access: assistantAccess, rfq_access: rfqAccess } : {}) };
       const res = await api.patch<{ data: User }>(`/api/users/${user.id}`, admin ? extra : { permissions: levels, ...extra });
       notify(`${admin ? "Changes" : "Permissions"} of ${user.name} saved.`);
       onSaved(res.data);
@@ -115,25 +116,27 @@ export function PermissionsPanel({ user, onClose, onSaved }: { user: User; onClo
           </span>
         </label>
       </section>
-      <section className="mt-4 overflow-hidden rounded-lg border border-line bg-white shadow-card">
-        <header className="border-b border-neutral-100 px-5 py-3">
-          <h3 className="text-sm font-semibold text-ink">Ask AI</h3>
-        </header>
-        <label className="flex cursor-pointer items-center justify-between gap-6 px-5 py-3.5">
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-medium text-ink">Ask AI access</span>
-            <span className="block text-xs text-ink-muted">
-              The Ask AI page: questions to the AI about the data this user can see above. Only the people ticked here see
-              it; admins do not get it unless ticked.
+      {managesAccess && (
+        <section className="mt-4 overflow-hidden rounded-lg border border-line bg-white shadow-card">
+          <header className="border-b border-neutral-100 px-5 py-3">
+            <h3 className="text-sm font-semibold text-ink">Ask AI</h3>
+          </header>
+          <label className="flex cursor-pointer items-center justify-between gap-6 px-5 py-3.5">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-ink">Ask AI access</span>
+              <span className="block text-xs text-ink-muted">
+                The Ask AI page: questions to the AI about the data this user can see above. Only the people ticked here see
+                it; admins do not get it unless ticked.
+              </span>
             </span>
-          </span>
-          <span className="flex w-12 justify-center">
-            <input type="checkbox" checked={assistantAccess} onChange={() => setAssistantAccess((v) => !v)}
-                   aria-label="Ask AI access" className="h-4 w-4 accent-[var(--color-accent)]" />
-          </span>
-        </label>
-      </section>
-      {grantsRfq && (
+            <span className="flex w-12 justify-center">
+              <input type="checkbox" checked={assistantAccess} onChange={() => setAssistantAccess((v) => !v)}
+                     aria-label="Ask AI access" className="h-4 w-4 accent-[var(--color-accent)]" />
+            </span>
+          </label>
+        </section>
+      )}
+      {managesAccess && (
         <section className="mt-4 overflow-hidden rounded-lg border border-line bg-white shadow-card">
           <header className="border-b border-neutral-100 px-5 py-3">
             <h3 className="text-sm font-semibold text-ink">RFQs</h3>

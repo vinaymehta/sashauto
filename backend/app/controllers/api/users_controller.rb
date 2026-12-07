@@ -103,10 +103,12 @@ module Api
       attrs = params.permit(:name, :email, :role).to_h.symbolize_keys
       attrs[:permissions] = params.require(:permissions).permit(*User::SECTIONS).to_h if params.key?(:permissions)
       attrs[:deere_sync_alerts] = ActiveModel::Type::Boolean.new.cast(params[:deere_sync_alerts]) == true if params.key?(:deere_sync_alerts)
-      # RFQ access is given or taken only by an admin who has it: Deere RFQ data must not reach anyone else, so an admin
-      # without it cannot give it to themselves or others.
-      attrs[:rfq_access] = ActiveModel::Type::Boolean.new.cast(params[:rfq_access]) == true if params.key?(:rfq_access) && current_user.rfq_access?
-      attrs[:assistant_access] = ActiveModel::Type::Boolean.new.cast(params[:assistant_access]) == true if params.key?(:assistant_access)
+      # RFQ access and Ask AI access are given or taken only by the access managers (User::ACCESS_MANAGER_EMAILS): from
+      # anyone else, even an admin, both are ignored. Deere RFQ data must not reach anyone the manager has not chosen.
+      if current_user.manages_access?
+        attrs[:rfq_access] = ActiveModel::Type::Boolean.new.cast(params[:rfq_access]) == true if params.key?(:rfq_access)
+        attrs[:assistant_access] = ActiveModel::Type::Boolean.new.cast(params[:assistant_access]) == true if params.key?(:assistant_access)
+      end
       attrs
     end
 
