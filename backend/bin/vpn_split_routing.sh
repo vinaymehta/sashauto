@@ -45,19 +45,43 @@ del_marks() {
   done
 }
 
+RP_SAVE=/run/vpn_split_routing.rp_filter   # original rp_filter values, restored on teardown
+
+# Strict reverse-path filtering (rp_filter=1) drops inbound SSH/HTTP packets once
+# the VPN owns the default route (the "return path" to the client now looks like
+# tun0, not the real NIC). Switch to loose mode (2) while the VPN is up and
+# remember the original values so teardown can restore them.
+rp_loosen() {
+  local iface="$1" k cur
+  for k in all "$iface"; do
+    cur=$(sysctl -n "net.ipv4.conf.$k.rp_filter" 2>/dev/null) || continue
+    grep -q "^$k=" "$RP_SAVE" 2>/dev/null || echo "$k=$cur" >> "$RP_SAVE"
+    [ "$cur" = "1" ] && sysctl -qw "net.ipv4.conf.$k.rp_filter=2" 2>/dev/null
+  done
+  return 0
+}
+
+rp_restore() {
+  [ -f "$RP_SAVE" ] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    [ -n "$k" ] && sysctl -qw "net.ipv4.conf.$k.rp_filter=$v" 2>/dev/null
+  done < "$RP_SAVE"
+  rm -f "$RP_SAVE"
+  return 0
+}
+
 setup() {
   local iface="${1:-}" gateway="${2:-}" ports="${3:-}"
   [ -n "$iface" ] && [ -n "$gateway" ] && [ -n "$ports" ] || die "usage: setup <iface> <gateway> \"<ports>\""
+
+  rp_loosen "$iface"
 
   # The dedicated table's default route is the REAL uplink, never the tunnel.
   ip route replace default via "$gateway" dev "$iface" table "$TABLE" || die "could not set default route in table $TABLE"
 
   # Marked packets use that table (add the rule only once).
   ip rule list | grep -q "fwmark $MARK lookup $TABLE" || ip rule add fwmark "$MARK" table "$TABLE" priority "$PRIO"
-
-  # Restore each connection's mark onto its packets, inbound and outbound.
-  add_rule mangle PREROUTING -j CONNMARK --restore-mark
-  add_rule mangle OUTPUT -j CONNMARK --restore-mark
 
   # Mark new connections that arrive on a protected port, remembered on the whole
   # connection so the replies get routed back out the real uplink.
@@ -66,6 +90,21 @@ setup() {
     add_rule mangle PREROUTING -p tcp --dport "$p" -m conntrack --ctstate NEW -j CONNMARK --set-mark "$MARK"
     add_rule mangle OUTPUT -p tcp --sport "$p" -m conntrack --ctstate NEW -j CONNMARK --set-mark "$MARK"
   done
+
+  # Belt and braces: mark every connection arriving on the real NIC that has no
+  # mark yet -- NOT only NEW ones. A connection that was already open when the VPN
+  # started (e.g. the admin's existing SSH/rails-console session) never produces a
+  # NEW packet again, so a NEW-only rule leaves it unmarked and its replies go into
+  # the tunnel: that session then freezes/drops (and kills a console job with it).
+  # Connections the box itself starts (the scraper browser) get their replies on
+  # tun0, not here, so they still go through the VPN.
+  add_rule mangle PREROUTING -i "$iface" -m connmark --mark 0 -j CONNMARK --set-mark "$MARK"
+
+  # Restore each connection's mark onto its packets, inbound and outbound. This
+  # MUST come after the set-mark rules above: otherwise the very first (SYN)
+  # packet of a new connection is routed unmarked, i.e. into the tunnel.
+  add_rule mangle PREROUTING -j CONNMARK --restore-mark
+  add_rule mangle OUTPUT -j CONNMARK --restore-mark
 
   ip route flush cache
 }
@@ -77,6 +116,7 @@ teardown() {
   ip route flush table "$TABLE" 2>/dev/null || true
   del_marks PREROUTING
   del_marks OUTPUT
+  rp_restore
   ip route flush cache
 }
 

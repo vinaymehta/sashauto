@@ -32,7 +32,7 @@ require "securerandom"
 
 class VpnSplitRouter
   SCRIPT = Rails.root.join("bin", "vpn_split_routing.sh").to_s
-  PORTS = "22 80"
+  PORTS = "22 80 443" # nginx serves HTTPS on 443 too -- leaving it out made the site hang
   DEFAULT_CONFIG = "my_expressvpn_usa_-_new_york_udp.ovpn"
   STATE_FILE = Rails.root.join("tmp", "vpn_split_router_state.json").to_s
   LOCK_FILE = Rails.root.join("tmp", "vpn_split_router.lock").to_s
@@ -143,17 +143,39 @@ class VpnSplitRouter
     reserve!
 
     pid_file = "/tmp/vpn_split_router_#{Process.pid}_#{SecureRandom.hex(6)}.pid"
-    Open3.popen3("sudo openvpn --config #{config} --writepid #{pid_file}") do |_stdin, _stdout, _stderr, wait_thr|
-      begin
-        wait_for_tunnel
-        reapply!
-        system("ifconfig")
-        yield
-      ensure
-        kill_openvpn(pid_file, wait_thr.pid)
-        release!
-        File.delete(pid_file) if File.exist?(pid_file)
+    log_file = "/tmp/vpn_split_router_#{Process.pid}_#{SecureRandom.hex(6)}.log"
+    # openvpn's output goes to a file (not an undrained pipe, which would fill up
+    # and block openvpn) and stdin is closed.
+    ovpn_pid = Process.spawn("sudo", "openvpn", "--config", config, "--writepid", pid_file,
+                             "--log", log_file, in: File::NULL, out: File::NULL, err: File::NULL)
+    watchdog = nil
+    # If the admin's SSH/console session drops mid-run, SIGHUP would kill this
+    # process between "kill openvpn" and "tear down routing", leaving stale routes
+    # and a stuck session counter. Ignore it so the ensure below always completes.
+    old_hup = Signal.trap("HUP", "IGNORE")
+    begin
+      wait_for_tunnel
+      reapply!
+      # openvpn can re-push routes on a ping-restart/reconnect; keep the SSH/HTTP
+      # exception pinned for as long as the tunnel is up.
+      watchdog = Thread.new do
+        loop do
+          sleep 5
+          begin
+            reapply!
+          rescue StandardError => e
+            Rails.logger.warn("VpnSplitRouter: reapply! failed: #{e.message}")
+          end
+        end
       end
+      yield
+    ensure
+      watchdog&.kill
+      Signal.trap("HUP", old_hup || "DEFAULT")
+      kill_openvpn(pid_file, ovpn_pid)
+      Process.detach(ovpn_pid)
+      release!
+      [ pid_file, log_file ].each { |f| File.delete(f) if File.exist?(f) }
     end
   end
 
@@ -182,6 +204,7 @@ class VpnSplitRouter
       state = read_state(f)
       iface, gateway = state["iface"], state["gateway"]
       next unless iface && gateway
+      next unless state["count"].to_i.positive? # never re-install after teardown
 
       system("sudo #{SCRIPT} setup #{iface} #{gateway} \"#{PORTS}\"")
     end
