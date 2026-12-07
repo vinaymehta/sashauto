@@ -1,12 +1,12 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { api, ApiError } from "@/lib/api";
 import type { AssistantConversation } from "@/lib/types";
 import { useApi } from "../use-api";
 import { useSession } from "../session";
-import { CloseIcon, SparkIcon } from "../icons";
+import { ChevronDownIcon, CloseIcon, SparkIcon } from "../icons";
 import { Alert, Spinner } from "../ui/feedback";
 import { Markdown } from "./markdown";
 
@@ -17,65 +17,120 @@ const CARD_FORMAT = "Stay on what this card shows: do not add other topics (for 
   "Answer in plain text only, never a table: one or two sentences on what the card's figure is made of, then up to 6 short bullet " +
   "points with figures, then one line starting \"Needs action:\" on what needs action.";
 
-// The small AI icon in a card's corner. Inside a card that is a link or a button, a click on it opens only the insight.
-export function AiCardIcon({ label, onClick }: { label: string; onClick: () => void }) {
-  if (!useSession().user?.assistant) return null;
-  const open = (e: MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onClick();
-  };
-  return (
-    <button type="button" onClick={open} aria-label={`AI insight: ${label}`} title="AI insight on this card"
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-accent transition-colors hover:bg-tint-violet">
-      <SparkIcon size={14} />
-    </button>
-  );
-}
-
-// The Dashboard's AI insights, shown on the page itself (not in a side sheet): a card's AI icon opens its insight in one
-// full-width panel at the top of the Dashboard (DashboardInsightPanel), scrolled into view; another card's icon replaces
-// it and × closes it. DashboardInsights holds which card is shown, around the whole page body.
+// The Dashboard's AI insights, shown on the page itself (not in a side sheet): instead of an icon on every card, each
+// card registers its question as a topic, and the "AI insights" section (DashboardInsightsSection) lists one button per
+// topic. A button opens that insight in one full-width panel at the top of the Dashboard (DashboardInsightPanel),
+// scrolled into view; another topic replaces it and × closes it. DashboardInsights holds the topics and which is shown,
+// around the whole page body.
 type ShownInsight = { title: string; question: string; run: number };
-const InsightContext = createContext<{ shown: ShownInsight | null; show: (title: string, question: string) => void; close: () => void } | null>(null);
+type InsightTopic = { id: string; title: string; question: string };
+const InsightContext = createContext<{
+  shown: ShownInsight | null; show: (title: string, question: string) => void; close: () => void;
+  topics: InsightTopic[]; register: (topic: InsightTopic) => void; unregister: (id: string) => void;
+} | null>(null);
 
 export function DashboardInsights({ children }: { children: ReactNode }) {
   const [shown, setShown] = useState<ShownInsight | null>(null);
+  const [topics, setTopics] = useState<InsightTopic[]>([]);
   const show = useCallback((title: string, question: string) => {
     setShown((current) => ({ title, question, run: (current?.run ?? 0) + 1 }));
   }, []);
   const close = useCallback(() => setShown(null), []);
-  const value = useMemo(() => ({ shown, show, close }), [shown, show, close]);
+  // Each card registers once on mount and updates in place when its question changes (so live figures stay current),
+  // keeping the order the cards appear in. Removed on unmount.
+  const register = useCallback((topic: InsightTopic) => {
+    setTopics((list) => {
+      const i = list.findIndex((t) => t.id === topic.id);
+      if (i === -1) return [...list, topic];
+      if (list[i].title === topic.title && list[i].question === topic.question) return list;
+      const next = [...list];
+      next[i] = topic;
+      return next;
+    });
+  }, []);
+  const unregister = useCallback((id: string) => setTopics((list) => list.filter((t) => t.id !== id)), []);
+  const value = useMemo(() => ({ shown, show, close, topics, register, unregister }), [shown, show, close, topics, register, unregister]);
   return <InsightContext.Provider value={value}>{children}</InsightContext.Provider>;
 }
 
-// A card's AI icon: opens that card's insight in the panel at the top of the Dashboard.
+// On a Dashboard card: no longer draws anything, it registers the card's question as a topic for the AI insights section.
 export function AiCardInsight({ title, question }: { title: string; question: string }) {
   const insights = useContext(InsightContext);
-  if (!insights) return null;
-  return <AiCardIcon label={title} onClick={() => insights.show(title, `${question} ${CARD_FORMAT}`)} />;
+  const register = insights?.register;
+  const unregister = insights?.unregister;
+  const assistant = useSession().user?.assistant;
+  const fullQuestion = `${question} ${CARD_FORMAT}`;
+  useEffect(() => {
+    if (!assistant || !register) return;
+    register({ id: title, title, question: fullQuestion });
+  }, [assistant, register, title, fullQuestion]);
+  useEffect(() => {
+    if (!assistant || !unregister) return () => {};
+    return () => unregister(title);
+  }, [assistant, unregister, title]);
+  return null;
 }
 
-// The panel at the top of the Dashboard with the insight of the card whose icon was clicked last.
+// The collapsible "AI insights" section on the Dashboard: hidden by default (like the top-parts section), one button per
+// registered card topic. A button runs that insight in the panel at the top of the page.
+export function DashboardInsightsSection() {
+  const insights = useContext(InsightContext);
+  const assistant = useSession().user?.assistant;
+  const [open, setOpen] = useState(false);
+  const topics = insights?.topics ?? [];
+  if (!insights || !assistant || topics.length === 0) return null;
+  return (
+    <section className="overflow-hidden rounded-lg border border-line bg-surface shadow-card">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+              className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition-colors hover:bg-subtle/60 sm:px-6">
+        <span className="flex min-w-0 items-center gap-3">
+          <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-tint-violet text-accent"><SparkIcon size={16} /></span>
+          <span className="min-w-0">
+            <span className="block text-lg font-semibold text-ink">AI insights</span>
+            <span className="block truncate text-sm text-ink-muted">Ask the AI to break down any Dashboard section — {topics.length} available</span>
+          </span>
+        </span>
+        <ChevronDownIcon size={18} className={`shrink-0 text-ink-muted transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className="animate-fade-in border-t border-line px-4 py-4 sm:px-6">
+          {insights.shown ? (
+            // One topic chosen: show only its answer (the grid is hidden until the answer is closed).
+            <DashboardInsightPanel />
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {topics.map((t) => (
+                <button key={t.id} type="button" onClick={() => insights.show(t.title, t.question)}
+                        className="flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-2.5 text-left text-sm font-medium text-ink shadow-card transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:text-accent">
+                  <SparkIcon size={14} className="shrink-0 text-accent" />
+                  <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Shown inside the AI insights section once a topic is picked: the chosen topic's insight, with the button grid hidden
+// behind it until "Back to all insights" (close) is clicked.
 export function DashboardInsightPanel() {
   const insights = useContext(InsightContext);
   const panel = useRef<HTMLElement>(null);
   const run = insights?.shown?.run;
   useEffect(() => {
-    if (run) panel.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (run) panel.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [run]);
   const shown = insights?.shown;
   if (!insights || !shown) return null;
   return (
-    <section ref={panel} className="scroll-mt-4 animate-fade-in overflow-hidden rounded-lg border border-accent/25 bg-white shadow-card ring-4 ring-accent/5">
-      <header className="flex items-center justify-between gap-3 border-b border-neutral-100 bg-gradient-to-r from-tint-violet/60 to-white px-5 py-3">
-        <h2 className="flex min-w-0 items-center gap-2 text-base font-semibold text-ink">
-          <SparkIcon size={16} className="shrink-0 text-accent" /><span className="truncate">AI insight: {shown.title}</span>
-        </h2>
-        <button type="button" onClick={insights.close} aria-label="Close the AI insight" className="rounded-md p-1.5 text-ink-muted hover:bg-subtle hover:text-ink">
-          <CloseIcon size={16} />
-        </button>
-      </header>
+    <section ref={panel} className="relative scroll-mt-4 animate-fade-in overflow-hidden rounded-lg border border-accent/25 bg-white shadow-card ring-4 ring-accent/5">
+      <button type="button" onClick={insights.close} aria-label="Back to all insights"
+              className="absolute right-3 top-3 z-10 rounded-md p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-ink">
+        <CloseIcon size={16} />
+      </button>
       <div className="px-5 py-4">
         <CardInsightBody key={shown.run} title={`${shown.title} insight`} question={shown.question} />
       </div>

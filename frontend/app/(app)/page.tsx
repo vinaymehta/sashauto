@@ -24,7 +24,7 @@ import { useApi } from "@/components/use-api";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState } from "@/components/ui/feedback";
 import { PageHeader } from "@/components/ui/panel";
-import { AiCardInsight, DashboardInsightPanel, DashboardInsights } from "@/components/assistant/insights-button";
+import { AiCardInsight, DashboardInsights, DashboardInsightsSection } from "@/components/assistant/insights-button";
 import { InfoTip } from "@/components/ui/info-tip";
 import { BusinessPicker } from "@/components/business-switch";
 import { Sheet } from "@/components/ui/sheet";
@@ -179,7 +179,6 @@ export default function DashboardPage() {
       <DashboardInsights>
       {header}
       <div className="space-y-5">
-        <DashboardInsightPanel />
         {attention.length > 0 && (
           <div className="flex animate-fade-in flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-neutral-300 border-l-4 border-l-neutral-900 bg-white px-6 py-4 text-sm shadow-card">
             <span className="inline-flex items-center gap-2 font-semibold text-neutral-900"><AlertIcon size={15} />Needs attention</span>
@@ -192,6 +191,8 @@ export default function DashboardPage() {
             ))}
           </div>
         )}
+
+        <DashboardInsightsSection />
 
         {/* Money (Dashboard::Money). */}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
