@@ -24,7 +24,7 @@ import { useApi } from "@/components/use-api";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState } from "@/components/ui/feedback";
 import { PageHeader } from "@/components/ui/panel";
-import { AiCardInsight } from "@/components/assistant/insights-button";
+import { AiCardInsight, DashboardInsightPanel, DashboardInsights } from "@/components/assistant/insights-button";
 import { InfoTip } from "@/components/ui/info-tip";
 import { BusinessPicker } from "@/components/business-switch";
 import { Sheet } from "@/components/ui/sheet";
@@ -176,8 +176,10 @@ export default function DashboardPage() {
 
   return (
     <CurrencyContext.Provider value={money.open_sale.currency}>
+      <DashboardInsights>
       {header}
       <div className="space-y-5">
+        <DashboardInsightPanel />
         {attention.length > 0 && (
           <div className="flex animate-fade-in flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-neutral-300 border-l-4 border-l-neutral-900 bg-white px-6 py-4 text-sm shadow-card">
             <span className="inline-flex items-center gap-2 font-semibold text-neutral-900"><AlertIcon size={15} />Needs attention</span>
@@ -300,6 +302,7 @@ export default function DashboardPage() {
                                  part_number: order.part_number, order_type: order.order_type, ship_date: order.ship_date, qty: order.qty,
                                  image_url: order.image_url, images: order.images } as OrderRow} />
       )}
+      </DashboardInsights>
     </CurrencyContext.Provider>
   );
 }
