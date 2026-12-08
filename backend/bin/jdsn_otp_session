@@ -1,0 +1,121 @@
+#!/usr/bin/env ruby
+# Renews the JDSN sign-in (tmp/browser_sessions/jdsn.json) with ONE Deere SMS code, for the RFQ sync and the standards
+# download (JdsnRfqPortal), which never ask for a code themselves. Agree a time with the client first: the code goes to
+# their phone.
+#
+#   bin/jdsn_otp_session --send-sms
+#
+# Through the USA New York VPN: opens Engineering Standards, signs in (password) if Deere asks, ticks "Remember this
+# device", clicks "Receive a code via SMS", then waits up to 10 minutes for the code: typed here (terminal) or written to
+# tmp/jdsn_otp_code.txt. Then checks Engineering Standards and Quote Search open, and saves the session (a copy is kept
+# as jdsn.json.good-<time>). JdsnKeepAliveJob keeps it alive afterwards.
+abort "This sends an SMS code to the client's phone. Run it with --send-sms once they expect it." unless ARGV.include?("--send-sms")
+require_relative "../config/environment"
+$stdout.sync = true
+
+CODE_FILE = Rails.root.join("tmp", "jdsn_otp_code.txt").to_s
+OUT = Rails.root.join("storage", "jdsn_rfq_dumps").to_s
+DIR = BrowserSessionStore::SESSIONS_DIR.to_s
+STAMP = Time.now.strftime("%Y%m%d%H%M%S")
+FileUtils.rm_f(CODE_FILE)
+FileUtils.mkdir_p(OUT)
+jdsn = File.join(DIR, "jdsn.json")
+FileUtils.cp(File.join(DIR, "secure_portal.json"), jdsn) unless File.exist?(jdsn) # first run: start from the order sync's
+FileUtils.cp(jdsn, "#{jdsn}.bak-#{STAMP}")
+
+token = SecureRandom.hex(8)
+abort "A Deere run is going now: try again in a few minutes." unless PortalSync.lock(token)
+portal = nil
+ok = false
+begin
+  VpnSplitRouter.with_vpn(config: RfqSyncJob::VPN_CONFIG) do
+    portal = JdsnRfqPortal.new
+    d = portal.instance_variable_get(:@driver)
+    store = portal.instance_variable_get(:@session_store)
+    shot = ->(name) { d.save_screenshot(File.join(OUT, "jdsn_otp_#{STAMP}_#{name}.png")); puts "#{name}: #{d.title}" }
+    shown = ->(css) { d.find_elements(css: css).find(&:displayed?) }
+    sso = -> { URI.parse(d.current_url).host.to_s.end_with?("sso.johndeere.com") }
+
+    store.restore(d)
+    d.get(JdsnKeepAliveJob::CHECK_URL); sleep 8
+    shot.("1_start")
+    # "Keep me signed in" (rememberMe) sits on the ID page: ticked, Okta keeps the sign-in much longer.
+    remember_me = lambda do
+      box = d.find_elements(css: 'input[name="rememberMe"]').first
+      next unless box
+      d.execute_script("arguments[0].click();", box) unless box.selected?
+      puts "Keep me signed in: #{box.selected? ? 'ticked' : 'NOT ticked'}"
+    end
+    if (el = shown.('input[name="identifier"]'))
+      el.clear; el.send_keys(AppConfig.portal_username)
+      remember_me.()
+      shown.("input.button.button-primary")&.click; sleep 6
+    end
+    if (el = shown.('input[type="password"]'))
+      el.send_keys(AppConfig.portal_password)
+      shown.("input.button.button-primary")&.click; sleep 6
+      shot.("2_password")
+    end
+
+    if sso.() && portal.send(:otp_form?)
+      portal.send(:tick_remember_device)
+      (shown.(SecurePortal::OTP_SEND_CODE_CSS) or raise "Receive a code via SMS button not found").click
+      sleep 4
+      shot.("3_code_page")
+      puts "SMS SENT at #{Time.now.strftime('%H:%M:%S')}: enter the code#{$stdin.tty? ? ' here' : " in #{CODE_FILE}"} (10 minutes)"
+      code = nil
+      if $stdin.tty?
+        print "Code: "
+        code = $stdin.gets.to_s.strip
+      else
+        deadline = Time.now + 10.minutes
+        sleep 2 until File.exist?(CODE_FILE) || Time.now > deadline
+        code = File.read(CODE_FILE).strip if File.exist?(CODE_FILE)
+      end
+      raise "No code entered." if code.blank?
+
+      input = shown.(SecurePortal::OTP_INPUT_CSS) or raise "Code field not found"
+      input.clear; input.send_keys(code)
+      portal.send(:tick_remember_device)
+      shown.(SecurePortal::OTP_SUBMIT_CSS)&.click
+      sleep 10
+      shot.("4_after_code")
+      raise "Deere rejected the code." if portal.send(:otp_form?)
+      puts "CODE ACCEPTED"
+    else
+      puts "Deere did not ask for a code: no SMS sent."
+    end
+
+    d.get(JdsnKeepAliveJob::CHECK_URL); sleep 8
+    shot.("5_engineering_standards")
+    raise "Engineering Standards still shows Deere's sign-in." if sso.()
+    puts "ENGINEERING STANDARDS OPENS"
+    store.capture_storage(d)
+    store.save(d)
+
+    d.get(JdsnRfqPortal::COLLAB_URL); sleep 6
+    portal.send(:clear_tcs_session)
+    begin
+      portal.send(:open_tcs_home)
+      sleep 5
+      opens = d.find_elements(xpath: "//*[normalize-space(.)='By RFQ']").any?(&:displayed?)
+      shot.("6_quote_search")
+      puts opens ? "QUOTE SEARCH OPENS" : "QUOTE SEARCH NOT OPEN (#{d.current_url[0, 80]})"
+    rescue StandardError => e
+      shot.("6_quote_search_error")
+      puts "QUOTE SEARCH ERROR: #{e.message.lines.first}"
+    end
+    store.save(d)
+    FileUtils.cp(jdsn, "#{jdsn}.good-#{STAMP}")
+    REDIS_POOL.with { |r| r.set(JdsnKeepAliveJob::STATUS_KEY, { "last_ok" => Time.current.iso8601, "renewed_at" => Time.current.iso8601 }.to_json) }
+    ok = true
+    puts "SESSION SAVED (#{jdsn})"
+  end
+rescue StandardError => e
+  puts "FAILED: #{e.class}: #{e.message.lines.first}"
+ensure
+  portal&.quit
+  PortalSync.unlock(token)
+  FileUtils.rm_f(CODE_FILE)
+end
+exit(ok ? 0 : 1)

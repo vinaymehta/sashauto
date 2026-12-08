@@ -161,12 +161,14 @@ Rails.application.routes.draw do
         get "drawings/:drawing_id/sanitised", action: :sanitised_drawing, as: :sanitised_drawing
         post "drawings/:drawing_id/sanitise_decision", action: :sanitise_decision, as: :sanitise_decision
         get "standards/:standard_id", action: :standard, as: :standard
+        patch "standards/:standard_id", action: :update_requirement, as: :update_requirement
         get :sheet
         patch "lines/:line_id", action: :update_line, as: :line
         get "lines/:line_id/image", action: :line_image, as: :line_image
         post :shop_lookup
         post :shop_price
         get :working_sheet
+        get :pack
       end
       collection do
         post :import

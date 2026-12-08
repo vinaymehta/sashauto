@@ -22,22 +22,30 @@ module Rfqs
       targets = targets.reject { |line| line.online_price.present? } unless all
       return { found: 0, not_found: 0, failed: 0 } if targets.empty?
 
-      if finder
-        price(targets, finder)
-      else
-        DeereShopPrices.session { |shop| price(targets, shop) }
-      end
+      return price(targets, finder, "deere_shop") if finder
+
+      # Step 1: shop.deere.com, zip 60191, first dealer. Step 2, for the parts still without a price: RDO Equipment as the
+      # dealer on shop.deere.com (source "rdo": the working sheet puts a comment on Value). Steps 3-4 stay by hand.
+      counts = DeereShopPrices.session { |shop| price(targets, shop, "deere_shop") }
+      missing = targets.select { |line| line.reload.online_price.nil? }
+      return counts if missing.empty?
+
+      rdo = DeereShopPrices.session(zip: DeereShopPrices::RDO_ZIP, dealer: DeereShopPrices::RDO_DEALER) { |shop| price(missing, shop, "rdo") }
+      { found: counts[:found] + rdo[:found], not_found: rdo[:not_found], failed: counts[:failed] + rdo[:failed], rdo: rdo[:found] }
+    rescue DeereShopPrices::Error => e
+      Rails.logger.warn("[rfq_shop_price] #{e.message}")
+      counts || raise
     end
 
     private
 
-    def price(lines, finder)
+    def price(lines, finder, source)
       counts = { found: 0, not_found: 0, failed: 0 }
       failures = 0
       lines.each do |line|
         result = finder.price_for(line.part_number)
         if result
-          line.update!(online_price: result[:price], price_currency: result[:currency], price_source: "deere_shop")
+          line.update!(online_price: result[:price], price_currency: result[:currency], price_source: source)
           counts[:found] += 1
         else
           counts[:not_found] += 1

@@ -27,6 +27,7 @@ class JdsnStandardsPortal < JdsnRfqPortal
 
   DOWNLOAD_DIR = Rails.root.join("storage", "jdsn_rfq_standards").to_s
   PREFIX_LABEL = "Find Engineering Standards by Prefix".freeze
+  STANDARDS_URL = "https://jdsn.deere.com/engineering-standards".freeze
   PREFIX_ENTRY = ->(prefix) { /\A#{Regexp.escape(prefix)}\s*[-–]\s/i } # "JDM - John Deere Materials - Deere & Company"
   ANY_PREFIX_ENTRY = /\AJD[A-Z]{1,3}\s*[-–]\s/
   # The prefix list's columns, in the SOP screenshot's order (used when the table has no header cells of its own).
@@ -50,7 +51,7 @@ class JdsnStandardsPortal < JdsnRfqPortal
   end
 
   def fetch(code)
-    prefix = code.split.first
+    prefix = RfqStandard.prefix_of(code)
     choose_prefix(prefix)
     row = find_row(code, prefix) or return { status: "not_found" }
 
@@ -127,8 +128,9 @@ class JdsnStandardsPortal < JdsnRfqPortal
     end
     SCROLLS.times do
       row = prefix_rows(prefix).find do |tr|
-        first = text_of(tr.find_elements(xpath: CELLS).first).upcase
-        first == code || first == "#{code} WITHDRAWN"
+        # The code, then the end or a word after it ("JDM H30 Withdrawn", "JDS 102 Not for New Design"); never a longer
+        # number ("JDM H30" is not "JDM H3", "JDS-G113.1" is not "JDS-G113").
+        text_of(tr.find_elements(xpath: CELLS).first).upcase.match?(/\A#{Regexp.escape(code)}(\s|\z)/)
       end
       return row if row
       break unless scroll_list(prefix_rows(prefix).last)
@@ -141,7 +143,8 @@ class JdsnStandardsPortal < JdsnRfqPortal
   # The rows of the prefix list (not the What's New table, whose rows begin with a date).
   def prefix_rows(prefix)
     @driver.find_elements(xpath: ROWS).select do |tr|
-      text_of(tr.find_elements(xpath: CELLS).first).upcase.start_with?("#{prefix} ")
+      # "JDM H30" under JDM, "JDS-G113.1" under JDS-G (never a JDS-G row under JDS).
+      text_of(tr.find_elements(xpath: CELLS).first).upcase.match?(/\A#{Regexp.escape(prefix)}[\s\d]/)
     end
   end
 
@@ -189,9 +192,23 @@ class JdsnStandardsPortal < JdsnRfqPortal
         end
       end
     end
-    (@driver.window_handles - windows).each { |handle| @driver.switch_to.window(handle).close }
+    (@driver.window_handles - windows).each do |handle|
+      @driver.switch_to.window(handle)
+      @driver.close
+    end
     @driver.switch_to.window(windows.first)
+    back_to_standards_list
     rename_in(path, "#{code}#{File.extname(path).presence || '.pdf'}")
+  end
+
+  # The number's link may open the PDF in the same tab (jdsn.deere.com/files/<id>): back to Standards by Prefix, so the
+  # next standard finds the prefix dropdown again.
+  def back_to_standards_list
+    return if @driver.current_url.include?("engineering-standards") && prefix_control
+
+    @driver.navigate.to(STANDARDS_URL)
+    settle
+    step("Standards by Prefix") { click_text("Standards by Prefix") }
   end
 
   # Of elements whose text matches, the innermost one (a wrapper with the same text is skipped).

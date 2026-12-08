@@ -13,3 +13,10 @@ cache_cleanup:
   queue: "default"
   active_job: true
   description: "Delete expired cache files, at 02:30 IST"
+# Keeps the JDSN sign-in (tmp/browser_sessions/jdsn.json) from going idle; never types a password or asks for an SMS.
+jdsn_keep_alive:
+  cron: "*/20 * * * * Asia/Kolkata"
+  class: "JdsnKeepAliveJob"
+  queue: "default"
+  active_job: true
+  description: "JDSN: keep the saved sign-in alive, every 20 minutes"

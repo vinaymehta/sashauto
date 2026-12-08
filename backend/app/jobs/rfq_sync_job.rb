@@ -2,8 +2,8 @@
 #
 # 1. Part A: the RFQ dump of SASH India and SASH Inc into the RFQ list (Rfqs::DumpImport): new RFQs, changed due dates,
 #    RFQs no longer listed. Left out when only some RFQs were asked for (`only`).
-# 2. Part B: the quote lines and drawings of the RFQs that need them (Rfqs::DetailsImport), at most MAX_DETAILS per run
-#    and DETAILS_BUDGET of time: first the RFQs with a confirmed "no drawing" comment to post, then open RFQs not read
+# 2. Part B: the quote lines and drawings of the RFQs that need them (Rfqs::DetailsImport), all of them, within
+#    DETAILS_BUDGET of time: first the RFQs with a confirmed "no drawing" comment to post, then open RFQs not read
 #    yet (SOP: "Do this only for all open RFQs in the dump"). An RFQ already read is read again only when an RFQ user
 #    asks (Read again from JDSN, `only`). With `only`: those RFQs (and any with a comment to post).
 #
@@ -18,8 +18,7 @@ class RfqSyncJob < ApplicationJob
   # Not retried: each retry would sign in to Deere again (and could send another SMS). The next run tries again.
   sidekiq_options retry: false
 
-  MAX_DETAILS = 20
-  DETAILS_BUDGET = 35.minutes
+  DETAILS_BUDGET = 2.hours
 
   # `only`: ids of the RFQs to read (no dumps).
   def perform(trigger = "schedule", user_id = nil, only = nil)
@@ -57,6 +56,9 @@ class RfqSyncJob < ApplicationJob
       PortalSync.unlock(token)
     end
     raise failure if failure
+
+    # Then, on its own: the standards the new drawings reference, then the rest of the preparation (RfqPrepareJob).
+    RfqStandardsJob.set(wait: 30.seconds).perform_later(nil, true) if finished && @details.any? { |d| d[:status] == "read" }
   end
 
   private
@@ -109,8 +111,10 @@ class RfqSyncJob < ApplicationJob
     with_comments = Rfq.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
     return (with_comments + Rfq.where(id: only).order(:due_date).to_a).uniq if only
 
+    # An RFQ whose Bulk Quote page had no quote line (JdsnRfqPortal::EmptyGrid) is tried once a day only.
     never = Rfq.open.where(details_synced_at: nil).order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
-    (with_comments + never).uniq.first(MAX_DETAILS)
+    never.reject! { |rfq| rfq.details_error.to_s.include?("no quote lines") && rfq.details_error.include?("checked #{Date.current.iso8601}") }
+    (with_comments + never).uniq
   end
 
   def progress(step = nil)

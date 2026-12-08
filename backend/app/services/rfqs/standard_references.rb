@@ -11,7 +11,8 @@ module Rfqs
   #   Rfqs::StandardReferences.link!(drawing)    # => the drawing's RfqStandards
   class StandardReferences
     # A JDSN prefix is JD and one to three letters (JDM, JDS, JDH, JDQ, JDPX …), then the standard's code.
-    REFERENCE = /\b(JD[A-Z]{1,3})[ \t-]*([A-Z]{0,3}-?\d{1,5}[A-Z]?)\b/
+    # No word boundary before JD: Creo text layers run cells together ("2026-10-01JDS-G113").
+    REFERENCE = /(?<![A-Z])(JD[A-Z]{1,3})[ \t-]*([A-Z]{0,3}-?\d{1,5}[A-Z]?)\b/
 
     def self.call(pdf_data)
       text = Dir.mktmpdir("standards") do |dir|
@@ -30,13 +31,30 @@ module Rfqs
     def self.link!(drawing)
       return [] unless drawing.file.attached?
 
-      call(drawing.file.download).map do |written, code|
-        standard = RfqStandard.create_with(prefix: code.split.first).find_or_create_by!(code: code)
+      found = if drawing.file.content_type.to_s.include?("zip")
+                pdfs_in_zip(drawing.file.download).flat_map { |pdf| call(pdf) }.uniq(&:last)
+              else
+                call(drawing.file.download)
+              end
+      found.map do |written, code|
+        standard = RfqStandard.create_with(prefix: RfqStandard.prefix_of(code)).find_or_create_by!(code: code)
         RfqDrawingStandard.create_with(reference: written).find_or_create_by!(rfq_drawing: drawing, rfq_standard: standard)
         standard
       end
     rescue ActiveRecord::RecordNotUnique
       retry # two runs linking the same standard at once: the second finds the first's row
+    end
+
+    # A drawing attachment can be a zip of drawings (RFQ 622953 "Hardware Drawings.zip": 28 PDFs): their PDFs' bytes.
+    def self.pdfs_in_zip(data)
+      require "zip"
+      pdfs = []
+      Zip::File.open_buffer(data) do |zip|
+        zip.each { |entry| pdfs << entry.get_input_stream.read if entry.file? && entry.name.downcase.end_with?(".pdf") }
+      end
+      pdfs
+    rescue Zip::Error
+      []
     end
   end
 end

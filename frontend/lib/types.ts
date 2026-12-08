@@ -1087,7 +1087,7 @@ export interface RfqLine {
     id: number; filename: string; byte_size: number; downloaded_at: string;
     sanitise_status: "none" | "ready" | "approved" | "rejected"; sanitise_warnings: string[];
     sanitised_filename: string | null; sanitised_by: string | null; sanitised_at: string | null;
-    standards: { id: number; reference: string; requirement: string | null }[];
+    standards: { id: number; reference: string; requirement: string | null; status: string | null; drawing_practice: boolean; has_file: boolean }[];
   }[];
   // Working sheet (SOP Part D / E)
   commodity_letter: string | null;

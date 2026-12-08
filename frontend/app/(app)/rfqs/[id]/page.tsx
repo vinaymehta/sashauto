@@ -102,6 +102,10 @@ export default function RfqWorkingSheetPage() {
                        className="inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-base font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-accent-hover">
                       <DownloadIcon size={15} />Download (.xlsx)
                     </a>
+                    <a href={`/api/rfqs/${id}/pack`} title="Working sheet + approved sanitised drawings (.zip) for procurement"
+                       className="inline-flex h-9 items-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-50 hover:text-neutral-900">
+                      <DownloadIcon size={15} className="text-ink-muted" />RFQ pack (.zip)
+                    </a>
                   </>} />
       <div className="mb-4">
         <Alert tone="warning" title="Internal only">

@@ -86,6 +86,7 @@ module Rfqs
         source = File.join(dir, "original.pdf")
         File.binwrite(source, @pdf_data)
         read_layout(source)
+        @material = material_text
         boxes = find_boxes
         png, dpi = render(source, dir)
         preview = outline(png, boxes, dpi, dir) if @preview
@@ -93,13 +94,13 @@ module Rfqs
         # The requirement notes go into the bottom-RIGHT corner we cleared (where the Deere title block / codes were). Use
         # the title-block boxes on the right side and anchor to their lower-right so the note sits in that corner, clear of
         # the kept engineering notes on the left; if none were found there, use a bottom-right rectangle.
-        corner = boxes.select { |b| b.kind == :title_block && b.x0 >= @width * 0.55 && b.y1 >= @height * 0.6 }
-        area = if corner.any?
-                 u = corner.reduce(:union)
-                 Box.new(kind: :title_block, x0: [ u.x0, @width * 0.78 ].max, y0: [ u.y0, @height * 0.74 ].max,
-                         x1: [ u.x1, @width * 0.97 ].min, y1: [ u.y1, @height * 0.97 ].min)
+        # The requirement notes (and the kept material) go inside the cleared bottom-right title block, never above it
+        # where the drawing's own views are.
+        block = boxes.select { |b| b.kind == :title_block && b.x0 >= @width * 0.55 && b.y1 >= @height * 0.95 }.max_by { |b| b.width * b.height }
+        area = if block
+                 Box.new(kind: :title_block, x0: block.x0 + 4, y0: block.y0 + 4, x1: [ block.x1, @width * 0.985 ].min, y1: @height * 0.985)
         else
-                 Box.new(kind: :title_block, x0: @width * 0.78, y0: @height * 0.78, x1: @width * 0.97, y1: @height * 0.96)
+                 Box.new(kind: :title_block, x0: @width * 0.78, y0: @height * 0.86, x1: @width * 0.97, y1: @height * 0.98)
         end
         pdf = build_pdf(png, boxes.select { |b| b.kind == :part_number }, area)
         Result.new(pdf: pdf, filename: filename, report: report(boxes), preview_png: preview)
@@ -144,6 +145,25 @@ module Rfqs
       boxes
     end
 
+    # The title block's MATERIAL cell (SOP Part F: keep the material spec): the words just under the label, written back as
+    # a plain note after the title block is blanked. Deere standard references and brand words are left out of it.
+    def material_text
+      label = @words.find { |w| w.text.match?(/\AMATERIAL[[:punct:]]*\z/i) && w.box.x0 > @width * 0.55 && w.box.y0 > @height * 0.55 }
+      return nil unless label
+
+      value = @words.select do |w|
+        w.box.y0 > label.box.y0 && w.box.y0 < label.box.y1 + 40 && w.box.x0 >= label.box.x0 - 3 && w.box.x0 < label.box.x0 + 200
+      end
+      kept = []
+      value.each_with_index do |w, i|
+        after_standard = i.positive? && value[i - 1].text.match?(STANDARD) && w.text.match?(STANDARD_CODE)
+        next if w.text.match?(STANDARD) || after_standard || w.text.match?(BRAND) || normal(w.text).include?(@deere_pn)
+
+        kept << w.text
+      end
+      kept.join(" ").squish.presence
+    end
+
     def part_number_boxes
       core = @deere_pn.delete_prefix("JX")
       found = @words.select do |w|
@@ -159,6 +179,8 @@ module Rfqs
     def brand_boxes
       @words.select { |w| w.text.match?(BRAND) }.flat_map do |w|
         line = @words.select { |o| o.line == w.line }
+        next [ line.map(&:box).reduce(:union).with(kind: :brand).padded(PAD * 4) ] if line.any? { |o| o.text.match?(/\Aessentials/i) } # and its frame
+
         line.size <= 5 ? line.map { |o| o.box.with(kind: :brand).padded(PAD) } : [ w.box.with(kind: :brand).padded(PAD) ]
       end
     end
@@ -210,9 +232,45 @@ module Rfqs
       # so growing one never reaches the other or the Notes block that sits to the left of the bottom corner.
       top = title_box(labels.select { |w| w.box.y0 < @height * 0.1 },
                       ->(b) { b.y0 < @height * 0.12 }, :top)
-      bottom = title_box(labels.select { |w| w.box.x0 > @width * 0.72 && w.box.y0 > @height * 0.55 },
-                         ->(b) { b.y0 > @height * 0.5 && b.x0 > @width * 0.7 }, :bottom)
-      [ top, bottom ].compact
+      # The bottom block: only the labels stacked together at the very bottom (a view's "SECTION A-A / SCALE 3:2" higher
+      # up is drawing content, not title block: on 8 Dec 2026 it pulled the block up over a section view). The block never
+      # grows above its top label row.
+      bottom_labels = bottom_cluster(labels.select { |w| w.box.x0 > @width * 0.65 && w.box.y0 > @height * 0.55 && !view_label?(w) })
+      top_row = bottom_labels.map { |w| w.box.y0 }.min
+      bottom = top_row && title_box(bottom_labels, ->(b) { b.y0 >= top_row - 4 && b.x0 > @width * 0.6 }, :bottom)
+      [ top, bottom, side_strip ].compact
+    end
+
+    # Labels joined into one stack from the lowest one up, while the gap to the next label above is small (a title block's
+    # rows sit close together; the drawing's own labels are far above it).
+    def bottom_cluster(labels)
+      sorted = labels.sort_by { |w| -w.box.y0 }
+      return [] if sorted.empty?
+
+      gap = [ @height * 0.045, 30 ].max
+      cluster = [ sorted.first ]
+      sorted.drop(1).each do |w|
+        break if cluster.map { |c| c.box.y0 }.min - w.box.y1 > gap
+
+        cluster << w
+      end
+      cluster
+    end
+
+    # "SCALE" / "DETAIL" … under a view's name ("SECTION A-A", "DETAIL A", "VIEW B"): part of the drawing, never title
+    # block.
+    def view_label?(word)
+      near = @words.select { |o| (o.box.x0 - word.box.x0).abs < 80 && o.box.y1 <= word.box.y1 && word.box.y0 - o.box.y1 < 25 }
+      near.any? { |o| o.text.match?(/\A(?:section|detail|view)\z/i) }
+    end
+
+    # The vertical strip along the right border (Creo: PART NUMBER / VERSION / SHEET / REV, written upward): its words
+    # only, not the drawing beside it.
+    def side_strip
+      words = @words.select { |w| w.box.x0 > @width * 0.95 && w.box.y0 > @height * 0.12 && w.box.y1 < @height * 0.9 }
+      return nil if words.none? { |w| w.text.match?(TITLE_LABEL) || normal(w.text).include?(@deere_pn) }
+
+      words.map(&:box).reduce(:union).with(kind: :title_block).padded(PAD * 2)
     end
 
     # One title-block region from its label words: the box around them, grown only over nearby words inside the same band
@@ -306,14 +364,19 @@ module Rfqs
 
     def requirement_notes(doc, area)
       notes = @requirements.map { |r| r[:text].to_s.strip }
-      return if notes.empty?
+      material = @material.present? ? [ "MATERIAL: #{@material}" ] : []
+      return if notes.empty? && material.empty?
 
       @warnings << "A referenced standard has no requirement note yet: download it before handover." if notes.any?(&:blank?)
       # Points come from the downloaded standards (one standard's note can be several lines). Nothing downloaded yet: a
       # skeleton of five placeholder points so the checker sees it is still pending.
       points = notes.flat_map { |t| t.split(/\n+/) }.map { |l| l.strip.sub(/\A\d+[.)]\s*/, "") }.reject(&:blank?)
-      points = [ "[REQUIREMENT TO BE ADDED]" ] * PLACEHOLDER_POINTS if points.empty?
-      lines = [ "NOTES (REQUIREMENTS):" ] + points.each_with_index.map { |t, i| "#{i + 1}. #{t}" }
+      # Last check before anything is printed (SOP "Check every drawing": zero hits for DEERE, JOHN, JX, JD, the Deere PN,
+      # CONFIDENTIAL …): a point that would bring one back is left off, with a warning.
+      unsafe, points = points.partition { |t| unsafe_note?(t) }
+      @warnings << "#{unsafe.size} requirement point(s) were left off: they named Deere or a Deere standard. Add the requirement by hand." if unsafe.any?
+      points = [ "[REQUIREMENT TO BE ADDED]" ] * PLACEHOLDER_POINTS if points.empty? && notes.any?
+      lines = material + (points.any? ? [ "NOTES (REQUIREMENTS):" ] + points.each_with_index.map { |t, i| "#{i + 1}. #{t}" } : [])
       # A readable size tied to the sheet (not the box, which is tall and would force a tiny shrink_to_fit), to match the
       # drawing's own note lettering.
       size = (@height * 0.012).clamp(11, 16)
@@ -323,6 +386,12 @@ module Rfqs
       # text_box places its top-left at (x, y) measured from the bottom, so the top edge is @height - area.y0.
       doc.text_box(lines.join("\n"), at: [ area.x0 + 4, @height - area.y0 - 2 ], width: area.width - 8, height: area.height - 6,
                    size: size, leading: size * 0.5, overflow: :shrink_to_fit)
+    end
+
+    def unsafe_note?(text)
+      up = text.upcase
+      up.match?(/DEERE|JOHN|CONFIDENTIAL|PROPRIETARY|COPYRIGHT|\bJ[XD]/) || up.match?(/\.{4,}/) ||
+        (@deere_pn.present? && normal(text).include?(@deere_pn))
     end
 
     # The SASH PN at the Deere PN's place and size: horizontal, or reading bottom to top for a vertical one.

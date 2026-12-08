@@ -9,10 +9,22 @@
 class RfqStandardsJob < ApplicationJob
   sidekiq_options retry: false # a retry would sign in to Deere again
 
-  def perform(rfq_id = nil)
+  # `prepare`: afterwards, prepare the RFQs (RfqPrepareJob: SASH PN, shop, price, sanitise), as after an RFQ sync.
+  def perform(rfq_id = nil, prepare = false)
+    download(rfq_id)
+  ensure
+    RfqPrepareJob.perform_later(rfq_id && [ rfq_id ]) if prepare
+  end
+
+  private
+
+  def download(rfq_id)
     drawings = RfqDrawing.joins(:file_attachment)
     drawings = drawings.joins(:rfq_line).where(rfq_lines: { rfq_id: rfq_id }) if rfq_id
     drawings.find_each { |drawing| Rfqs::StandardReferences.link!(drawing) }
+
+    # Every standard is downloaded, drawing-practice ones too (SOP Part F: "Every standard is downloaded from the
+    # Engineering Standards page"); a drawing-practice one (JDS-G113) only gets no requirement note (StandardRequirement).
 
     standards = RfqStandard.to_fetch.where(id: RfqDrawingStandard.where(rfq_drawing_id: drawings.select(:id)).select(:rfq_standard_id)).order(:code).to_a
     return log("no standard to download") if standards.empty?
@@ -21,8 +33,11 @@ class RfqStandardsJob < ApplicationJob
     return log("another Deere sync is running: try again in a few minutes") unless PortalSync.lock(token)
 
     begin
-      JdsnStandardsPortal.session do |portal|
-        standards.each { |standard| fetch(portal, standard) }
+      # Through the USA New York VPN, as the RFQ sync (RfqSyncJob::VPN_CONFIG).
+      VpnSplitRouter.with_vpn(config: RfqSyncJob::VPN_CONFIG) do
+        JdsnStandardsPortal.session do |portal|
+          standards.each { |standard| fetch(portal, standard) }
+        end
       end
     rescue JdsnStandardsPortal::NeedsSignIn => e
       log(e.message)
@@ -31,7 +46,6 @@ class RfqStandardsJob < ApplicationJob
     end
   end
 
-  private
 
   def fetch(portal, standard)
     found = portal.fetch(standard.code)

@@ -1,1 +1,6 @@
 .backups/
+
+# Local data and server files (never committed)
+/dump/
+/.deploy.lock
+nohup.out

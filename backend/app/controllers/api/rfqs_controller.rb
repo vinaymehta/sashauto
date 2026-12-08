@@ -121,28 +121,11 @@ module Api
     def sanitise_drawing
       rfq = Rfq.find(params[:id])
       drawing = drawing_of(rfq)
-      return render_error("The drawing file is missing.", :not_found) unless drawing.file.attached?
-
-      line = drawing.rfq_line
-      return render_error("Give this part a SASH PN first (Part E), then sanitise.", :unprocessable_content) if line.sash_pn.blank?
-
-      # Find the Deere standards this drawing references (offline, from its text). The requirement note is read from the
-      # downloaded standard itself (Rfqs::StandardRequirement) — never typed by hand. A standard not downloaded yet has no
-      # requirement, so the sanitiser writes a placeholder skeleton in its place.
-      Rfqs::StandardReferences.link!(drawing)
-      drawing.drawing_standards.includes(:rfq_standard).each do |ds|
-        Rfqs::StandardRequirement.apply!(ds.rfq_standard) if ds.requirement.blank? && ds.rfq_standard&.file&.attached?
-      end
-      requirements = drawing.drawing_standards.reload.map { |ds| { ref: ds.reference, text: ds.requirement } }
-
-      result = Rfqs::DrawingSanitiser.call(drawing.file.download, deere_pn: line.part_number, sash_pn: line.sash_pn,
-                                           revision: line.revision, requirements: requirements)
-      drawing.sanitised_file.attach(io: StringIO.new(result.pdf), filename: result.filename, content_type: "application/pdf")
-      drawing.update!(sanitise_status: "ready", sanitise_warnings: result.report[:warnings], sanitised_filename: result.filename,
-                      sanitised_at: Time.current, sanitised_by: current_user)
-      audit("rfq.drawing_sanitised", subject: rfq, rfq_number: rfq.rfq_number, part_number: line.part_number, warnings: result.report[:warnings].size)
+      Rfqs::SanitiseDrawing.call(drawing, by: current_user)
+      audit("rfq.drawing_sanitised", subject: rfq, rfq_number: rfq.rfq_number, part_number: drawing.rfq_line.part_number,
+                                     warnings: drawing.sanitise_warnings.size)
       render json: { data: detail_json(rfq) }
-    rescue Rfqs::DrawingSanitiser::Error => e
+    rescue Rfqs::SanitiseDrawing::Error => e
       render_error e.message, :unprocessable_content
     end
 
@@ -172,15 +155,32 @@ module Api
     # GET /api/rfqs/:id/standards/:standard_id: serve the referenced Deere standard PDF for an RFQ drawing's reference
     # (the "View standard" link). standard_id is the RfqDrawingStandard id. RFQ users only; stays inside the app.
     def standard
-      rfq = Rfq.find(params[:id])
-      drawing = drawing_of(rfq)
-      ds = drawing.drawing_standards.find(params[:standard_id])
+      ds = drawing_standard_of(Rfq.find(params[:id]))
       standard = ds.rfq_standard
       return render_error("Standard not downloaded yet.", :not_found) unless standard&.file&.attached?
 
       send_data standard.file.download, filename: standard.file.filename.to_s,
                 type: standard.file.content_type || "application/pdf",
                 disposition: params[:inline] == "1" ? "inline" : "attachment"
+    end
+
+    # PATCH /api/rfqs/:id/standards/:standard_id { requirement }: the requirement note for one Deere standard reference on a
+    # drawing (SOP Part F step 8: a person copies the requirement the supplier needs). Filled automatically from the
+    # downloaded standard first; this corrects it. No Deere name or standard number may be in it.
+    def update_requirement
+      rfq = Rfq.find(params[:id])
+      ds = drawing_standard_of(rfq)
+      text = params[:requirement].to_s.strip.first(2000)
+      if text.upcase.match?(/DEERE|JOHN|\bJ[DX]/)
+        return render_error("The note may not name Deere or a Deere standard/part number: write the requirement only.", :unprocessable_content)
+      end
+
+      ds.update!(requirement: text.presence)
+      # The drawing needs sanitising again to carry the new note.
+      drawing = ds.rfq_drawing
+      drawing.update!(sanitise_status: "none") if drawing.sanitise_status.in?(%w[ready approved])
+      audit("rfq.requirement_edited", subject: rfq, rfq_number: rfq.rfq_number, reference: ds.reference)
+      render json: { data: detail_json(rfq) }
     end
 
     # GET /api/rfqs/:id/sheet: the working sheet (SOP Part D): the RFQ and its parts with SASH PN (worked out again first,
@@ -277,6 +277,51 @@ module Api
                                                      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disposition: "attachment"
     end
 
+    # GET /api/rfqs/:id/pack: the RFQ pack for procurement (SOP Section 0, item 6): "RFQ <n> Pack.zip" with the working
+    # sheet and, in "03 Sanitised", every drawing a person approved (<SASH PN>_<rev>.pdf), plus "Open points.txt" listing
+    # the parts left out (no drawing, not sanitised or not approved yet). Never a Deere original or standard. Internal:
+    # the working sheet holds Deere PN and SASH PN side by side.
+    def pack
+      require "zip"
+      rfq = Rfq.find(params[:id])
+      lines = rfq.lines.listed.order(:quote_number).includes(drawings: { sanitised_file_attachment: :blob }).to_a
+      Rfqs::SashNumbers.call(lines)
+      open_points = []
+      zip = Zip::OutputStream.write_buffer do |out|
+        out.put_next_entry("RFQ #{rfq.rfq_number} Working Sheet.xlsx")
+        out.write(Rfqs::WorkingSheetExport.call(rfq))
+        lines.each do |line|
+          name = line.sash_pn.presence || "quote #{line.quote_number}"
+          drawings = line.drawings.to_a
+          # SOP section 8, "Stop and ask SASH when": no commodity letter, no drawing, a standard not on JDSN or withdrawn.
+          open_points << "#{name}: no SASH PN yet (#{line.sash_pn_note.presence || 'no commodity letter fits'})" if line.sash_pn.blank?
+          open_points << "#{name}: no drawing on JDSN" if drawings.empty?
+          drawings.each do |drawing|
+            drawing.drawing_standards.includes(:rfq_standard).each do |ds|
+              st = ds.rfq_standard
+              next if st.nil? || st.drawing_practice?
+
+              if st.status.in?(%w[not_found withdrawn failed])
+                open_points << "#{name}: a referenced standard is #{st.status.tr('_', ' ')} on JDSN Engineering Standards: ask SASH"
+              elsif ds.requirement.blank?
+                open_points << "#{name}: a referenced standard has no requirement note yet: write it (Edit note) and sanitise again"
+              end
+            end
+            if drawing.sanitise_status == "approved" && drawing.sanitised_file.attached?
+              out.put_next_entry("03 Sanitised/#{drawing.sanitised_filename}")
+              out.write(drawing.sanitised_file.download)
+            else
+              open_points << "#{name}: drawing #{drawing.sanitise_status == 'none' ? 'not sanitised yet' : drawing.sanitise_status == 'ready' ? 'sanitised, waiting for approval' : 'rejected'}"
+            end
+          end
+        end
+        out.put_next_entry("Open points.txt")
+        out.write(open_points.any? ? open_points.join("\n") + "\n" : "None: every part has an approved sanitised drawing.\n")
+      end
+      audit("rfq.pack_downloaded", subject: rfq, rfq_number: rfq.rfq_number)
+      send_data zip.string, filename: "RFQ #{rfq.rfq_number} Pack.zip", type: "application/zip", disposition: "attachment"
+    end
+
     # PATCH /api/rfqs/:id { part_category, quote_submitted }: SASH's own tracker columns.
     def update
       rfq = Rfq.find(params[:id])
@@ -344,6 +389,11 @@ module Api
       render_error("Not found.", :not_found) unless current_user&.rfq_access?
     end
 
+    # A standard reference (RfqDrawingStandard) on one of this RFQ's drawings.
+    def drawing_standard_of(rfq)
+      RfqDrawingStandard.joins(rfq_drawing: :rfq_line).where(rfq_lines: { rfq_id: rfq.id }).find(params[:standard_id])
+    end
+
     def drawing_of(rfq)
       RfqDrawing.joins(:rfq_line).where(rfq_lines: { rfq_id: rfq.id }).find(params[:drawing_id])
     end
@@ -393,7 +443,7 @@ module Api
         drawings: l.drawings.sort_by(&:filename).map { |d| { id: d.id, filename: d.filename, byte_size: d.byte_size, downloaded_at: d.downloaded_at,
                                                              sanitise_status: d.sanitise_status, sanitise_warnings: d.sanitise_warnings,
                                                              sanitised_filename: d.sanitised_filename, sanitised_by: d.sanitised_by&.name, sanitised_at: d.sanitised_at,
-                                                             standards: d.drawing_standards.sort_by(&:id).map { |ds| { id: ds.id, reference: ds.reference, requirement: ds.requirement } } } },
+                                                             standards: d.drawing_standards.sort_by(&:id).map { |ds| { id: ds.id, reference: ds.reference, requirement: ds.requirement, status: ds.rfq_standard&.status, drawing_practice: ds.rfq_standard&.drawing_practice? || false, has_file: ds.rfq_standard&.file&.attached? || false } } } },
         commodity_letter: l.commodity_letter, commodity_manual: l.commodity_manual, sash_pn: l.sash_pn, sash_pn_source: l.sash_pn_source,
         sash_pn_note: l.sash_pn_note, shop_url: l.shop_url, shop_description: l.shop_description, shop_checked_at: l.shop_checked_at,
         has_image: l.shop_image.attached?, online_price: Serializers.qty(l.online_price), price_currency: l.price_currency, price_source: l.price_source,
@@ -403,7 +453,7 @@ module Api
     end
 
     def detail_json(rfq)
-      lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, :drawing_standards ])
+      lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
                  .order(:quote_number)
       @line_counts = line_counts([ rfq.id ])
       rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)).merge(

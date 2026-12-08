@@ -791,26 +791,9 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
           {drawing.standards.length > 0 && (s === "none" || s === "ready" || s === "rejected") && (
             <div className="rounded-md border border-line bg-subtle/60 p-3">
               <p className="text-2xs font-semibold uppercase tracking-wider text-ink-muted">Deere standards referenced</p>
-              <p className="mt-0.5 text-2xs text-ink-faint">The reference is removed from the drawing. The requirement note is read automatically from the standard (downloaded from JDSN) and added as a plain note — no Deere standard number.</p>
+              <p className="mt-0.5 text-2xs text-ink-faint">The reference is removed from the drawing. The requirement note is filled from the standard (downloaded from JDSN) and added as a plain note — no Deere standard number. Check it and put in the exact requirement the drawing points to (SOP Part F, step 8).</p>
               <div className="mt-2.5 space-y-2">
-                {drawing.standards.map((st) => {
-                  const points = (st.requirement ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-                  return (
-                    <div key={st.id} className="rounded-md border border-line bg-white p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center rounded bg-neutral-200/70 px-1.5 py-0.5 text-2xs font-semibold text-ink">{st.reference}</span>
-                        <a href={`/api/rfqs/${rfqId}/standards/${st.id}?inline=1`} target="_blank" rel="noopener" className="text-2xs font-medium text-accent hover:underline" title="Open the downloaded standard PDF">View standard</a>
-                      </div>
-                      {points.length > 0 ? (
-                        <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-xs text-ink">
-                          {points.map((p, i) => <li key={i}>{p}</li>)}
-                        </ol>
-                      ) : (
-                        <p className="mt-1.5 text-xs italic text-ink-faint">Requirement will be filled automatically from the standards download (pending).</p>
-                      )}
-                    </div>
-                  );
-                })}
+                {drawing.standards.map((st) => <StandardNote key={st.id} rfqId={rfqId} standard={st} onChanged={onChanged} />)}
               </div>
             </div>
           )}
@@ -823,6 +806,73 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
       {viewing === "sanitised" && (
         <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised?inline=1`} title={`Cleaned (for supplier) · ${drawing.sanitised_filename ?? ""}`}
                    downloadUrl={`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised`} onClose={() => setViewing(null)} />
+      )}
+    </div>
+  );
+}
+
+// Why a standard has no file to view.
+const STANDARD_STATUS: Record<string, string> = {
+  pending: "Not downloaded yet",
+  failed: "Download failed: retried on the next run",
+  not_found: "Not on JDSN: ask SASH",
+  withdrawn: "Withdrawn on JDSN: ask SASH",
+};
+
+// One Deere standard reference on a drawing and its requirement note: filled from the downloaded standard, and editable
+// so a person can put in the exact requirement the drawing points to. Saving it means the drawing is sanitised again.
+function StandardNote({ rfqId, standard, onChanged }: {
+  rfqId: number; standard: RfqLine["drawings"][number]["standards"][number]; onChanged: () => void;
+}) {
+  const notify = useToast();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(standard.requirement ?? "");
+  const [saving, setSaving] = useState(false);
+  const points = (standard.requirement ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+
+  async function save() {
+    setSaving(true);
+    try {
+      await api.patch(`/api/rfqs/${rfqId}/standards/${standard.id}`, { requirement: text });
+      notify("Note saved. Sanitise the drawing again to put it on.");
+      setEditing(false);
+      onChanged();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not save the note.", "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-line bg-white p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center rounded bg-neutral-200/70 px-1.5 py-0.5 text-2xs font-semibold text-ink">{standard.reference}</span>
+        <span className="flex items-center gap-3">
+          {!editing && !standard.drawing_practice && <button type="button" onClick={() => { setText(standard.requirement ?? ""); setEditing(true); }} className="text-2xs font-medium text-accent hover:underline">Edit note</button>}
+          {standard.has_file
+            ? <a href={`/api/rfqs/${rfqId}/standards/${standard.id}?inline=1`} target="_blank" rel="noopener" className="text-2xs font-medium text-accent hover:underline" title="Open the downloaded standard PDF">View standard</a>
+            : <span className="text-2xs text-ink-faint">{STANDARD_STATUS[standard.status ?? ""] ?? "Not downloaded yet"}</span>}
+        </span>
+      </div>
+      {standard.drawing_practice ? (
+        <p className="mt-1.5 text-xs text-ink-muted">Drawing-practice standard (title block): the reference is removed; it holds nothing a supplier makes, so no note is added (SOP Part F, step 8).</p>
+      ) : editing ? (
+        <div className="mt-1.5 space-y-1.5">
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4}
+                    placeholder="One requirement per line, e.g. Hardness 38-45 HRC"
+                    className="w-full rounded-md border border-line px-2 py-1.5 text-xs text-ink focus:border-accent focus:outline-none" />
+          <div className="flex justify-end gap-1.5">
+            <button type="button" disabled={saving} onClick={() => setEditing(false)} className="rounded-md px-2 py-1 text-xs font-medium text-ink-muted hover:bg-subtle disabled:opacity-40">Cancel</button>
+            <button type="button" disabled={saving} onClick={save} className="rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white hover:bg-accent/90 disabled:opacity-40">Save note</button>
+          </div>
+        </div>
+      ) : points.length > 0 ? (
+        <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-xs text-ink">
+          {points.map((p, i) => <li key={i}>{p}</li>)}
+        </ol>
+      ) : (
+        <p className="mt-1.5 text-xs italic text-ink-faint">No note yet: the standard is not downloaded, or nothing usable was found in it. Use Edit note.</p>
       )}
     </div>
   );

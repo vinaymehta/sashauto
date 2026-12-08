@@ -36,6 +36,11 @@
 class JdsnRfqPortal < SecurePortal
   # Quote Search (HomeController) answered with an error page (403 …).
   class Forbidden < StandardError; end
+  # Deere asked for an SMS code: the JDSN jobs never ask for one by themselves (the client's phone gets it). The session
+  # is renewed by hand (bin/jdsn_otp_session), see JdsnKeepAliveJob.
+  class NeedsOtp < StandardError; end
+  # The Bulk Quote page opened with no quote line for this supplier (#wait_for_quote_grid).
+  class EmptyGrid < StandardError; end
 
   HOME_URL = "https://jdsn.deere.com/".freeze
   # The JDSN Collaboration application that "Launch Application" opens (SOP Part A step 5's page).
@@ -49,6 +54,8 @@ class JdsnRfqPortal < SecurePortal
   # What a clickable control is, for click_text: links, buttons, inputs, tabs and menu items.
   CLICKABLE = "self::a or self::button or self::input or self::li or self::span or self::label or self::div or self::td".freeze
   STEP_TIMEOUT = 30
+  # The Bulk Quote page builds its quote grid slowly for big RFQs (through the VPN): 30 s was not always enough.
+  GRID_TIMEOUT = 90
   # A Quote # link of the Bulk Quote grid (it opens that quote line's pop-up).
   QUOTE_LINK_XPATH = "//a[contains(@onclick, 'openQuoteNumberScreen')]".freeze
   # Quote Search / Work Queue's site, with its own session cookies.
@@ -119,7 +126,18 @@ class JdsnRfqPortal < SecurePortal
     result
   end
 
+  # Never sends an SMS: stops the run instead (see NeedsOtp).
+  def verify_otp(*)
+    raise NeedsOtp, "Deere asks for an SMS code: the saved JDSN session has expired. No code was requested. " \
+                    "Renew it with bin/jdsn_otp_session (sends one SMS)."
+  end
+
   private
+
+  # The JDSN session file (tmp/browser_sessions/jdsn.json), kept apart from the order sync's (SecurePortal#session_key).
+  def session_key
+    "jdsn"
+  end
 
   def download_dir
     @download_to
@@ -544,9 +562,22 @@ class JdsnRfqPortal < SecurePortal
   end
 
   # Waits up to STEP_TIMEOUT for the Bulk Quote page's quote grid (its Quote # links, which open each line's pop-up).
+  # Some RFQs open on an empty grid: no quote lines for this supplier and no Download to Excel (seen on RFQ 716763,
+  # 8 Dec 2026). Once the grid's headers have shown for EMPTY_GRID_AFTER seconds with no line, that is reported plainly.
+  EMPTY_GRID_AFTER = 20
+
   def wait_for_quote_grid
-    Selenium::WebDriver::Wait.new(timeout: STEP_TIMEOUT, interval: 1, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
-      @driver.find_elements(xpath: QUOTE_LINK_XPATH).any?(&:displayed?)
+    headers_since = nil
+    Selenium::WebDriver::Wait.new(timeout: GRID_TIMEOUT, interval: 1, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+      next true if @driver.find_elements(xpath: QUOTE_LINK_XPATH).any?(&:displayed?)
+
+      if @driver.find_elements(xpath: "//span[contains(@class,'colHeader') and normalize-space(.)='Quote #']").any?(&:displayed?)
+        headers_since ||= Time.now
+        if Time.now - headers_since > EMPTY_GRID_AFTER && @driver.find_elements(xpath: "//*[normalize-space(.)='Download to Excel']").none?(&:displayed?)
+          raise EmptyGrid, "Deere's Bulk Quote page has no quote lines for this supplier (empty grid, no Download to Excel), checked #{Date.current.iso8601}"
+        end
+      end
+      false
     end
     sleep 2 # the rest of the page's scripts (Download to Excel among them) settle after the grid shows
   end

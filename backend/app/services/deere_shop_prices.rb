@@ -24,16 +24,22 @@ class DeereShopPrices
   # A money amount on the page: "$1,234.56".
   PRICE_RE = /\$\s?(\d[\d,]*\.\d{2})/
 
-  def self.session(&block)
-    new.session(&block)
+  # SOP Part D step 2: RDO Equipment, a John Deere dealer, chosen on shop.deere.com itself (near Fargo, ND).
+  RDO_ZIP = "58102".freeze
+  RDO_DEALER = /RDO Equipment/i
+
+  # `zip`/`dealer`: the dealer to price with (default the SOP's step 1: zip 60191, first dealer; step 2: RDO_ZIP and
+  # RDO_DEALER).
+  def self.session(zip: ZIP, dealer: nil, &block)
+    new.session(zip:, dealer:, &block)
   end
 
-  # Opens one browser, sets the SOP dealer once, yields a finder, and always quits the browser.
-  def session
+  # Opens one browser, sets the dealer once, yields a finder, and always quits the browser.
+  def session(zip: ZIP, dealer: nil)
     setup = WebdriverSetup.new
     driver = setup.driver
     begin
-      set_dealer(driver)
+      set_dealer(driver, zip, dealer)
       yield Finder.new(driver)
     ensure
       begin
@@ -46,19 +52,37 @@ class DeereShopPrices
 
   private
 
-  # The shop's dealer flow: Select Dealer -> enter the zip -> pick the first dealer. After this the session shows prices.
-  def set_dealer(driver)
-    wait = Selenium::WebDriver::Wait.new(timeout: WAIT_SECONDS)
+  # The shop's dealer box (since Dec 2026 "Confirm Your Local Dealer"): Select Dealer -> the zip in "Showing results
+  # near" -> Update -> the first dealer card's Select, or the card whose name matches `dealer`. The page redraws itself
+  # while it loads, so everything is clicked through JavaScript.
+  def set_dealer(driver, zip, dealer)
     driver.navigate.to("#{SHOP}/")
-    click(driver, wait.until { driver.find_element(css: "[data-testid=select-dealer-button]") })
-    location = wait.until { driver.find_element(css: "input[placeholder='Enter Your Location']") }
-    location.send_keys(ZIP)
-    location.send_keys(:return)
-    first = wait.until { first_dealer_button(driver) }
-    click(driver, first)
+    wait = Selenium::WebDriver::Wait.new(timeout: WAIT_SECONDS, ignore: Selenium::WebDriver::Error::StaleElementReferenceError)
+    wait.until { driver.execute_script("const b=document.querySelector('[data-testid=select-dealer-button]'); if(b){b.click(); return true} return false") }
+    input = wait.until do
+      driver.find_elements(css: "input[type=text], input:not([type])").find { |i| visible?(i) && i.attribute("data-testid") != "searchInputCIO" }
+    end
+    input.clear
+    input.send_keys(zip)
+    driver.execute_script("[...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Update')?.click()")
     sleep PAUSE
+    names = wait.until do
+      list = driver.execute_script(<<~JS)
+        return [...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Select' && b.offsetParent).map(b => {
+          let e = b; for (let i = 0; i < 5; i++) { e = e.parentElement; if (e.innerText.split('\\n').length > 4) break; }
+          return e.innerText.split('\\n')[0];
+        });
+      JS
+      list.presence
+    end
+    index = dealer ? names.index { |name| name.match?(dealer) } : 0
+    raise Error, "No dealer matching #{dealer.inspect} near #{zip} (#{names.join(', ')})" unless index
+
+    driver.execute_script("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Select' && b.offsetParent)[arguments[0]].click()", index)
+    sleep PAUSE
+    Rails.logger.info("[rfq_shop_price] dealer: #{names[index]} (zip #{zip})")
   rescue Selenium::WebDriver::Error::WebDriverError => e
-    raise Error, "Could not set the Deere shop dealer (zip #{ZIP}): #{e.message.lines.first&.strip}"
+    raise Error, "Could not set the Deere shop dealer (zip #{zip}): #{e.message.lines.first&.strip}"
   end
 
   def first_dealer_button(driver)

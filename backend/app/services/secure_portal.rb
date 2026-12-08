@@ -35,7 +35,7 @@ class SecurePortal
     @driver = @webdriversetup.driver
     @wait = @webdriversetup.wait
     # With a Chrome profile, Chrome keeps the cookies itself: the saved-session file is neither restored nor saved.
-    @session_store = BrowserSessionStore.new('secure_portal', enabled: profile.nil?)
+    @session_store = BrowserSessionStore.new(session_key, enabled: profile.nil?)
   end
 
   # Downloads the requirement report of each business, in one sign-in: `suppliers` maps a business to its Supplier
@@ -167,6 +167,12 @@ class SecurePortal
   end
 
   private
+
+  # The saved-session file (tmp/browser_sessions/<key>.json). The JDSN jobs (JdsnRfqPortal) keep their own, so the order
+  # sync's daily password sign-in never replaces the JDSN sign-in (which passed Deere's SMS check).
+  def session_key
+    'secure_portal'
+  end
 
   # The page the sign-in steps open and come back to, and the folder downloads land in: JdsnRfqPortal (the RFQ list)
   # gives its own.

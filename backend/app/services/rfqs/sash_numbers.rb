@@ -39,10 +39,15 @@ module Rfqs
     # words) of the description.
     def commodity_for(*descriptions)
       descriptions.compact.each do |text|
-        words = " #{text.to_s.upcase.gsub(/[^A-Z0-9]+/, ' ').squish} "
-        fits = @commodities.select { |c| c.keywords.any? { |k| words.include?(" #{k} ") } }.map(&:letter)
-        return [ fits.first, fits ] if fits.size == 1
-        return [ nil, fits ] if fits.size > 1
+        # Deere writes "NOUN, details" ("SPINDLE, COULTER" is a spindle, not a disc): only the text before the first comma or
+        # semicolon names the part; in it (plain English, "HUB SEAL") the keyword that comes last. `fits`: the letters with
+        # a keyword there.
+        words = " #{text.to_s.upcase.split(/[,;]/).first.to_s.gsub(/[^A-Z0-9]+/, ' ').squish} "
+        at = @commodities.filter_map do |c|
+          pos = c.keywords.filter_map { |k| words.rindex(" #{k} ") }.max
+          [ c.letter, pos ] if pos
+        end
+        return [ at.max_by(&:last).first, at.map(&:first) ] if at.any?
       end
       [ nil, [] ]
     end
@@ -68,7 +73,7 @@ module Rfqs
       letter, fits = commodity_for(line.description, line.shop_description) unless letter
       unless letter
         why = fits.any? ? "fits #{fits.map { |l| "#{l} (#{name_of(l)})" }.join(' and ')}: choose one" :
-                          "no commodity letter fits \"#{line.description.presence || line.shop_description}\": choose one, or add a letter"
+                          "no commodity letter fits \"#{line.description.presence || line.shop_description}\": goes to Sajal, who assigns a new unused letter (SOP Part E)"
         return { commodity_letter: nil, sash_pn: nil, sash_pn_source: nil, sash_pn_note: "No SASH PN yet: #{why}." }
       end
 
