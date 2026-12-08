@@ -1,7 +1,41 @@
 module Api
   class StatsController < ApplicationController
+    before_action :require_assistant, only: %i[ai_summary refresh_ai_summary]
+    rate_limit to: 60, within: 1.hour, only: :refresh_ai_summary, store: RATE_LIMIT_STORE, by: -> { current_user.id },
+               with: -> { render_error "Too many AI refresh requests. Try again in a while.", :too_many_requests }
+
     def show
       render json: Dashboard::Stats.call(current_business)
+    end
+
+    # GET /api/stats/ai_summary: the 5 cached "AI analysis" cards for current_business.
+    def ai_summary
+      rows = DashboardAiSummary.where(business: current_business).index_by(&:card)
+      cards = DashboardAiSummary::CARDS.map do |card|
+        row = rows[card]
+        {
+          card: card,
+          title: DashboardAiSummary::TITLES.fetch(card),
+          status: row&.status || "pending",
+          summary: row&.summary,
+          points: row&.points || {},
+          error: row&.failed? ? row.error : nil,
+          generated_at: row&.generated_at
+        }
+      end
+      render json: { cards: cards, generated_at: rows.values.filter_map(&:generated_at).max }
+    end
+
+    # POST /api/stats/ai_summary: marks the business's cards (or one `card`) running and queues Dashboard::AiSummaryJob.
+    def refresh_ai_summary
+      card = params[:card].presence
+      return render_error("Unknown AI analysis card.", :unprocessable_content) if card && !DashboardAiSummary::CARDS.include?(card)
+
+      cards = card ? [ card ] : DashboardAiSummary::CARDS
+      DashboardAiSummary.mark_running!(current_business, cards)
+      Dashboard::AiSummaryJob.perform_later(current_business, card)
+      audit("dashboard.ai_summary_refreshed", business: current_business, card: card || "all")
+      render json: { status: "running" }
     end
 
     # The open vendor POs behind the Dashboard's Total Open Value (Supplier), one row each (Dashboard::Money#supplier_rows).

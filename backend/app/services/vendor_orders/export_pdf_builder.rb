@@ -119,7 +119,9 @@ module VendorOrders
       row_top = top - head_h - 3
       @po.lines.each_with_index do |line, n|
         per = line.uom.to_s.start_with?("PCS") ? "Nos." : "Sets"
-        values = [ (n + 1).to_s, line.description, line.part_number, line.vendor_article,
+        # The Part No. column keeps its place; its value is blank when the buyer chose to hide the JX / Deere Part No.
+        part_no = @po.show_part_number ? line.part_number : ""
+        values = [ (n + 1).to_s, line.description, part_no, line.vendor_article,
                    qty(line.qty), line.unit_cost ? "#{sym}#{unit_cost(line.unit_cost)}" : "", per, line.total ? "#{sym}#{money(line.total)}" : "" ]
         values.each_with_index do |value, i|
           pdf.text_box t(value), at: [ xs[i] + 3, row_top ], width: w[i] - 6, height: 34, align: COLUMNS[i][2] == :left ? :left : (i >= 5 ? :right : :center),

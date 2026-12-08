@@ -7,8 +7,9 @@ module VendorOrders
   # notes. `draft` prints DRAFT (preview before placing).
   class PdfBuilder
     Line = Data.define(:our_article, :part_number, :vendor_article, :description, :qty, :uom, :unit_cost, :total, :note)
-    # `reference`: the customer's (Deere) PO number the order is for.
-    Po = Data.define(:number, :date, :vendor, :required_by, :currency, :prepared_by, :lines, :draft, :reference)
+    # `reference`: the customer's (Deere) PO number the order is for. `show_part_number`: print the JX / Deere Part No.
+    # column (the buyer's choice at placement; stored on the placement so regeneration keeps it).
+    Po = Data.define(:number, :date, :vendor, :required_by, :currency, :prepared_by, :lines, :draft, :reference, :show_part_number)
 
     # The layout for a vendor: overseas vendors get the export purchase order (ExportPdfBuilder); Indian vendors SASH's
     # form (IndiaPdfBuilder), or this one when Admin Settings → Purchase Order says "standard" (AppConfig.po_format).
@@ -34,18 +35,19 @@ module VendorOrders
                                       required_by: order.ship_date || placement.ship_date, currency: order.price_currency,
                                       prepared_by: placement.placed_by&.name, product: placement.product, link: link, qty: order.qty,
                                       unit: order.unit, unit_price: order.unit_price, note: order.price_note, draft: false,
-                                      reference: placement.po_number)).render
+                                      reference: placement.po_number, show_part_number: placement.show_part_number)).render
     end
 
     # A preview (not saved) of the vendor order that placing would create.
-    def self.preview(vendor:, product:, link:, qty:, unit:, unit_price:, required_by:, prepared_by:, reference: nil)
+    def self.preview(vendor:, product:, link:, qty:, unit:, unit_price:, required_by:, prepared_by:, reference: nil, show_part_number: true)
       layout_for(vendor).new(po(number: "DRAFT", date: Date.current, vendor: vendor, required_by: required_by,
                                 currency: link&.price_currency || "INR", prepared_by: prepared_by, product: product, link: link, qty: qty,
-                                unit: unit, unit_price: unit_price, note: link&.price_note, draft: true, reference: reference)).render
+                                unit: unit, unit_price: unit_price, note: link&.price_note, draft: true, reference: reference,
+                                show_part_number: show_part_number)).render
     end
 
     def self.po(number:, date:, vendor:, required_by:, currency:, prepared_by:, product:, link:, qty:, unit:, unit_price:, note:, draft:,
-                reference: nil)
+                reference: nil, show_part_number: true)
       pack = [ link&.pack_size || product&.pack_size || 1, 1 ].max
       uom = unit == "pcs" || pack <= 1 ? "PCS" : "SET of #{pack}"
       line = Line.new(our_article: link&.sash_part || product&.sash_part, part_number: product&.part_number,
@@ -53,7 +55,7 @@ module VendorOrders
                       description: link&.description || product&.description, qty: qty, uom: uom, unit_cost: unit_price,
                       total: unit_price && unit_price * qty, note: note)
       Po.new(number: number, date: date, vendor: vendor, required_by: required_by, currency: currency, prepared_by: prepared_by,
-             lines: [ line ], draft: draft, reference: reference)
+             lines: [ line ], draft: draft, reference: reference, show_part_number: show_part_number)
     end
 
     def initialize(po)

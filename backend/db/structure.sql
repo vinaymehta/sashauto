@@ -76,6 +76,9 @@ CREATE FUNCTION public.reject_placement_change() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
+  IF TG_OP = 'DELETE' AND current_setting('app.allow_po_delete', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
   IF TG_OP = 'UPDATE' AND OLD.vendor_po_import_id IS NOT NULL AND NEW.id = OLD.id AND NEW.order_key = OLD.order_key
      AND NEW.order_row_id IS NOT DISTINCT FROM OLD.order_row_id AND NEW.created_at = OLD.created_at THEN
     RETURN NEW;
@@ -93,6 +96,9 @@ CREATE FUNCTION public.reject_vendor_order_change() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
+  IF TG_OP = 'DELETE' AND current_setting('app.allow_po_delete', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
   IF TG_OP = 'DELETE' OR NEW.id IS DISTINCT FROM OLD.id
      OR NEW.vendor_order_placement_id IS DISTINCT FROM OLD.vendor_order_placement_id
      OR NEW.vendor_id IS DISTINCT FROM OLD.vendor_id
@@ -767,6 +773,7 @@ CREATE TABLE public.vendor_order_placements (
     manual_order_id bigint,
     allocated_qty numeric(15,3),
     vendor_po_import_id bigint,
+    show_part_number boolean DEFAULT true NOT NULL,
     CONSTRAINT vendor_order_placements_allocated_positive CHECK (((allocated_qty IS NULL) OR (allocated_qty > (0)::numeric))),
     CONSTRAINT vendor_order_placements_one_order CHECK ((((manual_order_id IS NOT NULL) AND (order_row_id IS NULL) AND (upload_batch_id IS NULL)) OR ((manual_order_id IS NULL) AND (order_row_id IS NOT NULL) AND (upload_batch_id IS NOT NULL)))),
     CONSTRAINT vendor_order_placements_qty_positive CHECK ((order_qty > (0)::numeric))
@@ -1361,6 +1368,49 @@ ALTER SEQUENCE public.audit_logs_id_seq OWNED BY public.audit_logs.id;
 
 
 --
+-- Name: dashboard_ai_summaries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.dashboard_ai_summaries (
+    id bigint NOT NULL,
+    business character varying NOT NULL,
+    card character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    summary text,
+    points jsonb DEFAULT '{}'::jsonb NOT NULL,
+    usage jsonb DEFAULT '{}'::jsonb NOT NULL,
+    provider character varying,
+    model character varying,
+    error text,
+    generated_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT dashboard_ai_summaries_business_valid CHECK (((business)::text = ANY ((ARRAY['dtp'::character varying, 'gmbh'::character varying, 'all'::character varying])::text[]))),
+    CONSTRAINT dashboard_ai_summaries_card_valid CHECK (((card)::text = ANY ((ARRAY['summary'::character varying, 'orders'::character varying, 'ageing'::character varying, 'vendors'::character varying, 'recommended'::character varying])::text[]))),
+    CONSTRAINT dashboard_ai_summaries_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'done'::character varying, 'failed'::character varying])::text[])))
+);
+
+
+--
+-- Name: dashboard_ai_summaries_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.dashboard_ai_summaries_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: dashboard_ai_summaries_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.dashboard_ai_summaries_id_seq OWNED BY public.dashboard_ai_summaries.id;
+
+
+--
 -- Name: help_videos; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1713,6 +1763,46 @@ CREATE SEQUENCE public.order_snapshot_rows_id_seq
 --
 
 ALTER SEQUENCE public.order_snapshot_rows_id_seq OWNED BY public.order_snapshot_rows.id;
+
+
+--
+-- Name: part_ai_insights; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.part_ai_insights (
+    id bigint NOT NULL,
+    part_number character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    summary text,
+    points jsonb DEFAULT '[]'::jsonb NOT NULL,
+    usage jsonb DEFAULT '{}'::jsonb NOT NULL,
+    provider character varying,
+    model character varying,
+    error text,
+    generated_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT part_ai_insights_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'done'::character varying, 'failed'::character varying])::text[])))
+);
+
+
+--
+-- Name: part_ai_insights_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.part_ai_insights_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: part_ai_insights_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.part_ai_insights_id_seq OWNED BY public.part_ai_insights.id;
 
 
 --
@@ -2093,7 +2183,7 @@ CREATE TABLE public.rfq_standards (
     error text,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT rfq_standards_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'active'::character varying, 'withdrawn'::character varying, 'not_found'::character varying, 'failed'::character varying])::text[])))
+    CONSTRAINT rfq_standards_status_valid CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'active'::character varying, 'withdrawn'::character varying, 'not_found'::character varying, 'failed'::character varying, 'drawing_practice'::character varying])::text[])))
 );
 
 
@@ -2466,6 +2556,13 @@ ALTER TABLE ONLY public.audit_logs ALTER COLUMN id SET DEFAULT nextval('public.a
 
 
 --
+-- Name: dashboard_ai_summaries id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dashboard_ai_summaries ALTER COLUMN id SET DEFAULT nextval('public.dashboard_ai_summaries_id_seq'::regclass);
+
+
+--
 -- Name: help_videos id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2547,6 +2644,13 @@ ALTER TABLE ONLY public.order_rows ALTER COLUMN id SET DEFAULT nextval('public.o
 --
 
 ALTER TABLE ONLY public.order_snapshot_rows ALTER COLUMN id SET DEFAULT nextval('public.order_snapshot_rows_id_seq'::regclass);
+
+
+--
+-- Name: part_ai_insights id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.part_ai_insights ALTER COLUMN id SET DEFAULT nextval('public.part_ai_insights_id_seq'::regclass);
 
 
 --
@@ -2778,6 +2882,14 @@ ALTER TABLE ONLY public.audit_logs
 
 
 --
+-- Name: dashboard_ai_summaries dashboard_ai_summaries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dashboard_ai_summaries
+    ADD CONSTRAINT dashboard_ai_summaries_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: help_videos help_videos_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2871,6 +2983,14 @@ ALTER TABLE ONLY public.order_rows
 
 ALTER TABLE ONLY public.order_snapshot_rows
     ADD CONSTRAINT order_snapshot_rows_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: part_ai_insights part_ai_insights_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.part_ai_insights
+    ADD CONSTRAINT part_ai_insights_pkey PRIMARY KEY (id);
 
 
 --
@@ -3224,6 +3344,13 @@ CREATE INDEX index_audit_logs_on_user_id ON public.audit_logs USING btree (user_
 
 
 --
+-- Name: index_dashboard_ai_summaries_on_business_and_card; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_dashboard_ai_summaries_on_business_and_card ON public.dashboard_ai_summaries USING btree (business, card);
+
+
+--
 -- Name: index_help_videos_on_topic; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3522,6 +3649,13 @@ CREATE INDEX index_order_rows_on_batch_po_part ON public.order_rows USING btree 
 --
 
 CREATE INDEX index_order_rows_on_order_and_batch ON public.order_rows USING btree (group_key, po_line_number, ship_date, upload_batch_id);
+
+
+--
+-- Name: index_part_ai_insights_on_part_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_part_ai_insights_on_part_number ON public.part_ai_insights USING btree (part_number);
 
 
 --
@@ -4852,6 +4986,11 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261208000005'),
+('20261208000004'),
+('20261208000003'),
+('20261208000002'),
+('20261208000001'),
 ('20261207000003'),
 ('20261207000002'),
 ('20261207000001'),

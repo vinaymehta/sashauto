@@ -85,7 +85,8 @@ class ApplicationController < ActionController::Base
   # purchase order preview of Admin Settings saves nothing; invoices are uploaded by role (InvoicesController: the
   # Warehouse Manager's SASH Inc invoices).
   VIEW_ACTIONS = { "api/order_deliveries" => %w[create], "api/settings" => %w[po_preview],
-                   "api/invoices" => %w[preview create destroy] }.freeze
+                   "api/invoices" => %w[preview create destroy],
+                   "api/stats" => %w[refresh_ai_summary], "api/products" => %w[refresh_insight] }.freeze
 
   def check_section_access
     return unless current_user
@@ -115,6 +116,13 @@ class ApplicationController < ActionController::Base
 
   def audit(action, subject: nil, **metadata)
     AuditLog.record(action, user: current_user, subject: subject, ip: request.remote_ip, **metadata)
+  end
+
+  def require_assistant
+    return render_error("The AI assistant is not set up.", :not_found) unless AppConfig.ai_assistant_enabled?
+    return render_error("You have no access to Ask AI.", :forbidden) unless current_user.assistant_access?
+
+    render_error("You have no access to any data the assistant can read.", :forbidden) if Ai::Catalog.views_for(current_user).empty?
   end
 
   # Server-side sorting from a whitelist: `sorts` maps public keys (the `sort` param) to fixed SQL

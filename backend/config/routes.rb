@@ -15,6 +15,8 @@ Rails.application.routes.draw do
     resource :stats, only: :show, controller: :stats do
       get :supplier_orders
       get :ytd_orders
+      get :ai_summary
+      post :ai_summary, action: :refresh_ai_summary
     end
     resource :activity, only: :show, controller: :activity do
       post :read
@@ -95,6 +97,8 @@ Rails.application.routes.draw do
         delete "receipts/:receipt_id", action: :remove_receipt
       end
     end
+    # Delete a placed PO (admin only): removes the placement, its vendor orders and their saved PDFs, freeing the Qty.
+    delete "vendor_order_placements/:id", to: "vendor_orders#destroy_placement"
     resources :vendors, only: %i[index show create update] do
       post :import, on: :collection
       resources :products, only: %i[index create update destroy], controller: :vendor_products
@@ -119,7 +123,11 @@ Rails.application.routes.draw do
       post :otp
     end
     resources :products, only: %i[index create update] do
-      get :vendors, on: :member
+      member do
+        get :vendors
+        get :insight
+        post :insight, action: :refresh_insight
+      end
       # Order summary (Products page): Firm / Addition / Forecast per part and day, and the same as .xlsx.
       collection do
         get :order_summary

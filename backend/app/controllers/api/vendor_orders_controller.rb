@@ -42,7 +42,7 @@ module Api
 
       allocations = params.permit(allocations: %i[vendor_id qty unit ship_date]).fetch(:allocations, [])
       result = VendorOrders::Placer.call(row: row, allocations: allocations, user: current_user, order_qty: to_order.to_order,
-                                         ship_date: ship_date(row))
+                                         ship_date: ship_date(row), show_part_number: show_part_number)
       placement = result.placement
       audit("vendor_order.placed", subject: placement, po_number: placement.po_number, part_number: placement.part_number,
             vendor_orders: placement.vendor_orders.map { |vo| { number: vo.number, vendor_id: vo.vendor_id, qty: vo.qty.to_s } })
@@ -59,7 +59,7 @@ module Api
 
       pdf = VendorOrders::Placer.preview(row: row, allocations: params.permit(allocations: %i[vendor_id qty unit ship_date]).fetch(:allocations, []),
                                          user: current_user, vendor_id: params.require(:vendor_id), order_qty: to_order.to_order,
-                                         ship_date: ship_date(row))
+                                         ship_date: ship_date(row), show_part_number: show_part_number)
       send_data pdf, filename: "purchase-order-draft.pdf", type: "application/pdf", disposition: "inline"
     rescue VendorOrders::Placer::Invalid => e
       render_error e.message, :unprocessable_content
@@ -164,7 +164,46 @@ module Api
       render json: { data: Serializers.vendor_order(order.reload) }
     end
 
+    # DELETE /api/vendor_order_placements/:id: an admin deletes a placed PO entered by mistake (admin only). The PO's
+    # vendor orders, their saved PDFs (and Intimation Letters) and the placement are removed; the quantity it ordered is
+    # freed to re-order. Refused once any goods have been received against it. Placements are immutable by default: a
+    # session flag lets this one path through the database triggers.
+    def destroy_placement
+      return render_error("Only an admin can delete a PO.", :forbidden) unless current_user.admin?
+
+      placement = VendorOrderPlacement.includes(vendor_orders: :receipts).find_by(id: params[:id])
+      return render_error("This PO was not found.", :not_found) unless placement
+
+      if placement.vendor_orders.any? { |vo| vo.goods_received_at.present? || vo.receipts.exists? }
+        return render_error("Cannot delete this PO: goods have already been received against it. Remove the receipts first.", :unprocessable_content)
+      end
+
+      # Captured before the rows are gone; logged only once the delete has succeeded.
+      deleted = placement.vendor_orders.map { |vo| { number: vo.number, vendor_id: vo.vendor_id } }
+      # The saved PDFs are purged only after the rows are gone: a file delete cannot be rolled back.
+      files = placement.vendor_orders.flat_map { |vo| [ vo.pdf, vo.intimation_letter ].select(&:attached?).map(&:attachment) }
+
+      VendorOrderPlacement.transaction do
+        VendorOrderPlacement.connection.execute("SET LOCAL app.allow_po_delete = 'on'")
+        placement.vendor_orders.each { |vo| vo.receipts.delete_all }
+        # A plain relation, not `placement.vendor_orders.delete_all`: on a has_many without `dependent:` that nullifies
+        # the foreign key (an UPDATE, which the lock trigger rightly refuses). These are real DELETEs, which the
+        # session flag lets through; they skip readonly? and callbacks.
+        VendorOrder.where(vendor_order_placement_id: placement.id).delete_all
+        VendorOrderPlacement.where(id: placement.id).delete_all
+      end
+      files.each(&:purge)
+      audit("vendor_order.placement_deleted", subject: placement, po_number: placement.po_number, part_number: placement.part_number,
+            vendor_orders: deleted)
+      render json: { data: { deleted: true } }
+    end
+
     private
+
+    # Whether to print the JX / Deere Part No. on the PO (the buyer's choice at placement; default shown).
+    def show_part_number
+      params.key?(:show_part_number) ? ActiveModel::Type::Boolean.new.cast(params[:show_part_number]) : true
+    end
 
     # The order row, or (`manual=1`) the manual order, with this id.
     def order

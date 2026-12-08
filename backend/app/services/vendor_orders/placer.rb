@@ -23,16 +23,17 @@ module VendorOrders
 
     # `order_qty`: the Qty to place — a combined order's total (Orders::Combiner); the row's own Qty by default.
     # `ship_date`: the order's Ship Date — a combined order's last one; the row's own by default.
-    def self.call(row:, allocations:, user:, order_qty: nil, ship_date: nil)
-      new(row, allocations, user, order_qty, ship_date).call
+    def self.call(row:, allocations:, user:, order_qty: nil, ship_date: nil, show_part_number: true)
+      new(row, allocations, user, order_qty, ship_date, show_part_number).call
     end
 
-    def initialize(row, allocations, user, order_qty = nil, ship_date = nil)
+    def initialize(row, allocations, user, order_qty = nil, ship_date = nil, show_part_number = true)
       @order_qty = order_qty
       @ship_date = ship_date || row.ship_date
       @row = row
       @allocations = Array(allocations)
       @user = user
+      @show_part_number = show_part_number
     end
 
     def call
@@ -63,12 +64,12 @@ module VendorOrders
           po_number: @row.po_number, po_line_number: @row.po_line_number, part_number: @row.part_number,
           order_type: @row.order_type, ship_date: @ship_date, due_date: @row.due_date, unit: @row.unit&.strip,
           order_qty: order_qty, allocated_qty: total, moq: product && (product.moq_sets || product.moq),
-          placed_by: @user, placed_at: Time.current
+          show_part_number: @show_part_number, placed_by: @user, placed_at: Time.current
         )
         lines.each do |line|
           link = links.fetch(line[:vendor_id])
           VendorOrder.create!(vendor_order_placement: placement, vendor: link.vendor,
-                              number: VendorOrder.po_number(@row.po_number, link.vendor, @ship_date),
+                              number: VendorOrder.po_number(@row.po_number, link.vendor, raise_date),
                               qty: line[:qty], unit: line[:unit], ship_date: line[:ship_date] || default_ship_date(link.vendor),
                               unit_price: line[:unit] == "pcs" ? link.price_amount : link.set_price_amount,
                               price_currency: link.price_currency, price_note: link.price_note, email_status: "not_sent")
@@ -84,8 +85,8 @@ module VendorOrders
     end
 
     # The PDF that placing would create for one vendor of the allocation (not saved, marked DRAFT).
-    def self.preview(row:, allocations:, user:, vendor_id:, order_qty: nil, ship_date: nil)
-      new(row, allocations, user, order_qty, ship_date).preview(Integer(vendor_id, exception: false))
+    def self.preview(row:, allocations:, user:, vendor_id:, order_qty: nil, ship_date: nil, show_part_number: true)
+      new(row, allocations, user, order_qty, ship_date, show_part_number).preview(Integer(vendor_id, exception: false))
     end
 
     def preview(vendor_id)
@@ -93,7 +94,13 @@ module VendorOrders
       PdfBuilder.preview(vendor: link.vendor, product: product, link: link, qty: line[:qty], unit: line[:unit],
                          unit_price: line[:unit] == "pcs" ? link.price_amount : link.set_price_amount,
                          required_by: line[:ship_date] || default_ship_date(link.vendor), prepared_by: @user.name,
-                         reference: @row.po_number)
+                         reference: @row.po_number, show_part_number: @show_part_number)
+    end
+
+    # The date the PO is raised (today, in the app time zone): it is the date in each PO number, so a number is unique
+    # by the day it is raised. The Vendor Ship Due Date printed on the PO body stays the ship date.
+    def raise_date
+      @raise_date ||= Time.find_zone!(AppConfig.ageing_time_zone).today
     end
 
     # [product, vendor link, allocation line] of one vendor of the allocation.

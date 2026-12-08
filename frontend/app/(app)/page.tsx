@@ -24,7 +24,7 @@ import { useApi } from "@/components/use-api";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState } from "@/components/ui/feedback";
 import { PageHeader } from "@/components/ui/panel";
-import { AiCardInsight, DashboardInsights, DashboardInsightsSection } from "@/components/assistant/insights-button";
+import { DashboardAiAnalysisSection } from "@/components/assistant/ai-analysis-card";
 import { InfoTip } from "@/components/ui/info-tip";
 import { BusinessPicker } from "@/components/business-switch";
 import { Sheet } from "@/components/ui/sheet";
@@ -63,16 +63,15 @@ const AGE = {
   none: { label: "Under 30 days or no Effective Firm Date", color: "bg-neutral-300" },
 } as const;
 
-function Card({ title, description, info, ai, action, children, className = "" }: {
-  title: string; description?: string; info?: ReactNode; ai?: string; action?: ReactNode; children: ReactNode; className?: string;
+function Card({ title, description, info, action, children, className = "" }: {
+  title: string; description?: string; info?: ReactNode; action?: ReactNode; children: ReactNode; className?: string;
 }) {
   return (
     // The header's action (e.g. the period switch) goes under the title when the card itself is narrow (container query).
     <section className={`@container flex flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-card ${className}`}>
       <header className="flex flex-col gap-3 px-4 pb-4 pt-5 sm:px-6 sm:pt-6 @xl:flex-row @xl:items-start @xl:justify-between">
         <div className="min-w-0">
-          <h2 className="flex items-center gap-1.5 text-lg font-semibold text-ink">{title}{info && <InfoTip label={`About ${title}`}>{info}</InfoTip>}
-            {ai && <AiCardInsight title={title} question={`About the Dashboard section "${title}"${description ? ` (${description})` : ""}, for the business I am looking at: ${ai}`} />}</h2>
+          <h2 className="flex items-center gap-1.5 text-lg font-semibold text-ink">{title}{info && <InfoTip label={`About ${title}`}>{info}</InfoTip>}</h2>
           {description && <p className="mt-0.5 text-sm text-ink-muted">{description}</p>}
         </div>
         {action}
@@ -84,9 +83,9 @@ function Card({ title, description, info, ai, action, children, className = "" }
 
 // A figure card: tinted icon and label, the value (`extra`: amounts in other currencies), a detail line and, below,
 // optional content (e.g. a progress bar). `size="lg"` for the three money figures. `href` makes it a link.
-function StatCard({ label, value, extra, detail, icon, tint, href, onClick, size = "md", tone, info, ai, children }: {
+function StatCard({ label, value, extra, detail, icon, tint, href, onClick, size = "md", tone, info, children }: {
   label: string; value: string; extra?: string; detail?: ReactNode; icon: ReactNode; tint: Tint; href?: string;
-  onClick?: () => void; size?: "md" | "lg"; tone?: "bad"; info?: ReactNode; ai?: string; children?: ReactNode;
+  onClick?: () => void; size?: "md" | "lg"; tone?: "bad"; info?: ReactNode; children?: ReactNode;
 }) {
   const body = (
     <>
@@ -94,7 +93,6 @@ function StatCard({ label, value, extra, detail, icon, tint, href, onClick, size
         <span aria-hidden className={`flex h-7 w-7 items-center justify-center rounded-md ${TINTS[tint].chip}`}>{icon}</span>
         <span className="min-w-0 flex-1 leading-tight">{label}</span>
         {info && <InfoTip label={`About ${label}`}>{info}</InfoTip>}
-        {ai && <AiCardInsight title={label} question={`The Dashboard card "${label}" shows ${value}${extra ? ` + ${extra}` : ""} for the business I am looking at. ${ai}`} />}
       </div>
       <p className={`tabular mt-3 font-bold tracking-tight ${size === "lg" ? "text-3xl" : "text-2xl"} ${tone === "bad" ? "text-age-red-ink" : "text-neutral-900"}`}>{value}</p>
       {extra && <p className="tabular mt-0.5 text-sm font-semibold text-ink">+ {extra}</p>}
@@ -176,7 +174,6 @@ export default function DashboardPage() {
 
   return (
     <CurrencyContext.Provider value={money.open_sale.currency}>
-      <DashboardInsights>
       {header}
       <div className="space-y-5">
         {attention.length > 0 && (
@@ -192,7 +189,7 @@ export default function DashboardPage() {
           </div>
         )}
 
-        <DashboardInsightsSection />
+        <DashboardAiAnalysisSection />
 
         {/* Money (Dashboard::Money). */}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -203,15 +200,15 @@ export default function DashboardPage() {
               </Alert>
             </div>
           )}
-          <StatCard size="lg" label="Total Open Value (Sale)" ai="Break down the open value: total open quantity, then open value by part (top 5), by PO (top 5) and by latest status." info={<>Value of Deere orders <b>not yet delivered</b>: the Firm and Order rows the Orders page lists as open (latest upload, orders kept from an older Deere file, and manual orders), without a &quot;Delivered to Deere&quot; (Outbound) status. Value = the Qty Deere still lists open × Unit Price ÷ 100 (Deere prices are per 100 pcs), so it equals Pending as per DTP; an order kept from an older Deere file is counted but has no open value. Freight already billed on a SASH Inc invoice is not open, even while Deere&apos;s file still lists it. In the business&apos;s currency (Settings). Forecast is not counted.</>} icon={<BoxIcon size={16} />} tint="violet"
+          <StatCard size="lg" label="Total Open Value (Sale)" info={<>Value of Deere orders <b>not yet delivered</b>: the Firm and Order rows the Orders page lists as open (latest upload, orders kept from an older Deere file, and manual orders), without a &quot;Delivered to Deere&quot; (Outbound) status. Value = the Qty Deere still lists open × Unit Price ÷ 100 (Deere prices are per 100 pcs), so it equals Pending as per DTP; an order kept from an older Deere file is counted but has no open value. Freight already billed on a SASH Inc invoice is not open, even while Deere&apos;s file still lists it. In the business&apos;s currency (Settings). Forecast is not counted.</>} icon={<BoxIcon size={16} />} tint="violet"
                     onClick={() => setFigureSlider({ kind: "lines", figure: "pending_dtp", qtyLabel: "Open Qty", title: "Total Open Value (Sale)", description: "The Qty John Deere still lists open on each order line, at John Deere's price (Admin Settings → Businesses)", icon: <BoxIcon size={18} /> })}
                     value={usd(sale.amount)}
                     detail={ordersText(sale.orders, sale.without_price)} />
-          <StatCard size="lg" label="Total Open Value (Supplier)" ai="Break it down from the vendor POs: quantity still to receive and its value by vendor (top 5), and the 5 oldest vendor POs not received in full." info={<>What vendors <b>still owe</b>: each vendor PO&apos;s quantity not yet received at SASH Faridabad (PO quantity − goods received on Purchase Received) × the vendor&apos;s unit price, whatever the Deere order&apos;s status. POs priced in USD, EUR or GBP are turned into rupees at the exchange rates in Admin Settings → Businesses. A PO without a price is listed with no value (unknown, not counted). GMBH&apos;s 45… POs are left out.</>} icon={<TruckIcon size={16} />} tint="amber"
+          <StatCard size="lg" label="Total Open Value (Supplier)" info={<>What vendors <b>still owe</b>: each vendor PO&apos;s quantity not yet received at SASH Faridabad (PO quantity − goods received on Purchase Received) × the vendor&apos;s unit price, whatever the Deere order&apos;s status. POs priced in USD, EUR or GBP are turned into rupees at the exchange rates in Admin Settings → Businesses. A PO without a price is listed with no value (unknown, not counted). GMBH&apos;s 45… POs are left out.</>} icon={<TruckIcon size={16} />} tint="amber"
                     onClick={() => setFigureSlider({ kind: "supplier", title: "Total Open Value (Supplier)", description: "Vendor POs with quantity still to receive at SASH Faridabad, with the price used for each", icon: <TruckIcon size={18} /> })}
                     value={supplier.by_currency.length ? formatMoney(supplier.in_inr.amount, "INR") : "—"}
                     detail={plural(supplier.orders, "vendor PO")} />
-          <StatCard size="lg" label="YTD Customer Spend with SASH" ai="Break it down: value delivered to Deere by month since 1 April and the top 5 parts by delivered value." info={<>Value of the goods <b>delivered to Deere from 1 April</b> (start of the financial year) to today: DTP on SASH Inc invoices (by invoice date), GMBH by Deere&apos;s Cumulative Receipt Qty (by the day it rose in Deere&apos;s daily file). DTP at the price on the SASH Inc invoice (what was billed), GMBH at Deere&apos;s Unit Price ÷ 100 (the price setting in Admin Settings → Businesses), in the business&apos;s currency (Settings). Freight is not counted. Goods Deere has received but SASH Inc has not invoiced yet are not counted here (they are in Delivered to Deere).</>} icon={<CalendarIcon size={16} />} tint="aqua"
+          <StatCard size="lg" label="YTD Customer Spend with SASH" info={<>Value of the goods <b>delivered to Deere from 1 April</b> (start of the financial year) to today: DTP on SASH Inc invoices (by invoice date), GMBH by Deere&apos;s Cumulative Receipt Qty (by the day it rose in Deere&apos;s daily file). DTP at the price on the SASH Inc invoice (what was billed), GMBH at Deere&apos;s Unit Price ÷ 100 (the price setting in Admin Settings → Businesses), in the business&apos;s currency (Settings). Freight is not counted. Goods Deere has received but SASH Inc has not invoiced yet are not counted here (they are in Delivered to Deere).</>} icon={<CalendarIcon size={16} />} tint="aqua"
                     onClick={() => setFigureSlider({ kind: "ytd", title: "YTD Customer Spend with SASH", description: `Goods delivered to John Deere from ${formatDate(ytd.from)} to ${formatDate(ytd.to)}`, icon: <CalendarIcon size={18} /> })}
                     value={usd(ytd.amount)}
                     detail={`${formatDate(ytd.from)} – ${formatDate(ytd.to)} · ${formatCount(ytd.orders)} ${ytd.orders === 1 ? "delivery" : "deliveries"}${ytd.without_price ? ` · ${formatCount(ytd.without_price)} without a price` : ""}`} />
@@ -219,26 +216,26 @@ export default function DashboardPage() {
 
         {/* Operations (Dashboard::Overview). */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-          <StatCard label="Open orders" ai="Break it down: open orders and quantity by business and by latest status, and the top 5 parts by open quantity." info={<>Firm and Order orders <b>not yet delivered to Deere</b>, counted row by row as the Orders page lists them (each row of a combined order counts, and orders kept from an older Deere file too). The amount is their value.</>} icon={<FileIcon size={16} />} tint="neutral"
+          <StatCard label="Open orders" info={<>Firm and Order orders <b>not yet delivered to Deere</b>, counted row by row as the Orders page lists them (each row of a combined order counts, and orders kept from an older Deere file too). The amount is their value.</>} icon={<FileIcon size={16} />} tint="neutral"
                     onClick={() => setPoSlider({ title: "Open orders", description: "Firm and Order orders not yet delivered to Deere", filters: { type: "Firm,Order" }, icon: <FileIcon size={18} /> , view: "open" })}
                     value={formatCount(kpis.open.count)} detail={`${usd(kpis.open.value, true)} · Firm and Order`} />
-          <StatCard label="Shipping in 30 days" ai="Break it down by week of ship date and by part (top 5), with their quantity and value." info={<>Open orders with a <b>ship date from today to 30 days ahead</b>, and their value. They are listed in Next shipments.</>} icon={<CalendarIcon size={16} />} tint="violet"
+          <StatCard label="Shipping in 30 days" info={<>Open orders with a <b>ship date from today to 30 days ahead</b>, and their value. They are listed in Next shipments.</>} icon={<CalendarIcon size={16} />} tint="violet"
                     onClick={() => setOrdersSlider({ title: "Shipping in 30 days", description: `Open orders due by ${formatDate(addDays(30))}`, filters: { type: "Firm,Order", timing: "next30" }, icon: <CalendarIcon size={18} /> , shipDate: true })}
                     value={formatCount(kpis.due_30.count)} detail={`${usd(kpis.due_30.value, true)} due by ${formatDate(addDays(30))}`} />
-          <StatCard label="Past ship date" ai="List the 10 most overdue (PO, part, ship date, days late, status, vendor PO yes or no) and the late quantity by part." info={<>Orders whose <b>ship date has passed</b> and that are <b>not dispatched yet</b> (still with SASH India or the vendor): the late orders that still need action, and their value. Rows covered by goods sent on an earlier ship date of the same PO line, rows Deere lists at Qty 0 and freight charges are not counted. Dispatched orders are on Orders → Dispatched. A combined order counts by its last ship date. Below, apart: late rows partly sent that still have quantity to dispatch.</>} icon={<AlertIcon size={16} />} tint="dec" tone={kpis.overdue.count ? "bad" : undefined}
+          <StatCard label="Past ship date" info={<>Orders whose <b>ship date has passed</b> and that are <b>not dispatched yet</b> (still with SASH India or the vendor): the late orders that still need action, and their value. Rows covered by goods sent on an earlier ship date of the same PO line, rows Deere lists at Qty 0 and freight charges are not counted. Dispatched orders are on Orders → Dispatched. A combined order counts by its last ship date. Below, apart: late rows partly sent that still have quantity to dispatch.</>} icon={<AlertIcon size={16} />} tint="dec" tone={kpis.overdue.count ? "bad" : undefined}
                     onClick={() => setOrdersSlider({ title: "Past ship date", description: "Late open orders not dispatched yet", filters: { type: "Firm,Order", timing: "overdue", status: "none,received", late: 1 }, icon: <AlertIcon size={18} /> , shipDate: true })}
                     value={formatCount(kpis.overdue.count)} detail={`${usd(kpis.overdue.value, true)} not dispatched yet`
                       + (kpis.overdue_partial?.count ? ` · ${formatCount(kpis.overdue_partial.count)} more partly sent (${formatCount(Number(kpis.overdue_partial.qty))} pcs, ${usd(kpis.overdue_partial.value, true)} still to send)` : "")} />
-          <StatCard label="PO coverage" ai="List the open orders that have no vendor PO yet: how many, their quantity, and the 10 largest, earliest ship date first." info={<>Share of the <b>open order value that already has a vendor PO</b> (Generate PO). A vendor PO covers its order up to its quantity (a PO for half the open quantity covers half the value). Freight is not counted. Below: open orders with a Qty and no PO yet.</>} icon={<CheckIcon size={16} />} tint="aqua"
+          <StatCard label="PO coverage" info={<>Share of the <b>open order value that already has a vendor PO</b> (Generate PO). A vendor PO covers its order up to its quantity (a PO for half the open quantity covers half the value). Freight is not counted. Below: open orders with a Qty and no PO yet.</>} icon={<CheckIcon size={16} />} tint="aqua"
                     onClick={() => setOrdersSlider({ title: "Orders without vendor PO", description: "Open orders without a vendor PO generated yet", filters: { type: "Firm,Order", po: "none" }, icon: <CheckIcon size={18} />, noVendorPo: true })}
                     value={`${kpis.po_coverage.percent.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`}
                     detail={`${plural(kpis.po_coverage.without_po.count, "open order")} without a vendor PO`}>
             <Progress percent={kpis.po_coverage.percent} />
           </StatCard>
-          <StatCard label="Partial outbound" ai="List these orders with ordered, delivered and remaining quantity (the 10 with most remaining)." info={<>Firm and Order orders with <b>part of the quantity delivered to Deere</b>: on SASH Inc invoices or by Deere&apos;s receipts (Cumulative Receipt Qty). The remaining balance is still to deliver.</>} icon={<TruckIcon size={16} />} tint="amber"
+          <StatCard label="Partial outbound" info={<>Firm and Order orders with <b>part of the quantity delivered to Deere</b>: on SASH Inc invoices or by Deere&apos;s receipts (Cumulative Receipt Qty). The remaining balance is still to deliver.</>} icon={<TruckIcon size={16} />} tint="amber"
                     onClick={() => setPoSlider({ title: "Partial outbound", description: "Orders with part of the quantity delivered to Deere", filters: { status: "delivery" }, icon: <TruckIcon size={18} /> , view: "partial" })}
                     value={formatCount(listed.data?.partial_outbound ?? kpis.partial_outbound?.count ?? 0)} detail="Part delivered to Deere, as listed on Orders" />
-          <StatCard label="Outbound (fulfilled)" ai="Break it down: delivered in full this month and last month, and the top 5 parts delivered." info={<>Orders <b>delivered to Deere in full</b>: Outbound mark, fulfilled on SASH Inc invoices, or all that was sent received by Deere (Deere&apos;s Cumulative Receipt Qty), including orders Deere no longer lists. Freight billed on a SASH Inc invoice counts as delivered.</>} icon={<CheckIcon size={16} />} tint="inc"
+          <StatCard label="Outbound (fulfilled)" info={<>Orders <b>delivered to Deere in full</b>: Outbound mark, fulfilled on SASH Inc invoices, or all that was sent received by Deere (Deere&apos;s Cumulative Receipt Qty), including orders Deere no longer lists. Freight billed on a SASH Inc invoice counts as delivered.</>} icon={<CheckIcon size={16} />} tint="inc"
                     onClick={() => setPoSlider({ title: "Outbound (fulfilled)", description: "Orders delivered to Deere in full", filters: { status: "outbound" }, icon: <CheckIcon size={18} /> , view: "outbound" })}
                     value={formatCount(listed.data?.fulfilled ?? kpis.outbound?.count ?? 0)} detail="Delivered to Deere in full: the Orders fulfilled tab" />
         </div>
@@ -247,7 +244,7 @@ export default function DashboardPage() {
 
         <div className="grid gap-5 xl:grid-cols-3">
           <SaleChart points={sale.by_date} />
-          <Card title="Open Value (Supplier) by vendor" ai="for the top 5 vendors, quantity still to receive, its value and their oldest open vendor PO." info={<>Total Open Value (Supplier) split by <b>vendor</b>: one slice per vendor, with its amount and share. Amounts in other currencies are turned into rupees at the exchange rates in Admin Settings → Businesses.</>} description="Vendor POs not yet received at SASH Faridabad">
+          <Card title="Open Value (Supplier) by vendor" info={<>Total Open Value (Supplier) split by <b>vendor</b>: one slice per vendor, with its amount and share. Amounts in other currencies are turned into rupees at the exchange rates in Admin Settings → Businesses.</>} description="Vendor POs not yet received at SASH Faridabad">
             {supplier.by_currency.length === 0 ? <Empty>No open vendor POs.</Empty> : (
               <PieChart centerValue={formatMoney(supplier.in_inr.amount, "INR", true)} centerLabel="Total"
                         items={supplier.by_vendor_inr.map((v) => ({
@@ -268,20 +265,20 @@ export default function DashboardPage() {
         </div>
 
         <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
-          <Card title="Order pipeline" ai="for each status (none, received, dispatched, inbound, partial outbound), the orders and quantity, and the 3 orders waiting longest in it." info={<>Open orders by their <b>latest status</b>: No status → Received (at SASH Faridabad) → Dispatched (from Faridabad) → Inbound (at SASH US) → Partial outbound (part delivered to Deere). Orders delivered to Deere (Outbound) are no longer open.</>} description="Open orders by their latest status">
+          <Card title="Order pipeline" info={<>Open orders by their <b>latest status</b>: No status → Received (at SASH Faridabad) → Dispatched (from Faridabad) → Inbound (at SASH US) → Partial outbound (part delivered to Deere). Orders delivered to Deere (Outbound) are no longer open.</>} description="Open orders by their latest status">
             <Pipeline items={overview.pipeline} onSelect={(status) => setOrdersSlider({ title: `Pipeline: ${STATUS[status].label}`, description: STATUS[status].hint, filters: status === "outbound" ? { status: "outbound" } : { type: "Firm,Order", status: status === "dispatched" ? "dispatch,dispatched" : status }, icon: <TruckIcon size={18} /> })} />
           </Card>
-          <Card title="Ageing since Effective Firm Date" ai="for each age group (90+, 60-89, 30-59, under 30 days since firm_date), the orders and quantity, and the 10 oldest open orders." info={<>Open orders by <b>days since their Effective Firm Date</b>: 90+ red, 60–89 yellow, 30–59 green; under 30 days or no Effective Firm Date grey. The same colours as on the Orders page.</>} description="Open orders by days since their Effective Firm Date">
+          <Card title="Ageing since Effective Firm Date" info={<>Open orders by <b>days since their Effective Firm Date</b>: 90+ red, 60–89 yellow, 30–59 green; under 30 days or no Effective Firm Date grey. The same colours as on the Orders page.</>} description="Open orders by days since their Effective Firm Date">
             <Ageing items={overview.ageing} onSelect={(band) => setOrdersSlider({ title: `Ageing: ${AGE[band].label}`, description: `Open orders aged ${AGE[band].label} since Effective Firm Date`, filters: { type: "Firm,Order", age: band }, icon: <CalendarIcon size={18} /> , firmDate: true })} />
           </Card>
           <OutlookChart points={overview.outlook} />
         </div>
 
         <div className="grid gap-5 xl:grid-cols-2">
-          <Card title="Top parts by open value" ai="for the top 5 parts by open value, their open orders, open quantity, open value and share of the total open value." info={<>The <b>8 parts with the most open value</b>, with their open orders and quantity, and their share of the total open value. Click a part for its details: open orders and vendors.</>} description="Parts with the most Firm and Order value not yet delivered">
+          <Card title="Top parts by open value" info={<>The <b>8 parts with the most open value</b>, with their open orders and quantity, and their share of the total open value. Click a part for its details: open orders and vendors.</>} description="Parts with the most Firm and Order value not yet delivered">
             <TopParts items={overview.top_parts} total={Number(kpis.open.value)} onOpenOrder={setOrder} />
           </Card>
-          <Card title="Next shipments" ai="for the next 10 open orders to ship, their status, whether a vendor PO exists, and which look at risk." info={<>The next <b>8 open orders to ship</b> within 30 days, overdue first, with their status and whether a vendor PO has been generated.</>} description="Open orders shipping in the next 30 days, overdue first"
+          <Card title="Next shipments" info={<>The next <b>8 open orders to ship</b> within 30 days, overdue first, with their status and whether a vendor PO has been generated.</>} description="Open orders shipping in the next 30 days, overdue first"
                 action={<button type="button" onClick={() => setOrdersSlider({ title: "Next shipments", description: "Open orders shipping in the next 30 days, overdue first", filters: { type: "Firm,Order", timing: "overdue,next30" }, icon: <CalendarIcon size={18} /> , shipDate: true })} className="shrink-0 text-sm text-ink-muted hover:text-ink cursor-pointer">All orders →</button>}>
             <Upcoming items={overview.upcoming} onOpenOrder={setOrder} />
           </Card>
@@ -303,7 +300,6 @@ export default function DashboardPage() {
                                  part_number: order.part_number, order_type: order.order_type, ship_date: order.ship_date, qty: order.qty,
                                  image_url: order.image_url, images: order.images } as OrderRow} />
       )}
-      </DashboardInsights>
     </CurrencyContext.Provider>
   );
 }
@@ -322,7 +318,7 @@ function SaleChart({ points }: { points: DateAmount[] }) {
   const overdue = all.find((b) => b.key === "earlier");
   const bars = all.filter((b) => b.key !== "earlier");
   return (
-    <Card title="Open Value (Sale) by ship date" ai="open order value by month of ship date, as the card shows it." className="xl:col-span-2" action={<PeriodToggle value={period} onChange={setPeriod} />}
+    <Card title="Open Value (Sale) by ship date" className="xl:col-span-2" action={<PeriodToggle value={period} onChange={setPeriod} />}
           info={<>Open order value (as in Total Open Value (Sale)) by <b>ship date</b>: this month by week, or the next 6 or 12 months by month. <b>Overdue</b> is the value of open orders whose ship date is before the period shown. Hover the chart for exact amounts.</>}
           description={`Firm and Order orders not yet delivered to Deere, ${ahead(period)}`}>
       {points.length === 0 ? <Empty>No open orders.</Empty> : (
@@ -345,7 +341,7 @@ function OutlookChart({ points }: { points: DashboardOverview["outlook"] }) {
   const [period, setPeriod] = useState<Period>("6m");
   const bars = groupByPeriod(points.map((p) => ({ date: p.date, values: [Number(p.firm), Number(p.forecast)] })), period, { ahead: true, series: 2 });
   return (
-    <Card title="Demand outlook" ai="Firm, Order and Forecast quantity by month for the next 6 months, and the parts with the biggest Forecast." className="lg:col-span-2 xl:col-span-1" action={<PeriodToggle value={period} onChange={setPeriod} />}
+    <Card title="Demand outlook" className="lg:col-span-2 xl:col-span-1" action={<PeriodToggle value={period} onChange={setPeriod} />}
           info={<>Value of Deere&apos;s orders by <b>ship date from this month on</b>: confirmed orders (Firm + Order) and <b>Forecast</b> stacked, including orders already delivered. Shows the demand coming up.</>}
           description={`Confirmed orders and forecast by ship date, ${ahead(period)}`}>
       <TimeChart items={bars} series={[{ label: "Firm + Order", color: SALE_COLOR }, { label: "Forecast", color: FORECAST_COLOR }]}
@@ -360,7 +356,7 @@ function SpendChart({ points, yearStart }: { points: DateAmount[]; yearStart: st
   const [period, setPeriod] = useState<Period>("year");
   const bars = groupByPeriod(points.map((p) => ({ date: p.date, values: [Number(p.amount)] })), period, { yearStart, series: 1 });
   return (
-    <Card title="Customer Spend with SASH" ai="value delivered to Deere by month this financial year, month to month." action={<PeriodToggle value={period} onChange={setPeriod} />}
+    <Card title="Customer Spend with SASH" action={<PeriodToggle value={period} onChange={setPeriod} />}
           info={<>Deere&apos;s Firm and Order order value by <b>ship date</b>: this month by week, the last 6 months, or this financial year by month (adds up to YTD Customer Spend).</>}
           description={`Firm and Order orders by ship date, ${period === "year" ? `financial year from ${formatDate(yearStart)}` : period === "6m" ? "last 6 months" : "this month by week"}`}>
       <TimeChart items={bars} series={[{ label: "Spend", color: SPEND_COLOR }]} format={(v) => usd(v, true)} exact={(v) => usd(v)} />
@@ -821,7 +817,7 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
     );
   });
   return (
-    <Card title="Fulfilment" ai="ordered, dispatched, delivered and still-open quantity of the current orders, and the 5 parts with the most still to deliver." info={<>Totals of every Firm and Order order in the current order data, as the Product and PO summaries count them. Value = Qty × Deere&apos;s Unit Price ÷ 100, by the price setting in Admin Settings → Businesses: the price each order came with, or (Latest price for every order on) Deere&apos;s latest price for every order. Freight is counted only in Pending as per DTP.</>}>
+    <Card title="Fulfilment" info={<>Totals of every Firm and Order order in the current order data, as the Product and PO summaries count them. Value = Qty × Deere&apos;s Unit Price ÷ 100, by the price setting in Admin Settings → Businesses: the price each order came with, or (Latest price for every order on) Deere&apos;s latest price for every order. Freight is counted only in Pending as per DTP.</>}>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {figures.map((fig) => {
           const config = getFilter(fig.key);

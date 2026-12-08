@@ -44,7 +44,7 @@ export function ProductPanel({ productId, canEdit, edit = false, onClose, onSave
         <div className="flex justify-center py-12"><Spinner /></div>
       ) : data && product ? (
         <div className="space-y-4">
-          <PartInsights partNumber={product.part_number} />
+          <PartInsights productId={product.id} partNumber={product.part_number} />
           {product.open_conflicts.length > 0 && <ConflictsNotice product={product} onSaved={changed} />}
           <DiscontinuedNotice product={product} canEdit={canEdit} onSaved={changed} />
           <PartDetails product={product} canEdit={canEdit} edit={edit} onSaved={changed} />

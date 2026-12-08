@@ -20,3 +20,10 @@ jdsn_keep_alive:
   queue: "default"
   active_job: true
   description: "JDSN: keep the saved sign-in alive, every 20 minutes"
+# Daily Dashboard AI analysis (Dashboard::AiSummaryJob).
+dashboard_ai_summary:
+  cron: "30 8 * * * Asia/Kolkata"
+  class: "Dashboard::AiSummaryJob"
+  queue: "default"
+  active_job: true
+  description: "Dashboard AI analysis: regenerate per-business summaries, at 08:30 IST"

@@ -1225,3 +1225,35 @@ export interface AssistantOverview {
   views: string[]; // the data this user's questions can read
   conversations: { id: number; title: string; business: string | null; updated_at: string }[];
 }
+
+export type DashboardAiCardKey = "summary" | "orders" | "ageing" | "vendors" | "recommended";
+export type AiInsightStatus = "pending" | "running" | "done" | "failed";
+
+export interface DashboardAiCard {
+  card: DashboardAiCardKey;
+  title: string;
+  status: AiInsightStatus;
+  summary: string | null;
+  points: {
+    details?: string[];
+    actions?: string[];
+    strengths?: string[];
+    improvements?: string[];
+  };
+  error: string | null;
+  generated_at: string | null;
+}
+
+export interface DashboardAiSummaryResponse {
+  cards: DashboardAiCard[];
+  generated_at: string | null;
+}
+
+export interface PartAiInsightResponse {
+  part_number: string;
+  status: AiInsightStatus;
+  summary: string | null;
+  points: string[];
+  error: string | null;
+  generated_at: string | null;
+}

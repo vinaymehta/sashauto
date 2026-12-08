@@ -83,6 +83,9 @@ export const CheckIcon = (p: IconProps) => (
 export const AlertIcon = (p: IconProps) => (
   <Icon {...p}><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 16h.01" /></Icon>
 );
+export const AlertTriangleIcon = (p: IconProps) => (
+  <Icon {...p}><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" /><path d="M12 9v4" /><path d="M12 17h.01" /></Icon>
+);
 export const ArrowUpDownIcon = (p: IconProps) => (
   <Icon {...p}><path d="m7 4-4 4h3v12h2V8h3zM17 20l4-4h-3V4h-2v12h-3z" fill="currentColor" stroke="none" /></Icon>
 );

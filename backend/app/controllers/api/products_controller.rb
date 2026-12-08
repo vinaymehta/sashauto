@@ -1,5 +1,9 @@
 module Api
   class ProductsController < ApplicationController
+    before_action :require_assistant, only: %i[insight refresh_insight]
+    rate_limit to: 60, within: 1.hour, only: :refresh_insight, store: RATE_LIMIT_STORE, by: -> { current_user.id },
+               with: -> { render_error "Too many AI refresh requests. Try again in a while.", :too_many_requests }
+
     SORTS = {
       "part_number" => "products.part_number", "commodity_type" => "products.commodity_type",
       "source" => "products.source", "moq" => "products.moq", "updated_at" => "products.updated_at",
@@ -187,7 +191,38 @@ module Api
                 type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disposition: "attachment"
     end
 
+    # GET /api/products/:id/insight: cached one-call AI insight; triggers regeneration if missing or stale.
+    def insight
+      product = Product.find(params[:id])
+      record = PartAiInsight.find_by(part_number: product.part_number)
+      if record.nil? || (!record.running? && !record.failed? && record.stale?)
+        record = PartAiInsight.upsert_by!(part_number: product.part_number, &:running!)
+        Ai::PartInsightJob.perform_later(product.part_number)
+      end
+      render json: insight_json(product.part_number, record)
+    end
+
+    # POST /api/products/:id/insight: forces regeneration of this part's AI insight.
+    def refresh_insight
+      product = Product.find(params[:id])
+      record = PartAiInsight.upsert_by!(part_number: product.part_number, &:running!)
+      Ai::PartInsightJob.perform_later(product.part_number)
+      audit("product.insight_refreshed", subject: product, part_number: product.part_number)
+      render json: insight_json(product.part_number, record)
+    end
+
     private
+
+    def insight_json(part_number, record)
+      {
+        part_number: part_number,
+        status: record.status,
+        summary: record.summary,
+        points: Array(record.points),
+        error: record.failed? ? record.error : nil,
+        generated_at: record.generated_at
+      }
+    end
 
     # The Order summary of the business shown, with the `from` / `to` days (an unreadable date is ignored); renders an
     # error and returns nil for "All".

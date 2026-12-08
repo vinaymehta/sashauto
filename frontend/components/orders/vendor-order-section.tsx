@@ -108,6 +108,7 @@ function unitInfo(v: ProductVendor, unit: OrderUnit, fallbackMoq: { sets: string
 function AllocationForm({ state, path, onPlaced }: { state: VendorOrderState; path: string; onPlaced: () => void }) {
   const notify = useToast();
   const [alloc, setAlloc] = useState<Record<number, Allocation>>({});
+  const [showPartNumber, setShowPartNumber] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -163,7 +164,7 @@ function AllocationForm({ state, path, onPlaced }: { state: VendorOrderState; pa
     setBusy(true);
     setError(null);
     try {
-      const res = await api.post<{ warnings: { message: string }[] }>(path, { allocations: allocationsBody() });
+      const res = await api.post<{ warnings: { message: string }[] }>(path, { allocations: allocationsBody(), show_part_number: showPartNumber });
       notify(`${selected.length} PO${selected.length === 1 ? "" : "s"} generated. The PDF${selected.length === 1 ? " is" : "s are"} saved.`);
       if (res.warnings.length) notify(`Below MOQ: ${res.warnings.map((w) => w.message).join(" ")}`, "error");
       onPlaced();
@@ -249,6 +250,12 @@ function AllocationForm({ state, path, onPlaced }: { state: VendorOrderState; pa
         {invalid.length > 0 && <p className="text-xs text-dec">Enter a quantity greater than 0 (up to 3 decimals) for each selected vendor.</p>}
         {!datesSet && <p className="text-xs text-dec">Choose a Vendor Ship Due Date for each selected vendor.</p>}
         {error && <Alert>{error}</Alert>}
+        {/* Whether the JX / Deere Part No. is printed on the generated PO (default shown); saved so Regenerate keeps it. */}
+        <label className="flex items-center gap-2 pt-1 text-xs font-medium text-ink-muted">
+          <input type="checkbox" checked={showPartNumber} onChange={(e) => setShowPartNumber(e.target.checked)}
+                 className="h-4 w-4 accent-[var(--color-accent)]" />
+          Show JX Part Number on the PO
+        </label>
         {/* The button stays on the right: beside the note when there is room, right-aligned under it otherwise. */}
         <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center">
           <span className="min-w-0 flex-1 text-xs text-ink-muted">
@@ -330,11 +337,58 @@ function PlacedOrders({ state, placement, onChanged }: { state: VendorOrderState
                    downloadUrl={`/api/vendor_orders/${viewing.id}/${viewing.kind === "letter" ? "letter" : "pdf"}?download=1`}
                    title={`${viewing.kind === "letter" ? "Intimation Letter" : "Purchase order"} ${viewing.number}`} onClose={() => setViewing(null)} />
       )}
-      <p className="border-b border-neutral-100 bg-neutral-50 px-5 py-2.5 text-xs text-ink-muted">
-        PO generated{placement.placed_by ? ` by ${placement.placed_by}` : ""} on {formatDateTime(placement.placed_at)} · ordered{" "}
-        <span className="tabular font-semibold text-ink">{formatQty(placement.ordered_qty)}</span> of {formatQty(placement.order_qty)} · locked, cannot be edited
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-neutral-50 px-5 py-2.5">
+        <p className="text-xs text-ink-muted">
+          PO generated{placement.placed_by ? ` by ${placement.placed_by}` : ""} on {formatDateTime(placement.placed_at)} · ordered{" "}
+          <span className="tabular font-semibold text-ink">{formatQty(placement.ordered_qty)}</span> of {formatQty(placement.order_qty)} · locked, cannot be edited
+        </p>
+        <DeletePo placement={placement} onChanged={onChanged} />
+      </div>
     </div>
+  );
+}
+
+// Delete PO (admin only), in the placement footer: removes the placement, its vendor orders and their saved PDFs, and
+// frees the quantity to re-order. Hidden once any goods have been received against the PO (the backend refuses it too).
+function DeletePo({ placement, onChanged }: { placement: VendorOrderPlacementInfo; onChanged?: () => void }) {
+  const user = useSession().user;
+  const admin = can(user, "orders", "edit") && user?.role === "admin"; // admin only; the backend enforces it too
+  const notify = useToast();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const received = placement.vendor_orders.some((vo) => vo.goods_received_at != null || Number(vo.received_qty ?? 0) > 0);
+  if (!admin || received) return null;
+  const number = placement.vendor_orders[0]?.number ?? placement.po_number;
+
+  async function remove() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.delete(`/api/vendor_order_placements/${placement.id}`);
+      notify(`PO ${number} deleted. The quantity is free to re-order.`);
+      setConfirming(false);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete the PO.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" onClick={() => { setError(null); setConfirming(true); }}
+              className="text-xs font-medium text-dec hover:underline">
+        Delete PO
+      </button>
+      {confirming && (
+        <ConfirmDialog title={`Delete PO ${number}?`} confirmLabel="Delete PO" busyLabel="Deleting…" busy={busy} error={error}
+                       onConfirm={remove} onCancel={() => setConfirming(false)}>
+          This removes the PO PDF{placement.vendor_orders.length > 1 ? "s" : ""} and frees the quantity to re-order. This cannot be undone.
+        </ConfirmDialog>
+      )}
+    </>
   );
 }
 

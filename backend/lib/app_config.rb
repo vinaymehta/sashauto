@@ -196,7 +196,7 @@ module AppConfig
   end
 
   def ai_max_tokens
-    Integer(env("AI_MAX_TOKENS", "8000"), exception: false) || 8000
+    Integer(env("AI_MAX_TOKENS", "3000"), exception: false) || 3000
   end
 
   # A provider is chosen and has its key (Ollama, run on one's own server, needs none).
