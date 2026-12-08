@@ -348,11 +348,11 @@ function PlacedOrders({ state, placement, onChanged }: { state: VendorOrderState
   );
 }
 
-// Delete PO (admin only), in the placement footer: removes the placement, its vendor orders and their saved PDFs, and
+// Delete PO (Orders edit permission), in the placement footer: removes the placement, its vendor orders and their saved PDFs, and
 // frees the quantity to re-order. Hidden once any goods have been received against the PO (the backend refuses it too).
 function DeletePo({ placement, onChanged }: { placement: VendorOrderPlacementInfo; onChanged?: () => void }) {
   const user = useSession().user;
-  const admin = can(user, "orders", "edit") && user?.role === "admin"; // admin only; the backend enforces it too
+  const admin = can(user, "orders", "edit"); // Orders edit permission (as for generating POs); the backend enforces it too
   const notify = useToast();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);

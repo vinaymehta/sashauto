@@ -164,12 +164,12 @@ module Api
       render json: { data: Serializers.vendor_order(order.reload) }
     end
 
-    # DELETE /api/vendor_order_placements/:id: an admin deletes a placed PO entered by mistake (admin only). The PO's
+    # DELETE /api/vendor_order_placements/:id: a user with Orders edit deletes a placed PO entered by mistake. The PO's
     # vendor orders, their saved PDFs (and Intimation Letters) and the placement are removed; the quantity it ordered is
     # freed to re-order. Refused once any goods have been received against it. Placements are immutable by default: a
     # session flag lets this one path through the database triggers.
     def destroy_placement
-      return render_error("Only an admin can delete a PO.", :forbidden) unless current_user.admin?
+      return render_error("You need Orders edit access to delete a PO.", :forbidden) unless current_user.can?(:orders, :edit)
 
       placement = VendorOrderPlacement.includes(vendor_orders: :receipts).find_by(id: params[:id])
       return render_error("This PO was not found.", :not_found) unless placement
