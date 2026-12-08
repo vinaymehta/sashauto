@@ -48,18 +48,21 @@ module Rfqs
     LARGE_SIDE = 1300 # points: sheets with a side larger than this render at LARGE_DPI (keeps the image a sane size)
     PAD = 2.5 # points of white around each blanked word, so no stroke edge of a letter survives
     NOTICE = /confidential|proprietary|copyright|rights\s+reserved|trade\s+secret|unpublished|©/i
-    BRAND = /\A(?:john|deere|deere's|deere&|essentials|perma-?loc)[[:punct:]]*\z/i
+    # Unimil (Brazil) is a John Deere company: its name and logo come off too.
+    BRAND = /\A(?:john|deere|deere's|deere&|essentials|perma-?loc|unimil)[[:punct:]®]*\z/i
     STANDARD = /\AJD[A-Z]{0,2}(?:-?[A-Z]?\d{1,5}[A-Z]?)?[[:punct:]]*\z/
     STANDARD_CODE = /\A[A-Z]{0,2}-?\d{1,5}[A-Z]?[[:punct:]]*\z/
     DATE = %r{\A(?:\d{1,2}[-/.](?:\d{1,2}|[A-Z]{3})[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[A-Z]{3}\d{2,4})[[:punct:]]*\z}i
     TITLE_LABEL = /\A(?:drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|originator|title|scale|sheet|dwg|release|
                       zone|sym|description|change|doc|date|material|part|rev|revision|qty|size|cage|fscm|weight|finish|appr|unit|units|dr|chk|
-                      app|eng|mfg|sheets|of|no|number)[[:punct:]]*\z/ix
-    REV_HEADER = /\A(?:rev|revision)[[:punct:]]*\z/i
-    REV_COLUMN = /\A(?:date|description|descr|ecn|eco|zone|by|appr|approved)[[:punct:]]*\z/i
+                      app|eng|mfg|sheets|of|no|number|
+                      desenhado|verificado|aprovado|c[óo]digo|descri[çc][ãa]o|revis[ãa]o|nome|data|escala|formato|dimens[ãa]o|peso|folha|
+                      opera[çc][ãa]o|di[ée]dro)[[:punct:]]*\z/ix # the English labels, and the Portuguese of Brazilian (Unimil) drawings
+    REV_HEADER = /\A(?:rev|revision|revis[ãa]o)[[:punct:]]*\z/i
+    REV_COLUMN = /\A(?:date|description|descr|ecn|eco|zone|by|appr|approved|nome|data|descri[çc][ãa]o)[[:punct:]]*\z/i
     # Title-block labels that sit next to a person's name or a date and never appear in engineering notes; the text on the
     # same line and just below (the name/date value) is blanked with the label.
-    PERSON_LABEL = /\A(?:originator|drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|dwg|eng|mfg|appr|released|release)[[:punct:]]*\z/i
+    PERSON_LABEL = /\A(?:originator|drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|dwg|eng|mfg|appr|released|release|desenhado|verificado|aprovado|nome)[[:punct:]]*\z/i
     PREVIEW_COLOURS = { part_number: "blue", brand: "red", notice: "red", standard: "orange", date: "magenta",
                         title_block: "green", revision_table: "purple" }.freeze
 
@@ -151,9 +154,17 @@ module Rfqs
       label = @words.find { |w| w.text.match?(/\AMATERIAL[[:punct:]]*\z/i) && w.box.x0 > @width * 0.55 && w.box.y0 > @height * 0.55 }
       return nil unless label
 
-      value = @words.select do |w|
-        w.box.y0 > label.box.y0 && w.box.y0 < label.box.y1 + 40 && w.box.x0 >= label.box.x0 - 3 && w.box.x0 < label.box.x0 + 200
-      end
+      # The cell ends at the next label to its right on the label's row (Unimil: MATERIAL | DIMENSÃO | PESO).
+      right = @words.select { |w| (w.box.y0 - label.box.y0).abs < 3 && w.box.x0 > label.box.x1 && w.text.match?(TITLE_LABEL) }.map { |w| w.box.x0 }.min
+      right = [ right || Float::INFINITY, label.box.x0 + 200 ].min
+      # … and at the next label under it in its column (Unimil: MATERIAL above CÓDIGO / DESCRIÇÃO), below the value's first
+      # row (the value itself can hold a label word: "MULTI MATERIAL ASSEMBLY SEE NOTES").
+      column = ->(w) { w.box.x0 >= label.box.x0 - 3 && w.box.x0 < right }
+      first_row = @words.select { |w| w.box.y0 > label.box.y1 - 1 && column.(w) && w.box.y0 < label.box.y1 + 40 }.map { |w| w.box.y0 }.min
+      below = first_row && @words.select { |w| w.box.y0 > first_row + 2 && column.(w) && w.text.match?(TITLE_LABEL) && label_only_on_row?(w) }.map { |w| w.box.y0 }.min
+      bottom = [ below || Float::INFINITY, label.box.y1 + 40 ].min
+      value = @words.select { |w| w.box.y0 > label.box.y0 && w.box.y0 < bottom && column.(w) }
+                    .reject { |w| w.text.match?(TITLE_LABEL) && label_only_on_row?(w) } # another cell's caption
       kept = []
       value.each_with_index do |w, i|
         after_standard = i.positive? && value[i - 1].text.match?(STANDARD) && w.text.match?(STANDARD_CODE)
@@ -162,6 +173,11 @@ module Rfqs
         kept << w.text
       end
       kept.join(" ").squish.presence
+    end
+
+    # A label word that is the cell's own caption (alone on its pdftotext line), not a word inside a value.
+    def label_only_on_row?(word)
+      @words.count { |w| w.line == word.line } == 1
     end
 
     def part_number_boxes
@@ -237,8 +253,26 @@ module Rfqs
       # grows above its top label row.
       bottom_labels = bottom_cluster(labels.select { |w| w.box.x0 > @width * 0.65 && w.box.y0 > @height * 0.55 && !view_label?(w) })
       top_row = bottom_labels.map { |w| w.box.y0 }.min
-      bottom = top_row && title_box(bottom_labels, ->(b) { b.y0 >= top_row - 4 && b.x0 > @width * 0.6 }, :bottom)
+      bottom_labels = extend_left(bottom_labels, labels, top_row) if top_row
+      left = [ bottom_labels.map { |w| w.box.x0 }.min.to_f - 6, @width * 0.6 ].min
+      bottom = top_row && title_box(bottom_labels, ->(b) { b.y0 >= top_row - 4 && b.x0 > left }, :bottom)
       [ top, bottom, side_strip ].compact
+    end
+
+    # A title block that starts left of 65 % of the width (Unimil's: its DESENHADO / MATERIAL / CÓDIGO column sits at about
+    # 57 %): the label columns right next to the block's left edge, within its rows, join it. Never left of half the sheet.
+    def extend_left(cluster, labels, top_row)
+      cluster = cluster.dup
+      loop do
+        left = cluster.map { |w| w.box.x0 }.min
+        more = labels.reject { |w| cluster.include?(w) }.select do |w|
+          w.box.x0 > @width * 0.5 && w.box.y0 >= top_row - 4 && w.box.x1 <= left + 2 && left - w.box.x1 < @width * 0.08 && !view_label?(w)
+        end
+        break if more.empty?
+
+        cluster.concat(more)
+      end
+      cluster
     end
 
     # Labels joined into one stack from the lowest one up, while the gap to the next label above is small (a title block's
@@ -294,14 +328,24 @@ module Rfqs
     # The revision table: a line whose words include REV and a column such as DATE / DESCRIPTION / BY, with the rows
     # under it (same columns, close below).
     def revision_tables
-      @words.group_by(&:line).filter_map do |_, line|
+      # Words on one row (same height), not pdftotext's lines: a table's cells are often separate lines (Unimil's).
+      rows = @words.sort_by { |w| w.box.y0 }.chunk_while { |a, b| (b.box.y0 - a.box.y0).abs < 2 }.to_a
+      rows.filter_map do |line|
         texts = line.map(&:text)
         next unless texts.any? { |t| t.match?(REV_HEADER) } && texts.any? { |t| t.match?(REV_COLUMN) }
 
         area = line.map(&:box).reduce(:union)
         row = area.height
+        # Deere's table has its header on top and the rows below; a header in the lower half of the sheet (Unimil's) has
+        # its rows above it, so the table grows upwards too.
+        upwards = area.y0 > @height * 0.5
         loop do
-          below = @words.map(&:box).select { |b| b.y0 >= area.y0 && b.y0 <= area.y1 + row * 1.6 && b.x0 >= area.x0 - row && b.x1 <= area.x1 + row }
+          below = @words.map(&:box).select do |b|
+            in_x = b.x0 >= area.x0 - row && b.x1 <= area.x1 + row
+            down = b.y0 >= area.y0 && b.y0 <= area.y1 + row * 1.6
+            up = upwards && b.y1 <= area.y1 && b.y1 >= area.y0 - row * 1.6
+            in_x && (down || up)
+          end
           grown = below.reduce(area, :union)
           break if grown == area
 
@@ -360,22 +404,18 @@ module Rfqs
     # bottom-right title-block area — the requirement text where given, or a "to be added" skeleton line otherwise. Added
     # whenever the drawing referenced a standard, so the checker always sees what still needs filling. No Deere standard
     # number is written. (`area` is a Box in Prawn's bottom-left origin: y1 is the top, y0 the bottom.)
-    PLACEHOLDER_POINTS = 5
-
     def requirement_notes(doc, area)
       notes = @requirements.map { |r| r[:text].to_s.strip }
       material = @material.present? ? [ "MATERIAL: #{@material}" ] : []
       return if notes.empty? && material.empty?
 
-      @warnings << "A referenced standard has no requirement note yet: download it before handover." if notes.any?(&:blank?)
-      # Points come from the downloaded standards (one standard's note can be several lines). Nothing downloaded yet: a
-      # skeleton of five placeholder points so the checker sees it is still pending.
+      # Points come from the downloaded standards (one standard's note can be several lines). A standard with no usable
+      # note adds nothing (SASH's decision: no placeholder, no warning; its reference is still removed).
       points = notes.flat_map { |t| t.split(/\n+/) }.map { |l| l.strip.sub(/\A\d+[.)]\s*/, "") }.reject(&:blank?)
       # Last check before anything is printed (SOP "Check every drawing": zero hits for DEERE, JOHN, JX, JD, the Deere PN,
       # CONFIDENTIAL …): a point that would bring one back is left off, with a warning.
       unsafe, points = points.partition { |t| unsafe_note?(t) }
       @warnings << "#{unsafe.size} requirement point(s) were left off: they named Deere or a Deere standard. Add the requirement by hand." if unsafe.any?
-      points = [ "[REQUIREMENT TO BE ADDED]" ] * PLACEHOLDER_POINTS if points.empty? && notes.any?
       lines = material + (points.any? ? [ "NOTES (REQUIREMENTS):" ] + points.each_with_index.map { |t, i| "#{i + 1}. #{t}" } : [])
       # A readable size tied to the sheet (not the box, which is tall and would force a tiny shrink_to_fit), to match the
       # drawing's own note lettering.

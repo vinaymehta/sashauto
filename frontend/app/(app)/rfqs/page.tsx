@@ -455,7 +455,8 @@ function syncProblems({ status, busy }: RfqSyncState): SyncProblem[] {
   const out: SyncProblem[] = [];
   if (status.state === "failed") out.push({ key: "sync", title: "The last JDSN sync failed", message: status.error, tone: "error" });
   status.results?.filter((r) => r.status === "failed").forEach((r) => out.push({ key: `list-${r.entity}`, title: `${SHORT[r.entity]}: RFQ list not downloaded`, message: r.message, tone: "error" }));
-  status.details?.filter((d) => d.status !== "read").forEach((d) => out.push({
+  // An RFQ whose every line SASH already answered No Quote shows Deere an empty grid: not a problem, nothing to read.
+  status.details?.filter((d) => d.status !== "read" && !/no quote lines|^No Quote:/.test(d.message ?? "")).forEach((d) => out.push({
     key: `rfq-${d.entity}-${d.rfq_number}`, tone: d.status === "skipped" ? "info" : "error", message: d.message,
     title: `RFQ ${d.rfq_number} (${SHORT[d.entity]}): ${d.status === "skipped" ? "not read this time" : "parts and drawings not read"}`,
   }));
@@ -752,7 +753,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
             </span>
           </header>
           {error && <div className="p-4"><Alert title="Could not load the parts">{error.message}</Alert></div>}
-          {detail?.details_error && <div className="px-5 pt-3"><Alert tone="warning" title="The last read from JDSN had problems"><span className="whitespace-pre-line">{detail.details_error}</span></Alert></div>}
+          {detail?.details_error && <div className="px-5 pt-3"><Alert tone={detail.no_quote ? "info" : "warning"} title={detail.no_quote ? "SASH answered No Quote on this RFQ" : "The last read from JDSN had problems"}><span className="whitespace-pre-line">{detail.details_error}</span></Alert></div>}
           {!detail ? <p className="px-5 py-3 text-sm text-ink-muted">Loading…</p>
             : detail.lines.length === 0 ? (
               <div className="px-5 py-3 text-sm text-ink-muted">

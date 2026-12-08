@@ -1,7 +1,7 @@
 # A Deere drawing of a quote line, downloaded from the quote line pop-up's Attached Files in JDSN (SOP "01 Deere
 # Original"): internal only, reached only by RFQ users through Api::RfqsController#drawing. `sanitised_file` is the cleaned
-# copy (SOP Part F, "03 Sanitised"): made by Rfqs::DrawingSanitiser, checked and approved by a person before a supplier
-# gets it (sanitise_status none -> ready -> approved / rejected).
+# copy (SOP Part F, "03 Sanitised"): made by Rfqs::DrawingSanitiser, goes into the RFQ pack as soon as it is made; a supplier
+# gets it (sanitise_status none -> ready; "approved" / "rejected" only on old rows).
 class RfqDrawing < ApplicationRecord
   SANITISE_STATUSES = %w[none ready approved rejected].freeze
 

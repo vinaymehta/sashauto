@@ -38,9 +38,64 @@ module Rfqs
       # step 8: "copy only the requirement the supplier needs"), so no note.
       return "" if standard.drawing_practice?
 
-      text = call(standard.file.download, code: standard.code)
-      RfqDrawingStandard.where(rfq_standard_id: standard.id).update_all(requirement: text) if text.present?
+      data = standard.file.download
+      text = call(data, code: standard.code)
+      refs = RfqDrawingStandard.where(rfq_standard_id: standard.id)
+      # A steel grade written the JDM way ("JDM 5160H HRS"): the grade itself, with the public equivalents JDM A0's table
+      # lists for it (ASTM A322 5160 …), not the standard's scope.
+      grades, others = refs.partition { |ds| StandardReferences.steel_grade(ds.reference) }
+      grades.each { |ds| ds.update_columns(requirement: grade_note(data, StandardReferences.steel_grade(ds.reference)), updated_at: Time.current) }
+      # A paint call-out ("JDM F11T1X"): the colour and quality class it codes, not the paint standard's scope.
+      paints, others = others.partition { |ds| StandardReferences.paint_callout(ds.reference) }
+      paints.each do |ds|
+        note = paint_note(ds.reference)
+        ds.update_columns(requirement: note, updated_at: Time.current) if note
+      end
+      RfqDrawingStandard.where(id: others.map(&:id)).update_all(requirement: text) if text.present?
       text
+    end
+
+    # "MATERIAL: STEEL GRADE 5160H (EQUIVALENT ASTM A322 5160 / SAE J404 5160)" from JDM A0's equivalents table (rows
+    # "5160   ASTM A322   5160   North America"). Only North American equivalents, at most two.
+    def self.grade_note(pdf_data, grade)
+      base = grade[/\A\d{4}/]
+      text = Dir.mktmpdir("standard") do |dir|
+        path = File.join(dir, "standard.pdf")
+        File.binwrite(path, pdf_data)
+        Open3.capture3("pdftotext", "-layout", path, "-").first
+      end
+      equivalents = text.lines.filter_map do |line|
+        m = line.match(/\A\s*#{base}\s{2,}((?:ASTM|SAE)\s+[A-Z0-9\/]+)\s{2,}(\S+)\s{2,}North America/)
+        "#{m[1]} #{m[2]}" if m
+      end.uniq.first(2)
+      note = "MATERIAL: STEEL GRADE #{grade}"
+      equivalents.any? ? "#{note} (EQUIVALENT #{equivalents.join(' / ')})" : note
+    end
+
+    PAINT_KIND = { "F9" => "PAINT", "F11" => "FINISH PAINT", "F12" => "PRIMER" }.freeze
+
+    # "JDM F11T1X" => "PAINT: FINISH PAINT, LOW GLOSS BLACK, QUALITY CLASS 1 (CLASS REQUIREMENTS MODIFIED OR ADDED: SEE
+    # DRAWING NOTES)". The colour name comes from the colours standard's table (row "F9T   Low Gloss Black   Paint …").
+    # nil when the colour is not in the table or its name is a brand name (… Deere Green): a person writes that note.
+    def self.paint_note(reference)
+      std, colour, klass, modified = StandardReferences.paint_callout(reference)
+      return nil unless std
+
+      colours = RfqStandard.find_by(code: "JDM F9")
+      return nil unless colours&.file&.attached?
+
+      table = Dir.mktmpdir("standard") do |dir|
+        path = File.join(dir, "standard.pdf")
+        File.binwrite(path, colours.file.download)
+        Open3.capture3("pdftotext", "-layout", path, "-").first
+      end
+      name = table.lines.filter_map { |l| l[/\A\s*F9#{colour}\s{2,}(\S.*?)\s{2,}(?:Paint|Primer|Label|Powder|Plastic)/i, 1] }.first
+      return nil if name.blank? || name.match?(/DEERE|JOHN|\bJ[DX]\b|\*/i)
+
+      note = "PAINT: #{[ (PAINT_KIND[std] unless std == "F9"), name.upcase ].compact.join(', ')}"
+      note += ", QUALITY CLASS #{klass}" if klass
+      note += " (CLASS REQUIREMENTS MODIFIED OR ADDED: SEE DRAWING NOTES)" if modified
+      note
     end
 
     def initialize(pdf_data, code = nil)

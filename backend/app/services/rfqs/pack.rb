@@ -10,7 +10,7 @@ module Rfqs
   #     03 Sanitised/                     each sanitised drawing as <SASH PN>_<rev>.pdf (never the Deere PN)
   #
   # The three folders are always there (a directory entry each), empty or not. Sanitised drawings go in whatever their
-  # approval status. A name used twice in a folder gets " (2)", " (3)" … What was left out comes back as notes (what and
+  # status. A name used twice in a folder gets " (2)", " (3)" … What was left out comes back as notes (what and
   # why, by position, no Deere PN) for the caller's README.txt.
   #
   # Reads only: the caller refreshes the SASH PNs first (Rfqs::SashNumbers) when it wants them current.

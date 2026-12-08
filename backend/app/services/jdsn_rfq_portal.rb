@@ -97,6 +97,17 @@ class JdsnRfqPortal < SecurePortal
     end
   end
 
+  # The quote due dates (SOP Part C tracker, "Due Date: quote due date from JDSN"), which the By RFQ dump does not have:
+  # By Part tab → Supplier = the entity (Quote Status Open, as it opens) → Search → Table Options → Excel Download, the
+  # same read-only steps as the dump. { entity => saved file }; an entity whose download failed is left out (logged).
+  def download_due_dates(entities = Rfq::ENTITY_KEYS)
+    entities.each_with_object({}) do |entity, files|
+      files[entity] = download_due_date_file(entity)
+    rescue StandardError => e
+      puts "[jdsn_rfq] #{entity}: due dates download failed (#{e.class}: #{e.message.lines.first&.strip})"
+    end
+  end
+
   # Part B for one RFQ. `comment_on`: quote numbers to post the no-drawing comment on. Returns
   #   { line_items_path:, line_items_error:, lines: [{ quote_number:, fields: { label => value }, attachments: [{ name:, path: } | { name:, error: }],
   #                                                    comment: "posted" | "already" | "has_drawing" | nil, comment_error: }] }
@@ -281,6 +292,19 @@ class JdsnRfqPortal < SecurePortal
     path
   end
 
+  def download_due_date_file(entity)
+    choose_supplier(entity, tab: "By Part")
+    step("Search") { click_text("Search") }
+    step("Table Options") { click_text("Table Options") }
+    path = download_file(DUMP_DIR) { step("Excel Download") { click_text("Excel Download") } }
+    label = entity == "india" ? "SASH India" : "SASH Inc"
+    target = File.join(DUMP_DIR, "JDSN Quote Due Dates - #{label} - #{ist_now.strftime('%Y-%m-%d')}#{File.extname(path).presence || '.xlsx'}")
+    FileUtils.rm_f(target) unless target == path
+    File.rename(path, target)
+    puts "[jdsn_rfq] #{entity}: due dates downloaded #{target} (#{File.size(target)} bytes)"
+    target
+  end
+
   # Back to Quote Search (the Collab Navigation link), By RFQ, the entity, this RFQ Number, Search. Quote Search's
   # session is kept here (it works from #open_quote_search); only when Quote Search refuses the visit is it cleared,
   # and Quote Search opened once more from the Collaboration Main Menu.
@@ -303,9 +327,9 @@ class JdsnRfqPortal < SecurePortal
     step("Search") { click_text("Search") }
   end
 
-  def choose_supplier(entity)
+  def choose_supplier(entity, tab: "By RFQ")
     code = Rfq::ENTITIES.fetch(entity)[:code]
-    step("By RFQ tab") { click_text("By RFQ") }
+    step("#{tab} tab") { click_text(tab) }
     step("Supplier #{code}") do
       select_el = supplier_select(code)
       option = Selenium::WebDriver::Support::Select.new(select_el).options.find { |o| option_label(o).include?(code) }

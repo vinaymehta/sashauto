@@ -10,10 +10,10 @@ module Rfqs
   # * text search finds none of DEERE, JOHN, JX, JD, the Deere PN (or its digits), CONFIDENTIAL, PROPRIETARY, COPYRIGHT;
   # * the PDF metadata is empty;
   # * the SASH PN is on the drawing and the file name is <SASH PN>_<rev>.pdf;
-  # * the sanitiser had no warning (Deere PN not found, no title block, a requirement note missing …).
+  # * the sanitiser had no warning (Deere PN not found, no title block …).
   #
-  # A failed check is added to the drawing's warnings. The result is always "ready" ("Needs check"): the SOP's visual check
-  # (150-200 % zoom, side by side with the original) is a person's, who then approves it for the RFQ pack.
+  # A failed check is added to the drawing's warnings. The result is always "ready": it goes into the RFQ pack
+  # as it is (no approval step; SASH decided to drop it).
   #
   #   Rfqs::SanitiseDrawing.call(drawing, by: user)   # => drawing ("ready")
   class SanitiseDrawing
@@ -37,6 +37,8 @@ module Rfqs
       line = @drawing.rfq_line
       raise Error, "Give this part a SASH PN first, then sanitise." if line.sash_pn.blank?
 
+      data = @drawing.file.download
+
       StandardReferences.link!(@drawing)
       @drawing.drawing_standards.includes(:rfq_standard).each do |ds|
         StandardRequirement.apply!(ds.rfq_standard) if ds.requirement.blank? && ds.rfq_standard&.file&.attached?
@@ -45,8 +47,7 @@ module Rfqs
       requirements = @drawing.drawing_standards.reload.includes(:rfq_standard).reject { |ds| ds.rfq_standard&.drawing_practice? }
                              .map { |ds| { ref: ds.reference, text: ds.requirement } }
 
-      result = DrawingSanitiser.call(@drawing.file.download, deere_pn: line.part_number, sash_pn: line.sash_pn,
-                                                             revision: line.revision, requirements: requirements)
+      result = sanitise_sheets(data, line, requirements)
       warnings = result.report[:warnings] + failed_checks(result, line)
       @drawing.sanitised_file.attach(io: StringIO.new(result.pdf), filename: result.filename, content_type: "application/pdf")
       @drawing.update!(sanitise_status: "ready", sanitise_warnings: warnings, sanitised_filename: result.filename,
@@ -57,6 +58,35 @@ module Rfqs
     end
 
     private
+
+    # DrawingSanitiser cleans one sheet. A drawing of several sheets (612649's 018307.pdf: sheet 2 holds the heat
+    # treatment and its own title block) is split, each sheet cleaned on its own (the requirement notes go on sheet 1
+    # only), and the cleaned sheets joined again: no sheet is lost, every title block is blanked.
+    def sanitise_sheets(data, line, requirements)
+      args = { deere_pn: line.part_number, sash_pn: line.sash_pn, revision: line.revision }
+      Dir.mktmpdir("sheets") do |dir|
+        source = File.join(dir, "drawing.pdf")
+        File.binwrite(source, data)
+        pages = Open3.capture3("pdfinfo", source).first[/^Pages:\s+(\d+)/, 1].to_i
+        return DrawingSanitiser.call(data, **args, requirements: requirements) if pages <= 1
+
+        run("pdfseparate", source, File.join(dir, "sheet-%d.pdf"))
+        results = (1..pages).map do |n|
+          DrawingSanitiser.call(File.binread(File.join(dir, "sheet-#{n}.pdf")), **args, requirements: n == 1 ? requirements : [])
+        end
+        parts = results.each_with_index.map { |r, i| File.join(dir, "clean-#{i + 1}.pdf").tap { |f| File.binwrite(f, r.pdf) } }
+        joined = File.join(dir, "joined.pdf")
+        run("pdfunite", *parts, joined)
+        warnings = results.each_with_index.flat_map { |r, i| r.report[:warnings].map { |w| "Sheet #{i + 1}: #{w}" } }
+        DrawingSanitiser::Result.new(pdf: File.binread(joined), filename: results.first.filename,
+                                     report: results.first.report.merge(warnings: warnings), preview_png: nil)
+      end
+    end
+
+    def run(*command)
+      _out, err, status = Open3.capture3(*command)
+      raise Error, "#{command.first} failed: #{err.lines.first&.strip}" unless status.success?
+    end
 
     def pdf?
       @drawing.file.content_type.to_s.include?("pdf") || @drawing.filename.to_s.downcase.end_with?(".pdf")

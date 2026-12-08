@@ -1057,6 +1057,7 @@ export interface Rfq {
   row_data: Record<string, string | null>; // the dump's row under its own column names
   details_synced_at: string | null; // parts and drawings last read from the RFQ in JDSN (null: not yet)
   details_error: string | null; // what went wrong on that read
+  no_quote: boolean; // SASH answered No Quote on every line in JDSN (details_error says so): nothing to read or prepare
   line_counts: { lines: number; without_drawing: number; requested: number }; // its parts: all, without drawing, comment confirmed or posted
 }
 

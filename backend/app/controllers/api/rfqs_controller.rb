@@ -117,7 +117,7 @@ module Api
     end
 
     # POST /api/rfqs/:id/drawings/:drawing_id/sanitise: cleans the drawing (SOP Part F, Rfqs::DrawingSanitiser) and keeps
-    # the result for a person to check. The part needs its SASH PN first (Part E). A person still approves before handover.
+    # the result (ready for the pack). The part needs its SASH PN first (Part E).
     def sanitise_drawing
       rfq = Rfq.find(params[:id])
       drawing = drawing_of(rfq)
@@ -136,20 +136,6 @@ module Api
 
       send_data drawing.sanitised_file.download, filename: drawing.sanitised_filename.presence || "sanitised.pdf",
                 type: "application/pdf", disposition: params[:inline] == "1" ? "inline" : "attachment"
-    end
-
-    # POST /api/rfqs/:id/drawings/:drawing_id/sanitise_decision { decision: approve | reject }: a person's check before a
-    # supplier gets the drawing (SOP "check every drawing before handover").
-    def sanitise_decision
-      rfq = Rfq.find(params[:id])
-      drawing = drawing_of(rfq)
-      decision = params[:decision].to_s
-      return render_error("Decision is approve or reject.", :unprocessable_content) unless %w[approve reject].include?(decision)
-      return render_error("Sanitise the drawing first.", :unprocessable_content) unless drawing.sanitised_file.attached?
-
-      drawing.update!(sanitise_status: decision == "approve" ? "approved" : "rejected", sanitised_by: current_user, sanitised_at: Time.current)
-      audit("rfq.drawing_#{decision}d", subject: rfq, rfq_number: rfq.rfq_number, part_number: drawing.rfq_line.part_number)
-      render json: { data: detail_json(rfq) }
     end
 
     # GET /api/rfqs/:id/standards/:standard_id: serve the referenced Deere standard PDF for an RFQ drawing's reference
@@ -484,7 +470,7 @@ module Api
         part_category: rfq.part_category, quote_submitted: rfq.quote_submitted, quote_submitted_at: rfq.quote_submitted_at,
         quote_submitted_by: rfq.quote_submitted_by&.name, open: rfq.open, closed_at: rfq.closed_at,
         new: rfq.open && latest_ids.include?(rfq.new_in_dump_id), due_changed: rfq.open && latest_ids.include?(rfq.due_changed_in_dump_id),
-        first_seen_at: rfq.created_at, row_data: rfq.row_data, details_synced_at: rfq.details_synced_at, details_error: rfq.details_error,
+        first_seen_at: rfq.created_at, row_data: rfq.row_data, details_synced_at: rfq.details_synced_at, details_error: rfq.details_error, no_quote: rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE),
         line_counts: @line_counts&.[](rfq.id) || { lines: 0, without_drawing: 0, requested: 0 } }
     end
 

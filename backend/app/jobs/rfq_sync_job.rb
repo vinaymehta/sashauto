@@ -1,17 +1,17 @@
 # The RFQ sync, in one Deere sign-in (JdsnRfqPortal):
 #
-# 1. Part A: the RFQ dump of SASH India and SASH Inc into the RFQ list (Rfqs::DumpImport): new RFQs, changed due dates,
-#    RFQs no longer listed. Left out when only some RFQs were asked for (`only`).
+# 1. Part A: the RFQ dump of SASH India and SASH Inc into the RFQ list (Rfqs::DumpImport): new RFQs, RFQs no longer
+#    listed; then each RFQ's quote due date from the By Part list (Rfqs::DueDates), the dump having none. Left out when only some RFQs were asked for (`only`).
 # 2. Part B: the quote lines and drawings of the RFQs that need them (Rfqs::DetailsImport), all of them, within
-#    DETAILS_BUDGET of time: first the RFQs with a confirmed "no drawing" comment to post, then open RFQs not read
+#    DETAILS_BUDGET of time: first the RFQs with a queued "no drawing" comment to post, then open RFQs not read
 #    yet (SOP: "Do this only for all open RFQs in the dump"). An RFQ already read is read again only when an RFQ user
 #    asks (Read again from JDSN, `only`). With `only`: those RFQs (and any with a comment to post).
 #
 # Run by hand for now: Sync from JDSN on the RFQs page, Get details / Read again from JDSN on an RFQ (`only`), and
-# Confirm and post of a "no drawing" comment. No schedule of its own; with RFQ_IN_DAILY_SYNC=true (.env) it also runs
+# a "no drawing" comment (queued automatically for every part without a drawing, posted by the same run). No schedule of its own; with RFQ_IN_DAILY_SYNC=true (.env) it also runs
 # right after the 08:00 order sync (SecurePortalSyncJob), on the session that sync just signed in with. One Deere
 # sign-in at a time: it takes the order sync's lock (PortalSync); a run that finds it taken fails with a message to try
-# again (a confirmed comment then waits for the next run). When Deere asks for the SMS OTP, the RFQs page and the John
+# again (a queued comment then waits for the next run). When Deere asks for the SMS OTP, the RFQs page and the John
 # Deere sync popup show the OTP box (OtpHandoff). The Deere shop photos and links are not looked up here: only by
 # "Look up images and links" on a working sheet (RfqShopLookupJob).
 class RfqSyncJob < ApplicationJob
@@ -77,7 +77,19 @@ class RfqSyncJob < ApplicationJob
     @results = Rfq::ENTITY_KEYS.map do |entity|
       files[entity] ? import(files[entity], entity) : { entity: entity, status: "failed", message: portal.errors[entity] || "Download failed." }
     end
+    due_dates(portal)
     progress
+  end
+
+  # The quote due dates from the By Part list (the dump has none): a failure here only leaves the dates as they were.
+  def due_dates(portal)
+    portal.download_due_dates(Rfq::ENTITY_KEYS).each do |entity, path|
+      counts = Rfqs::DueDates.call(path: path, entity: entity)
+      result = @results.find { |r| r[:entity] == entity }
+      result&.merge!(due_dates_set: counts[:set], due_changed: result[:due_changed].to_i + counts[:changed])
+    rescue StandardError => e
+      Rails.logger.warn("[jdsn_rfq] #{entity} due dates: #{e.class}: #{e.message.lines.first&.strip}")
+    end
   end
 
   def details(portal, only)
@@ -89,32 +101,36 @@ class RfqSyncJob < ApplicationJob
         next
       end
       progress("Reading RFQ #{rfq.rfq_number} (#{i + 1} of #{targets.size})")
-      queued = rfq.lines.where(comment_status: "queued").pluck(:quote_number)
-      begin
-        Rfqs::DetailsImport.call(rfq, portal.fetch_rfq(rfq.entity, rfq.rfq_number, comment_on: queued))
-        lines = rfq.lines.listed
-        @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "read", lines: lines.count,
-                      drawings: RfqDrawing.where(rfq_line: lines).count, without_drawing: lines.where(drawing_status: "none").count,
-                      comments_posted: rfq.lines.where(quote_number: queued, comment_status: "posted").count, message: rfq.details_error }
-      rescue StandardError => e
-        message = e.message.lines.first&.strip
-        rfq.update_columns(details_error: message.to_s.first(2000), updated_at: Time.current)
-        @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "failed", message: message }
-        Rails.logger.warn("[jdsn_rfq] RFQ #{rfq.rfq_number}: #{e.class}: #{message}")
-      end
+      read_rfq(portal, rfq)
     end
+    post_comments(portal)
     progress
   end
 
-  # The RFQs to read this run, in order (see the class comment).
-  def targets(only)
-    with_comments = Rfq.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
-    return (with_comments + Rfq.where(id: only).order(:due_date).to_a).uniq if only
+  # The "no drawing" comments queued while reading (Rfqs::DetailsImport queues them for every part without a drawing):
+  # each of those RFQs is opened once more and the comments posted. One pass: a posted or failed comment is no longer
+  # queued, so nothing loops.
+  def post_comments(portal)
+    rfqs = Rfq.open.where(id: RfqLine.listed.where(comment_status: "queued").select(:rfq_id)).order(:id).to_a
+    rfqs.each_with_index do |rfq, i|
+      progress("Posting the no-drawing comments on RFQ #{rfq.rfq_number} (#{i + 1} of #{rfqs.size})")
+      @details.reject! { |d| d[:rfq_number] == rfq.rfq_number && d[:entity] == rfq.entity }
+      read_rfq(portal, rfq)
+    end
+  end
 
-    # An RFQ whose Bulk Quote page had no quote line (JdsnRfqPortal::EmptyGrid) is tried once a day only.
-    never = Rfq.open.where(details_synced_at: nil).order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
-    never.reject! { |rfq| rfq.details_error.to_s.include?("no quote lines") && rfq.details_error.include?("checked #{Date.current.iso8601}") }
-    (with_comments + never).uniq
+  def read_rfq(portal, rfq)
+    queued = rfq.lines.where(comment_status: "queued").pluck(:quote_number)
+    Rfqs::DetailsImport.call(rfq, portal.fetch_rfq(rfq.entity, rfq.rfq_number, comment_on: queued))
+    lines = rfq.lines.listed
+    @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "read", lines: lines.count,
+                  drawings: RfqDrawing.where(rfq_line: lines).count, without_drawing: lines.where(drawing_status: "none").count,
+                  comments_posted: rfq.lines.where(quote_number: queued, comment_status: "posted").count, message: rfq.details_error }
+  rescue StandardError => e
+    message = e.message.lines.first&.strip
+    rfq.update_columns(details_error: message.to_s.first(2000), updated_at: Time.current)
+    @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "failed", message: message }
+    Rails.logger.warn("[jdsn_rfq] RFQ #{rfq.rfq_number}: #{e.class}: #{message}")
   end
 
   def progress(step = nil)
