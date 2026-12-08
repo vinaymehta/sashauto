@@ -126,12 +126,14 @@ module Api
       line = drawing.rfq_line
       return render_error("Give this part a SASH PN first (Part E), then sanitise.", :unprocessable_content) if line.sash_pn.blank?
 
-      # Find the Deere standards this drawing references (offline, from its text) and save any requirement notes the user
-      # typed, so the sanitiser can put them back in place of the removed references.
+      # Find the Deere standards this drawing references (offline, from its text). The requirement note is read from the
+      # downloaded standard itself (Rfqs::StandardRequirement) — never typed by hand. A standard not downloaded yet has no
+      # requirement, so the sanitiser writes a placeholder skeleton in its place.
       Rfqs::StandardReferences.link!(drawing)
-      given = params[:requirements].respond_to?(:to_unsafe_h) ? params[:requirements].to_unsafe_h : (params[:requirements] || {})
-      drawing.drawing_standards.each { |ds| ds.update!(requirement: given[ds.id.to_s].to_s) if given.key?(ds.id.to_s) }
-      requirements = drawing.drawing_standards.map { |ds| { ref: ds.reference, text: ds.requirement } }
+      drawing.drawing_standards.includes(:rfq_standard).each do |ds|
+        Rfqs::StandardRequirement.apply!(ds.rfq_standard) if ds.requirement.blank? && ds.rfq_standard&.file&.attached?
+      end
+      requirements = drawing.drawing_standards.reload.map { |ds| { ref: ds.reference, text: ds.requirement } }
 
       result = Rfqs::DrawingSanitiser.call(drawing.file.download, deere_pn: line.part_number, sash_pn: line.sash_pn,
                                            revision: line.revision, requirements: requirements)
@@ -254,6 +256,15 @@ module Api
       rfq = Rfq.find(params[:id])
       RfqShopLookupJob.perform_later(rfq.id, ActiveModel::Type::Boolean.new.cast(params[:all]) == true)
       audit("rfq.shop_lookup_requested", subject: rfq, rfq_number: rfq.rfq_number)
+      render json: { data: { queued: true } }, status: :accepted
+    end
+
+    # POST /api/rfqs/:id/shop_price { all }: fills the online price from the Deere shop (SOP Part D: zip 60191, first
+    # dealer). A headless browser, so slower; `all` re-prices every part, else only parts without a price yet.
+    def shop_price
+      rfq = Rfq.find(params[:id])
+      RfqShopPriceJob.perform_later(rfq.id, ActiveModel::Type::Boolean.new.cast(params[:all]) == true)
+      audit("rfq.shop_price_requested", subject: rfq, rfq_number: rfq.rfq_number)
       render json: { data: { queued: true } }, status: :accepted
     end
 

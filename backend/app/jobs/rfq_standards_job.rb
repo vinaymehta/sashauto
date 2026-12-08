@@ -41,6 +41,9 @@ class RfqStandardsJob < ApplicationJob
     end
     standard.update!(status: found[:status], description: found[:description], published_on: found[:published_on],
                      fetched_at: Time.current, error: nil)
+    # Read the requirement straight out of the downloaded standard and paste it onto the drawings that reference it, so
+    # the sanitiser writes the note without anyone typing it (SOP Part F). Plain text only, never sent to any AI.
+    Rfqs::StandardRequirement.apply!(standard) if standard.file.attached?
     log("#{standard.code}: #{found[:status]}")
   rescue JdsnStandardsPortal::NeedsSignIn
     raise

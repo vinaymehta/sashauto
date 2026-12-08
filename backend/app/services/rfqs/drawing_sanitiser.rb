@@ -302,12 +302,18 @@ module Rfqs
     # bottom-right title-block area — the requirement text where given, or a "to be added" skeleton line otherwise. Added
     # whenever the drawing referenced a standard, so the checker always sees what still needs filling. No Deere standard
     # number is written. (`area` is a Box in Prawn's bottom-left origin: y1 is the top, y0 the bottom.)
+    PLACEHOLDER_POINTS = 5
+
     def requirement_notes(doc, area)
       notes = @requirements.map { |r| r[:text].to_s.strip }
       return if notes.empty?
 
-      @warnings << "A referenced standard has no requirement note yet: add it before handover." if notes.any?(&:blank?)
-      lines = [ "NOTES (REQUIREMENTS):" ] + notes.each_with_index.map { |t, i| t.present? ? "#{i + 1}. #{t}" : "#{i + 1}. [REQUIREMENT TO BE ADDED]" }
+      @warnings << "A referenced standard has no requirement note yet: download it before handover." if notes.any?(&:blank?)
+      # Points come from the downloaded standards (one standard's note can be several lines). Nothing downloaded yet: a
+      # skeleton of five placeholder points so the checker sees it is still pending.
+      points = notes.flat_map { |t| t.split(/\n+/) }.map { |l| l.strip.sub(/\A\d+[.)]\s*/, "") }.reject(&:blank?)
+      points = [ "[REQUIREMENT TO BE ADDED]" ] * PLACEHOLDER_POINTS if points.empty?
+      lines = [ "NOTES (REQUIREMENTS):" ] + points.each_with_index.map { |t, i| "#{i + 1}. #{t}" }
       # A readable size tied to the sheet (not the box, which is tall and would force a tiny shrink_to_fit), to match the
       # drawing's own note lettering.
       size = (@height * 0.012).clamp(11, 16)

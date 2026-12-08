@@ -5,7 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayIst } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
-import { AlertIcon, CalendarIcon, CheckIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { AlertIcon, CalendarIcon, CheckIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, SparkIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
 import { useToast } from "@/components/toast";
@@ -726,9 +726,6 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
   const notify = useToast();
   const [viewing, setViewing] = useState<"original" | "sanitised" | null>(null);
   const [busy, setBusy] = useState(false);
-  // The requirement note typed for each standard the drawing references (put back on the drawing in place of the removed
-  // Deere standard reference). Starts from what is saved.
-  const [reqs, setReqs] = useState<Record<number, string>>(() => Object.fromEntries(drawing.standards.map((s) => [s.id, s.requirement ?? ""])));
   const isPdf = drawing.filename.toLowerCase().endsWith(".pdf");
   const s = drawing.sanitise_status;
   const BADGE: Record<string, { label: string; cls: string }> = {
@@ -751,63 +748,70 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
       setBusy(false);
     }
   }
-  const sanitise = (done: string) => act("sanitise", { requirements: reqs }, done);
-  const link = "text-xs font-medium text-accent hover:underline disabled:opacity-40";
+  // The requirement note is read from the downloaded standard automatically — nothing is typed here.
+  const sanitise = (done: string) => act("sanitise", {}, done);
+  const ghost = "rounded-md px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-40";
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-white shadow-sm">
       {/* File row */}
-      <div className="flex items-center gap-2 border-b border-neutral-100 px-3 py-2">
-        <FileIcon size={15} className="shrink-0 text-ink-faint" />
-        <a href={`/api/rfqs/${rfqId}/drawings/${drawing.id}`} className="min-w-0 flex-1 truncate text-sm font-medium text-ink hover:text-accent hover:underline" title={`Download ${drawing.filename}`}>
+      <div className="flex items-center gap-2.5 border-b border-neutral-100 bg-subtle/40 px-3 py-2.5">
+        <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white text-ink-faint shadow-sm"><FileIcon size={16} /></span>
+        <a href={`/api/rfqs/${rfqId}/drawings/${drawing.id}`} className="min-w-0 flex-1 truncate text-sm font-semibold text-ink hover:text-accent hover:underline" title={`Download ${drawing.filename}`}>
           {drawing.filename}
         </a>
-        {size && <span className="shrink-0 text-2xs text-ink-faint">{size}</span>}
-        {isPdf && <button type="button" onClick={() => setViewing("original")} className={`${link} shrink-0`}>View</button>}
+        {size && <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-2xs font-medium text-ink-faint shadow-sm">{size}</span>}
+        {isPdf && <button type="button" onClick={() => setViewing("original")} className={`${ghost} shrink-0`}>View</button>}
       </div>
 
       {isPdf && (
-        <div className="px-3 py-2">
+        <div className="space-y-2.5 px-3 py-2.5">
           {/* Status + actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-semibold ${BADGE[s].cls}`}>{BADGE[s].label}</span>
+            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-2xs font-semibold ${BADGE[s].cls}`}>{BADGE[s].label}</span>
             {busy && <Spinner className="h-3.5 w-3.5" />}
-            <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
-              {(s === "ready" || s === "approved") && <button type="button" onClick={() => setViewing("sanitised")} className={link}>View cleaned</button>}
-              {(s === "none" || s === "rejected") && <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised. Check it, then approve.")} className={link}>{s === "rejected" ? "Sanitise again" : "Sanitise"}</button>}
+            <span className="ml-auto flex flex-wrap items-center gap-1.5">
+              {(s === "ready" || s === "approved") && <button type="button" onClick={() => setViewing("sanitised")} className={ghost}>View cleaned</button>}
+              {(s === "none" || s === "rejected") && <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised. Check it, then approve.")} className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90 disabled:opacity-40"><SparkIcon size={13} />{s === "rejected" ? "Sanitise again" : "Sanitise"}</button>}
               {s === "ready" && <>
-                <button type="button" disabled={busy} onClick={() => sanitise("Re-sanitised.")} className="text-xs text-ink-muted hover:text-accent disabled:opacity-40">Re-sanitise</button>
-                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Rejected.")} className="text-xs font-medium text-dec hover:underline disabled:opacity-40">Reject</button>
-                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "approve" }, "Approved for the supplier.")} className="inline-flex items-center gap-1 rounded-md bg-inc px-2.5 py-1 text-xs font-semibold text-white hover:bg-inc/90 disabled:opacity-40"><CheckIcon size={13} />Approve</button>
+                <button type="button" disabled={busy} onClick={() => sanitise("Re-sanitised.")} className={ghost}>Re-sanitise</button>
+                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Rejected.")} className="rounded-md px-2 py-1 text-xs font-medium text-dec transition-colors hover:bg-dec-bg disabled:opacity-40">Reject</button>
+                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "approve" }, "Approved for the supplier.")} className="inline-flex items-center gap-1 rounded-md bg-inc px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-inc/90 disabled:opacity-40"><CheckIcon size={13} />Approve</button>
               </>}
-              {s === "approved" && <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Approval taken back.")} className="text-xs text-ink-muted hover:text-dec disabled:opacity-40">Take back</button>}
+              {s === "approved" && <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Approval taken back.")} className={ghost}>Take back</button>}
             </span>
           </div>
           {drawing.sanitise_warnings.length > 0 && (
-            <ul className="mt-2 space-y-0.5 rounded-md bg-tint-amber/40 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
+            <ul className="space-y-0.5 rounded-md border border-tint-amber bg-tint-amber/30 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
               {drawing.sanitise_warnings.map((w, i) => <li key={i} className="flex gap-1"><AlertIcon size={12} className="mt-px shrink-0" />{w}</li>)}
             </ul>
           )}
 
-          {/* Deere standards → requirement notes */}
+          {/* Deere standards → requirement notes (filled automatically from the downloaded standard) */}
           {drawing.standards.length > 0 && (s === "none" || s === "ready" || s === "rejected") && (
-            <div className="mt-2.5 rounded-md border border-line bg-subtle p-2.5">
+            <div className="rounded-md border border-line bg-subtle/60 p-3">
               <p className="text-2xs font-semibold uppercase tracking-wider text-ink-muted">Deere standards referenced</p>
-              <p className="mt-0.5 text-2xs text-ink-faint">The reference is removed from the drawing. Open the standard, copy only the requirement the supplier needs, and paste it here — it is added as a plain note (no Deere standard number).</p>
-              <div className="mt-2 space-y-2">
-                {drawing.standards.map((st) => (
-                  <div key={st.id}>
-                    <div className="mb-0.5 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center rounded bg-neutral-200/70 px-1.5 py-0.5 text-2xs font-semibold text-ink">{st.reference}</span>
-                      <a href={`/api/rfqs/${rfqId}/standards/${st.id}?inline=1`} target="_blank" rel="noopener" className="text-2xs font-medium text-accent hover:underline" title="Open the standard PDF to copy the requirement from (once it is downloaded from JDSN)">View standard</a>
+              <p className="mt-0.5 text-2xs text-ink-faint">The reference is removed from the drawing. The requirement note is read automatically from the standard (downloaded from JDSN) and added as a plain note — no Deere standard number.</p>
+              <div className="mt-2.5 space-y-2">
+                {drawing.standards.map((st) => {
+                  const points = (st.requirement ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+                  return (
+                    <div key={st.id} className="rounded-md border border-line bg-white p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center rounded bg-neutral-200/70 px-1.5 py-0.5 text-2xs font-semibold text-ink">{st.reference}</span>
+                        <a href={`/api/rfqs/${rfqId}/standards/${st.id}?inline=1`} target="_blank" rel="noopener" className="text-2xs font-medium text-accent hover:underline" title="Open the downloaded standard PDF">View standard</a>
+                      </div>
+                      {points.length > 0 ? (
+                        <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-xs text-ink">
+                          {points.map((p, i) => <li key={i}>{p}</li>)}
+                        </ol>
+                      ) : (
+                        <p className="mt-1.5 text-xs italic text-ink-faint">Requirement will be filled automatically from the standards download (pending).</p>
+                      )}
                     </div>
-                    <textarea value={reqs[st.id] ?? ""} rows={2} onChange={(e) => setReqs((r) => ({ ...r, [st.id]: e.target.value }))}
-                              placeholder="e.g. Material: low-carbon steel, 200–250 HV; finish per note"
-                              className="w-full rounded-md border border-line bg-white px-2 py-1.5 text-xs focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20" />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
-              <p className="mt-1.5 text-2xs text-ink-faint">Left blank, the cleaned drawing shows “[REQUIREMENT TO BE ADDED]”. Click Sanitise to apply.</p>
             </div>
           )}
         </div>

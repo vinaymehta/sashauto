@@ -37,6 +37,7 @@ export default function RfqWorkingSheetPage() {
   const [pricing, setPricing] = useState<RfqLine | null>(null);
   const [numbering, setNumbering] = useState<RfqLine | null>(null);
   const [looking, setLooking] = useState(false);
+  const [pricingUp, setPricingUp] = useState(false);
 
   async function save(line: RfqLine, body: object, done?: string) {
     try {
@@ -63,6 +64,19 @@ export default function RfqWorkingSheetPage() {
     }
   }
 
+  async function lookUpPrices() {
+    setPricingUp(true);
+    try {
+      await api.post(`/api/rfqs/${id}/shop_price`, { all: true });
+      notify("Looking up prices on the Deere shop (zip 60191, first dealer). This uses a browser and takes a few seconds per part: refresh in a moment.");
+      setTimeout(reload, 15000);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not start the price lookup.", "error");
+    } finally {
+      setPricingUp(false);
+    }
+  }
+
   if (error) {
     return (<>
       <BackLink />
@@ -80,6 +94,9 @@ export default function RfqWorkingSheetPage() {
                   actions={rfq && <>
                     <Button onClick={lookUp} disabled={looking || rfq.lines.length === 0} title="Deere shop link, description and photo of every part">
                       <RefreshIcon size={15} className="text-ink-muted" />Look up images and links
+                    </Button>
+                    <Button onClick={lookUpPrices} disabled={pricingUp || rfq.lines.length === 0} title="Online price of every part from the Deere shop (zip 60191, first dealer). Uses a browser, so slower.">
+                      <RefreshIcon size={15} className="text-ink-muted" />Look up prices
                     </Button>
                     <a href={`/api/rfqs/${id}/working_sheet`}
                        className="inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-base font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-accent-hover">

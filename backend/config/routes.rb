@@ -165,6 +165,7 @@ Rails.application.routes.draw do
         patch "lines/:line_id", action: :update_line, as: :line
         get "lines/:line_id/image", action: :line_image, as: :line_image
         post :shop_lookup
+        post :shop_price
         get :working_sheet
       end
       collection do
