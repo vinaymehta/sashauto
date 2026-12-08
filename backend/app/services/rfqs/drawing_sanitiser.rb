@@ -68,7 +68,7 @@ module Rfqs
     end
 
     def initialize(pdf_data, deere_pn:, sash_pn:, revision: nil, preview: false, requirements: nil)
-      raise Error, "No SASH PN for this part yet: give it one first (SOP Part E)." if sash_pn.blank?
+      raise Error, "No SASH PN for this part yet: give it one first." if sash_pn.blank?
 
       @pdf_data = pdf_data
       @deere_pn = normal(deere_pn)

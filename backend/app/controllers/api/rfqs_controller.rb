@@ -187,7 +187,7 @@ module Api
     # so a part added to Products since takes its SASH PN there), Deere shop columns, online price and SASH's columns.
     def sheet
       rfq = Rfq.find(params[:id])
-      Rfqs::SashNumbers.call(rfq.lines.listed.to_a)
+      refresh_sash_numbers(rfq)
       render json: { data: detail_json(rfq), commodities: RfqCommodity.order(:letter).map { |c| { letter: c.letter, name: c.name } } }
     end
 
@@ -271,55 +271,33 @@ module Api
     # GET /api/rfqs/:id/working_sheet: "RFQ <number> Working Sheet.xlsx" (internal: Deere PN and SASH PN side by side).
     def working_sheet
       rfq = Rfq.find(params[:id])
-      Rfqs::SashNumbers.call(rfq.lines.listed.to_a)
+      refresh_sash_numbers(rfq)
       audit("rfq.working_sheet_downloaded", subject: rfq, rfq_number: rfq.rfq_number)
       send_data Rfqs::WorkingSheetExport.call(rfq), filename: "RFQ #{rfq.rfq_number} Working Sheet.xlsx",
                                                      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disposition: "attachment"
     end
 
-    # GET /api/rfqs/:id/pack: the RFQ pack for procurement (SOP Section 0, item 6): "RFQ <n> Pack.zip" with the working
-    # sheet and, in "03 Sanitised", every drawing a person approved (<SASH PN>_<rev>.pdf), plus "Open points.txt" listing
-    # the parts left out (no drawing, not sanitised or not approved yet). Never a Deere original or standard. Internal:
-    # the working sheet holds Deere PN and SASH PN side by side.
+    # GET /api/rfqs/:id/pack: "RFQ <n>.zip", the SOP's whole folder tree (Part C; Rfqs::FolderExport) with only this RFQ
+    # under "John Deere (JDSN)": the Master Working (every open RFQ), both entities' latest dumps, and the RFQ's folder
+    # (Quote Line Items, Working Sheet, 01 Deere Original, 02 JD Standards, 03 Sanitised as <SASH PN>_<rev>.pdf), with a
+    # README.txt naming what was left out. Internal: it holds the Deere originals and standards.
     def pack
-      require "zip"
       rfq = Rfq.find(params[:id])
-      lines = rfq.lines.listed.order(:quote_number).includes(drawings: { sanitised_file_attachment: :blob }).to_a
-      Rfqs::SashNumbers.call(lines)
-      open_points = []
-      zip = Zip::OutputStream.write_buffer do |out|
-        out.put_next_entry("RFQ #{rfq.rfq_number} Working Sheet.xlsx")
-        out.write(Rfqs::WorkingSheetExport.call(rfq))
-        lines.each do |line|
-          name = line.sash_pn.presence || "quote #{line.quote_number}"
-          drawings = line.drawings.to_a
-          # SOP section 8, "Stop and ask SASH when": no commodity letter, no drawing, a standard not on JDSN or withdrawn.
-          open_points << "#{name}: no SASH PN yet (#{line.sash_pn_note.presence || 'no commodity letter fits'})" if line.sash_pn.blank?
-          open_points << "#{name}: no drawing on JDSN" if drawings.empty?
-          drawings.each do |drawing|
-            drawing.drawing_standards.includes(:rfq_standard).each do |ds|
-              st = ds.rfq_standard
-              next if st.nil? || st.drawing_practice?
-
-              if st.status.in?(%w[not_found withdrawn failed])
-                open_points << "#{name}: a referenced standard is #{st.status.tr('_', ' ')} on JDSN Engineering Standards: ask SASH"
-              elsif ds.requirement.blank?
-                open_points << "#{name}: a referenced standard has no requirement note yet: write it (Edit note) and sanitise again"
-              end
-            end
-            if drawing.sanitise_status == "approved" && drawing.sanitised_file.attached?
-              out.put_next_entry("03 Sanitised/#{drawing.sanitised_filename}")
-              out.write(drawing.sanitised_file.download)
-            else
-              open_points << "#{name}: drawing #{drawing.sanitise_status == 'none' ? 'not sanitised yet' : drawing.sanitise_status == 'ready' ? 'sanitised, waiting for approval' : 'rejected'}"
-            end
-          end
-        end
-        out.put_next_entry("Open points.txt")
-        out.write(open_points.any? ? open_points.join("\n") + "\n" : "None: every part has an approved sanitised drawing.\n")
-      end
+      refresh_sash_numbers(rfq)
+      file = Rfqs::FolderExport.tempfile([ rfq ])
       audit("rfq.pack_downloaded", subject: rfq, rfq_number: rfq.rfq_number)
-      send_data zip.string, filename: "RFQ #{rfq.rfq_number} Pack.zip", type: "application/zip", disposition: "attachment"
+      send_zip(file, "#{Rfqs::Pack.root_name(rfq)}.zip")
+    end
+
+    # GET /api/rfqs/folder { entity }: "RFQs <date>.zip", the same tree with a folder for every open RFQ (of the entity
+    # given, india or inc; the Master Working still lists every open RFQ).
+    def folder
+      entity = Rfq::ENTITY_KEYS.include?(params[:entity]) ? params[:entity] : nil
+      rfqs = (entity ? Rfq.open.where(entity: entity) : Rfq.open).to_a
+      refresh_sash_numbers(rfqs)
+      file = Rfqs::FolderExport.tempfile(rfqs)
+      audit("rfq.folder_downloaded", entity: entity, rfqs: rfqs.size)
+      send_zip(file, "RFQs #{request_today.iso8601}.zip")
     end
 
     # PATCH /api/rfqs/:id { part_category, quote_submitted }: SASH's own tracker columns.
@@ -392,6 +370,42 @@ module Api
     # A standard reference (RfqDrawingStandard) on one of this RFQ's drawings.
     def drawing_standard_of(rfq)
       RfqDrawingStandard.joins(rfq_drawing: :rfq_line).where(rfq_lines: { rfq_id: rfq.id }).find(params[:standard_id])
+    end
+
+    # The SASH PNs worked out again (a part added to Products since takes its SASH PN there) before a sheet or pack: of
+    # one RFQ or several.
+    def refresh_sash_numbers(rfqs)
+      Rfqs::SashNumbers.call(RfqLine.listed.where(rfq_id: Array(rfqs).map(&:id)).to_a)
+    end
+
+    # Sends a ZIP built in a Tempfile in chunks, then deletes the file (TempfileBody), so a large one is never held in
+    # memory whole.
+    def send_zip(file, filename)
+      send_file_headers!(type: "application/zip", disposition: "attachment", filename: filename)
+      response.headers["Content-Length"] = file.size.to_s
+      self.response_body = TempfileBody.new(file)
+    rescue StandardError
+      file.close!
+      raise
+    end
+
+    # A Rack body streaming a Tempfile in 64 KB chunks and deleting it once the response is done (Rack calls close). No
+    # to_path on purpose: Rack::Sendfile would hand the path to the web server after the file is gone.
+    class TempfileBody
+      def initialize(file)
+        @file = file
+      end
+
+      def each
+        @file.rewind
+        while (chunk = @file.read(64.kilobytes))
+          yield chunk
+        end
+      end
+
+      def close
+        @file.close!
+      end
     end
 
     def drawing_of(rfq)

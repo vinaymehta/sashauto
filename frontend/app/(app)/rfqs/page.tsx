@@ -1,20 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayIst } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
-import { AlertIcon, CalendarIcon, CheckIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, SparkIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, SparkIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
 import { useToast } from "@/components/toast";
 import { useApi, useDebounced } from "@/components/use-api";
 import { useListQuery } from "@/components/use-list-query";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
+import { Dropdown } from "@/components/orders/orders-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState, Spinner } from "@/components/ui/feedback";
-import { Select } from "@/components/ui/field";
+import { FilterChips, FilterMenu, type FilterGroup, type FilterValues } from "@/components/ui/filter-menu";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
 import { ListToolbar } from "@/components/ui/list-toolbar";
 import { PageHeader, Panel } from "@/components/ui/panel";
 import { PdfViewer } from "@/components/ui/pdf-viewer";
@@ -30,28 +33,79 @@ const ENTITIES: { key: RfqEntity; label: string; short: string; code: string }[]
   { key: "inc", label: "SASH Autotech Inc (US)", short: "Inc (US)", code: "0000383803" },
 ];
 const SHORT: Record<RfqEntity, string> = { india: "SASH India", inc: "SASH Inc" };
-const FLAG_LABEL: Record<string, string> = {
-  new: "New in the latest dump", due_changed: "Due date changed", due_soon: "Due in 7 days, not submitted", not_submitted: "Quote not submitted",
-  no_drawing: "A part without drawing", no_details: "Parts not read from JDSN yet",
-};
 const dash = <span className="text-ink-faint">—</span>;
 const SYNC_POLL_MS = 5000;
 
+// The columns of the RFQ table (Columns chooses and orders them per user); `width`: the column's width in the table.
+type RfqColumn = ColumnDef & { width?: string };
+const RFQ_COLUMNS: RfqColumn[] = [
+  { key: "entity", label: "Entity", sort: "entity", width: "w-32" },
+  { key: "rfq_number", label: "RFQ No.", sort: "rfq_number", width: "w-32" },
+  { key: "description", label: "Description" },
+  { key: "parts", label: "Parts", width: "w-36" },
+  { key: "part_category", label: "Part category", sort: "part_category", width: "w-44" },
+  { key: "due_date", label: "Due date", sort: "due_date", width: "w-36" },
+  { key: "quote_submitted", label: "Quote submitted", width: "w-44" },
+];
+
+// The list filters. Status is applied by the server (it chooses the RFQs loaded); the others pick from the RFQs loaded.
+// Part category lists the categories in use (a value is "c:" + the category, encoded, so a comma in it is safe).
+function rfqFilters(categories: string[]): FilterGroup[] {
+  return [
+    { section: "RFQ list", key: "status", label: "Status", defaultValue: "open", options: [
+      { value: "open", label: "Open in JDSN" }, { value: "closed", label: "No longer listed" }, { value: "all", label: "All" },
+    ] },
+    { section: "RFQ list", key: "change", label: "Latest dump", options: [{ value: "new", label: "New in the latest dump" }, { value: "due_changed", label: "Due date changed" }] },
+    { section: "Quote", key: "due", label: "Due date", options: [{ value: "soon", label: "Due in 7 days" }, { value: "overdue", label: "Past due, not submitted" }] },
+    { section: "Quote", key: "submitted", label: "Quote submitted", options: [{ value: "yes", label: "Submitted" }, { value: "no", label: "Not submitted" }] },
+    { section: "Parts", key: "category", label: "Part category", options: [
+      { value: "none", label: "No category" }, ...categories.map((c) => ({ value: `c:${encodeURIComponent(c)}`, label: c })),
+    ] },
+    { section: "Parts", key: "drawing", label: "Drawing", options: [
+      { value: "has", label: "All drawings in" }, { value: "missing", label: "A part without drawing" }, { value: "not_read", label: "Drawings not read yet" },
+    ] },
+  ];
+}
+const PICK_FILTERS = ["change", "due", "submitted", "category", "drawing"];
+
+const addDays = (day: string, n: number) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+// Does an RFQ pass the filters that pick from the loaded list? Several options of one filter: any of them; several
+// filters: all of them. Due in 7 days: today to 7 days on, as the "Due in 7 days" card counts.
+function matches(rfq: Rfq, f: FilterValues, today: string): boolean {
+  const test = (key: string, ok: (value: string) => boolean) => {
+    const values = f[key] ? f[key].split(",").filter(Boolean) : [];
+    return values.length === 0 || values.some(ok);
+  };
+  return test("change", (v) => (v === "new" ? rfq.new : rfq.due_changed))
+    && test("due", (v) => !!rfq.due_date && (v === "soon" ? rfq.due_date >= today && rfq.due_date <= addDays(today, 7)
+      : rfq.due_date < today && !rfq.quote_submitted && rfq.open))
+    && test("submitted", (v) => rfq.quote_submitted === (v === "yes"))
+    && test("category", (v) => (v === "none" ? !rfq.part_category?.trim() : rfq.part_category?.trim() === decodeURIComponent(v.slice(2))))
+    && test("drawing", (v) => (v === "not_read" ? !rfq.details_synced_at
+      : !!rfq.details_synced_at && (v === "missing" ? rfq.line_counts.without_drawing > 0 : rfq.line_counts.without_drawing === 0)));
+}
+
 // RFQs (SOP "JDSN RFQ Download, RFQ Preparation and Drawing Sanitisation", Part A and the tracker of Part C): every open
 // John Deere RFQ of SASH India and SASH Inc from the JDSN RFQ dumps, with Entity, RFQ No., Part Category, Due Date and
-// Quote Submitted. RFQs new in the latest dump and changed due dates are highlighted. Sync from JDSN downloads both
-// dumps (the RFQ sync, run by hand for now); Upload RFQ dump reads one downloaded by hand. Only users with RFQ access
-// see this page (the menu hides it and the server refuses everyone else).
+// Quote Submitted. RFQs new in the latest dump and changed due dates are highlighted. The Entity dropdown shows one
+// entity or both; Filter and Columns work as on the other tables. Sync from JDSN downloads both dumps (the RFQ sync, run
+// by hand for now); Upload RFQ dump reads one downloaded by hand. Only users with RFQ access see this page (the menu
+// hides it and the server refuses everyone else).
 export default function RfqsPage() {
   const notify = useToast();
   const list = useListQuery({}, 100, { key: "due_date", direction: "asc" });
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
-  const entity = list.filters.entity ?? "";
-  const status = list.filters.status ?? "open";
-  const flag = list.filters.flag ?? "";
+  const [entity, setEntity] = useState<RfqEntity | "">("");
+  const status = list.filters.status || "open";
+  const today = todayIst();
   const { data, error, loading, reload } = useApi<RfqsPage>("/api/rfqs", {
-    entity, status, flag, q, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage, today: todayIst(),
+    entity, status, q, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage, today,
   });
   const [uploading, setUploading] = useState(false);
   const [letters, setLetters] = useState(false);
@@ -60,6 +114,8 @@ export default function RfqsPage() {
   // The RFQ list, or what went wrong in the last JDSN sync (its own tab, so the list is not pushed down).
   const [tab, setTab] = useState<"rfqs" | "problems">("rfqs");
   const problems = syncProblems(sync);
+  const columns = useTableColumns("rfqs", RFQ_COLUMNS);
+  const sortProps = { sort: list.sort, direction: list.direction, onSort: list.toggleSort };
 
   async function save(rfq: Rfq, body: Partial<Pick<Rfq, "part_category" | "quote_submitted">>, done: string) {
     try {
@@ -73,27 +129,27 @@ export default function RfqsPage() {
   }
 
   const counts = data?.meta.counts;
-  // Which chip of the status bar matches the filters now (it is highlighted).
-  const barKind: BarKind | null = status === "closed" && !flag ? "closed" : status !== "open" ? null
-    : flag === "new" || flag === "due_changed" ? flag : !flag && !q ? "all" : null;
-  const filtered = !!(q || flag || entity || status !== "open");
+  const categories = [...new Set((data?.data ?? []).flatMap((r) => r.part_category?.trim() || []))].sort((a, b) => a.localeCompare(b));
+  const filters = rfqFilters(categories);
+  const picking = PICK_FILTERS.some((k) => list.filters[k]);
+  const rows = data ? (picking ? data.data.filter((r) => matches(r, list.filters, today)) : data.data) : [];
+  const filtered = !!(q || entity || picking || status !== "open");
+  const clearAll = () => { list.clearFilters(); setSearch(""); };
+  // A KPI card shows its RFQs: the open list with only that card's filters.
+  const show = (picked: FilterValues) => {
+    list.clearFilters();
+    Object.entries(picked).forEach(([k, v]) => list.setFilter(k, v));
+    setTab("rfqs");
+  };
   return (
     <>
-      <PageHeader title="RFQs" description="Open John Deere RFQs of SASH India and SASH Inc, from the JDSN RFQ list."
+      <PageHeader title="RFQs"
                   actions={<>
-                    <Button onClick={() => setLetters(true)} title="The letters new SASH part numbers are built with">Commodity letters</Button>
-                    <Button onClick={() => setUploading(true)}><UploadIcon size={15} className="text-ink-muted" />Upload RFQ dump</Button>
+                    <EntityPicker value={entity} dumps={data?.dumps} onChange={(e) => { setEntity(e); list.resetPage(); }} />
+                    <RfqActions entity={entity} onLetters={() => setLetters(true)} onUpload={() => setUploading(true)} />
                     <SyncButton sync={sync} />
                   </>} />
-      <SyncBar dumps={data?.dumps} sync={sync} problems={problems.length} onShowProblems={() => setTab("problems")}
-               picked={{ entity, kind: barKind }} onPick={(e, kind) => {
-        // A count in the bar shows those RFQs: the entity's open list, its new ones, its moved due dates, or its closed ones.
-        list.setFilter("entity", e);
-        list.setFilter("status", kind === "closed" ? "closed" : "open");
-        list.setFilter("flag", kind === "new" || kind === "due_changed" ? kind : "");
-        setSearch("");
-        setTab("rfqs");
-      }} />
+      <SyncStatus sync={sync} problems={problems.length} onShowProblems={() => setTab("problems")} />
       <div className="mb-4 border-b border-line">
         <Tabs active={tab} onChange={setTab} tabs={[
           { key: "rfqs", label: "RFQs", icon: <FileSearchIcon size={15} />, count: counts?.open ?? null },
@@ -103,67 +159,56 @@ export default function RfqsPage() {
       {tab === "problems" ? <SyncProblems problems={problems} sync={sync} /> : <>
       {counts && (
         <dl className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5">
-          <Kpi label="Open RFQs" value={formatCount(counts.open)} hint={entity ? SHORT[entity as RfqEntity] : "Both entities"} icon={<FileSearchIcon size={16} />}
-               tint="violet" onClick={() => { list.setFilter("flag", ""); list.setFilter("status", "open"); }} />
+          <Kpi label="Open RFQs" value={formatCount(counts.open)} hint={entity ? SHORT[entity] : "Both entities"} icon={<FileSearchIcon size={16} />}
+               tint="violet" onClick={() => show({})} />
           <Kpi label="New in the latest dump" value={formatCount(counts.new)} hint="First listed in the last download" icon={<PlusIcon size={16} />}
-               tint="inc" onClick={() => list.setFilter("flag", "new")} />
+               tint="inc" onClick={() => show({ change: "new" })} />
           <Kpi label="Due date changed" value={formatCount(counts.due_changed)} hint="Quote due date moved in the last download" icon={<CalendarIcon size={16} />}
-               tint="amber" onClick={() => list.setFilter("flag", "due_changed")} />
+               tint="amber" onClick={() => show({ change: "due_changed" })} />
           <Kpi label="Due in 7 days" value={formatCount(counts.due_soon)} hint="Quote not submitted yet" icon={<AlertIcon size={16} />}
-               tint="dec" onClick={() => list.setFilter("flag", "due_soon")} />
+               tint="dec" onClick={() => show({ due: "soon", submitted: "no" })} />
           <Kpi label="RFQs with parts without drawing" value={formatCount(counts.no_drawing)} hint={`${formatCount(counts.no_details)} not read from JDSN yet`} icon={<FileIcon size={16} />}
-               tint="aqua" onClick={() => list.setFilter("flag", "no_drawing")} />
+               tint="aqua" onClick={() => show({ drawing: "missing" })} />
         </dl>
       )}
       <Panel flush>
-        <ListToolbar wrap summary={data ? <>
-          {formatCount(data.meta.total)} RFQ{data.meta.total === 1 ? "" : "s"}
-          {flag && <> · {FLAG_LABEL[flag]} <button type="button" onClick={() => list.setFilter("flag", "")} className="ml-1 font-medium text-accent hover:underline">Clear</button></>}
-        </> : ""}>
-          <div role="radiogroup" aria-label="Entity" className="inline-flex rounded-md border border-line bg-subtle p-0.5">
-            {[{ key: "", short: "Both" }, ...ENTITIES].map((e) => (
-              <button key={e.key} type="button" role="radio" aria-checked={entity === e.key} onClick={() => list.setFilter("entity", e.key)}
-                      className={`rounded px-3 py-1 text-sm font-medium transition-colors ${entity === e.key ? "bg-white text-ink shadow-sm" : "text-ink-muted hover:text-ink"}`}>
-                {e.key ? SHORT[e.key as RfqEntity] : e.short}
-              </button>
-            ))}
-          </div>
-          <Select aria-label="Status" value={status} onChange={(e) => list.setFilter("status", e.target.value)} className="h-9 w-48 text-sm">
-            <option value="open">Open in JDSN</option>
-            <option value="closed">No longer listed{counts ? ` (${formatCount(counts.closed)})` : ""}</option>
-            <option value="all">All</option>
-          </Select>
+        <ListToolbar wrap summary={data ? (picking
+          ? `${formatCount(rows.length)} of ${formatCount(data.data.length)} RFQs`
+          : `${formatCount(data.meta.total)} RFQ${data.meta.total === 1 ? "" : "s"}`) : ""}>
           <SearchInput label="Search RFQs" placeholder="Search RFQ, description, part or category" value={search}
                        onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full sm:w-72" />
+          <FilterMenu groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
+          <ColumnsMenu {...columns.menu} />
         </ListToolbar>
+        <FilterChips groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
+        {picking && data && data.meta.total_pages > 1 && (
+          <p className="border-b border-line bg-subtle/50 px-6 py-2 text-xs text-ink-muted">
+            These filters pick from the {formatCount(data.data.length)} RFQs on this page; the other pages are not included.
+          </p>
+        )}
         {error ? (
           <div className="p-4"><Alert title="Could not load the RFQs">{error.message}</Alert></div>
         ) : loading && !data ? (
-          <TableSkeleton rows={8} columns={7} />
-        ) : data && data.data.length === 0 ? (
+          <TableSkeleton rows={8} columns={columns.shown.length} />
+        ) : data && rows.length === 0 ? (
           <EmptyState title={filtered ? "No RFQs match" : "No RFQs yet"}
-                      description={filtered ? "Try a different search or filter." : "Sync from JDSN, or upload the RFQ list downloaded from JDSN (Quote Search → By RFQ → Table Options → Excel Download)."} />
+                      description={filtered ? "Try a different search or clear the filters." : "Sync from JDSN, or upload the RFQ list downloaded from JDSN (Quote Search → By RFQ → Table Options → Excel Download)."}
+                      action={filtered ? <Button size="sm" onClick={() => { clearAll(); setEntity(""); }}>Clear search and filters</Button> : undefined} />
         ) : data ? (
           <div className={`transition-opacity duration-200 ${loading ? "opacity-50" : ""}`}>
             {/* Fits a 1440px screen with the menu open; narrower screens scroll the table sideways inside its card. */}
             <Table fixed minWidth="min-w-[1140px]" stickyHeader>
-              <colgroup>
-                <col className="w-32" /><col className="w-32" /><col /><col className="w-36" /><col className="w-44" /><col className="w-36" /><col className="w-44" />
-              </colgroup>
+              <colgroup>{columns.shown.map((c) => <col key={c.key} className={c.width} />)}</colgroup>
               <thead>
                 <tr>
-                  <SortTh label="Entity" sortKey="entity" sort={list.sort} direction={list.direction} onSort={list.toggleSort} />
-                  <SortTh label="RFQ No." sortKey="rfq_number" sort={list.sort} direction={list.direction} onSort={list.toggleSort} />
-                  <Th>Description</Th>
-                  <Th>Parts</Th>
-                  <SortTh label="Part category" sortKey="part_category" sort={list.sort} direction={list.direction} onSort={list.toggleSort} />
-                  <SortTh label="Due date" sortKey="due_date" sort={list.sort} direction={list.direction} onSort={list.toggleSort} />
-                  <Th>Quote submitted</Th>
+                  {columns.shown.map((c) => columns.head(c, c.sort
+                    ? <SortTh key={c.key} label={c.label} sortKey={c.sort} {...sortProps} />
+                    : <Th key={c.key}>{c.label}</Th>))}
                 </tr>
               </thead>
               <tbody>
-                {data.data.map((rfq) => (
-                  <Row key={rfq.id} rfq={rfq} onOpen={() => setViewing(rfq)} onSave={save} />
+                {rows.map((rfq) => (
+                  <Row key={rfq.id} rfq={rfq} columns={columns.shown} onOpen={() => setViewing(rfq)} onSave={save} />
                 ))}
               </tbody>
             </Table>
@@ -179,54 +224,116 @@ export default function RfqsPage() {
   );
 }
 
-// One RFQ. New in the latest dump: green; due date changed: amber (the old date struck through). Part category is typed
-// in place (saved when the box is left); Quote submitted is a Y / N switch. Clicking elsewhere on the row opens its panel.
-function Row({ rfq, onOpen, onSave }: { rfq: Rfq; onOpen: () => void; onSave: (rfq: Rfq, body: object, done: string) => void }) {
+// "Entity" dropdown in the page header, styled as the Business picker: All (both), SASH India or SASH Inc. Each
+// entity shows its supplier code and when its last RFQ list was read.
+function EntityPicker({ value, dumps, onChange }: {
+  value: RfqEntity | ""; dumps?: Record<RfqEntity, RfqDumpInfo | null>; onChange: (entity: RfqEntity | "") => void;
+}) {
+  const choices: { key: RfqEntity | ""; label: string; hint: string }[] = [
+    { key: "", label: "All", hint: "SASH India and SASH Inc together" },
+    ...ENTITIES.map((e) => ({ key: e.key, label: SHORT[e.key], hint: `Supplier ${e.code}` })),
+  ];
+  return (
+    <Dropdown width="w-80" label={<><span className="text-ink-muted">Entity</span><span className="font-semibold text-ink">{value ? SHORT[value] : "All"}</span></>}>
+      {(close) => (
+        <div className="py-1">
+          {choices.map((c) => {
+            const d = c.key ? dumps?.[c.key] : null;
+            return (
+              <button key={c.key || "all"} type="button" role="menuitemradio" aria-checked={value === c.key}
+                      onClick={() => { close(); if (value !== c.key) onChange(c.key); }}
+                      className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors hover:bg-neutral-50 ${value === c.key ? "font-semibold text-ink" : "text-ink-muted"}`}>
+                <span className="min-w-0">
+                  <span className="block">{c.label}<span className="ml-2 text-xs font-normal text-ink-faint">{c.hint}</span></span>
+                  {c.key && <span className="block text-xs font-normal text-ink-faint">{d ? `Last list ${formatDateTime(d.created_at)}` : "No RFQ list yet"}</span>}
+                </span>
+                {value === c.key && <CheckIcon size={14} className="shrink-0 text-ink" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+// One RFQ, its cells in the columns the user shows. New in the latest dump: green; due date changed: amber (the old
+// date struck through). Part category is typed in place (saved when the box is left); Quote submitted is a Y / N switch.
+// Clicking elsewhere on the row opens its panel.
+function Row({ rfq, columns, onOpen, onSave }: {
+  rfq: Rfq; columns: RfqColumn[]; onOpen: () => void; onSave: (rfq: Rfq, body: object, done: string) => void;
+}) {
   const today = todayIst();
   const overdue = !!rfq.due_date && rfq.due_date < today && !rfq.quote_submitted && rfq.open;
   const tint = !rfq.open ? "opacity-60" : rfq.new ? "bg-inc-bg/40" : rfq.due_changed ? "bg-tint-amber/40" : "";
+  const cell = (key: string): ReactNode => {
+    switch (key) {
+      case "entity":
+        return (
+          <Td key={key} className="py-3 align-top">
+            <span className="block font-medium text-ink">{SHORT[rfq.entity]}</span>
+            <span className="block text-xs text-ink-faint">{ENTITIES.find((e) => e.key === rfq.entity)?.code}</span>
+          </Td>
+        );
+      case "rfq_number":
+        return (
+          <Td key={key} className="py-3 align-top">
+            <span className="block font-semibold text-ink">{rfq.rfq_number}</span>
+            <span className="mt-1 flex flex-wrap gap-1">
+              {rfq.new && <Badge tone="up">New</Badge>}
+              {!rfq.open && <Badge>No longer listed</Badge>}
+            </span>
+          </Td>
+        );
+      case "description":
+        return (
+          <Td key={key} className="whitespace-normal! py-3 align-top">
+            <span className="line-clamp-2 break-words text-ink" title={rfq.description ?? undefined}>{rfq.description || dash}</span>
+            {rfq.program && <span className="block truncate text-xs text-ink-muted">{rfq.program}</span>}
+          </Td>
+        );
+      case "parts":
+        return (
+          <Td key={key} className="py-3 align-top">
+            <span className="block font-medium">{formatCount(rfq.part_numbers.length)} part{rfq.part_numbers.length === 1 ? "" : "s"}</span>
+            {!rfq.details_synced_at ? <span className="block text-xs text-ink-faint">Drawings not read yet</span>
+              : rfq.line_counts.without_drawing > 0 ? (
+                <span className="block text-xs font-medium text-dec">
+                  {formatCount(rfq.line_counts.without_drawing)} without drawing{rfq.line_counts.requested ? ` · ${formatCount(rfq.line_counts.requested)} requested` : ""}
+                </span>
+              ) : <span className="block text-xs text-inc">All drawings in</span>}
+          </Td>
+        );
+      case "part_category":
+        return (
+          <Td key={key} className="py-2 align-top" onClick={(e) => e.stopPropagation()}>
+            <CategoryInput key={rfq.part_category ?? ""} rfq={rfq} onSave={onSave} />
+          </Td>
+        );
+      case "due_date":
+        return (
+          <Td key={key} className="py-3 align-top">
+            <span className={`block font-medium ${overdue ? "text-dec" : "text-ink"}`}>{rfq.due_date ? formatDate(rfq.due_date) : dash}</span>
+            {rfq.due_changed && rfq.previous_due_date && (
+              <span className="mt-0.5 flex flex-wrap items-center gap-1 text-xs">
+                <span className="text-ink-faint line-through">{formatDate(rfq.previous_due_date)}</span>
+                <Badge tone="warn">Changed</Badge>
+              </span>
+            )}
+            {overdue && <span className="block text-xs text-dec">Past due</span>}
+          </Td>
+        );
+      default:
+        return (
+          <Td key={key} className="py-2 align-top" onClick={(e) => e.stopPropagation()}>
+            <SubmittedSwitch rfq={rfq} onSave={onSave} />
+          </Td>
+        );
+    }
+  };
   return (
     <tr onClick={onOpen} aria-haspopup="dialog" className={`cursor-pointer text-sm transition-colors hover:bg-neutral-50 ${tint}`}>
-      <Td className="py-3 align-top">
-        <span className="block font-medium text-ink">{SHORT[rfq.entity]}</span>
-        <span className="block text-xs text-ink-faint">{ENTITIES.find((e) => e.key === rfq.entity)?.code}</span>
-      </Td>
-      <Td className="py-3 align-top">
-        <span className="block font-semibold text-ink">{rfq.rfq_number}</span>
-        <span className="mt-1 flex flex-wrap gap-1">
-          {rfq.new && <Badge tone="up">New</Badge>}
-          {!rfq.open && <Badge>No longer listed</Badge>}
-        </span>
-      </Td>
-      <Td className="whitespace-normal! py-3 align-top">
-        <span className="line-clamp-2 break-words text-ink" title={rfq.description ?? undefined}>{rfq.description || dash}</span>
-        {rfq.program && <span className="block truncate text-xs text-ink-muted">{rfq.program}</span>}
-      </Td>
-      <Td className="py-3 align-top">
-        <span className="block font-medium">{formatCount(rfq.part_numbers.length)} part{rfq.part_numbers.length === 1 ? "" : "s"}</span>
-        {!rfq.details_synced_at ? <span className="block text-xs text-ink-faint">Drawings not read yet</span>
-          : rfq.line_counts.without_drawing > 0 ? (
-            <span className="block text-xs font-medium text-dec">
-              {formatCount(rfq.line_counts.without_drawing)} without drawing{rfq.line_counts.requested ? ` · ${formatCount(rfq.line_counts.requested)} requested` : ""}
-            </span>
-          ) : <span className="block text-xs text-inc">All drawings in</span>}
-      </Td>
-      <Td className="py-2 align-top" onClick={(e) => e.stopPropagation()}>
-        <CategoryInput key={rfq.part_category ?? ""} rfq={rfq} onSave={onSave} />
-      </Td>
-      <Td className="py-3 align-top">
-        <span className={`block font-medium ${overdue ? "text-dec" : "text-ink"}`}>{rfq.due_date ? formatDate(rfq.due_date) : dash}</span>
-        {rfq.due_changed && rfq.previous_due_date && (
-          <span className="mt-0.5 flex flex-wrap items-center gap-1 text-xs">
-            <span className="text-ink-faint line-through">{formatDate(rfq.previous_due_date)}</span>
-            <Badge tone="warn">Changed</Badge>
-          </span>
-        )}
-        {overdue && <span className="block text-xs text-dec">Past due</span>}
-      </Td>
-      <Td className="py-2 align-top" onClick={(e) => e.stopPropagation()}>
-        <SubmittedSwitch rfq={rfq} onSave={onSave} />
-      </Td>
+      {columns.map((c) => cell(c.key))}
     </tr>
   );
 }
@@ -268,6 +375,33 @@ function SubmittedSwitch({ rfq, onSave }: { rfq: Rfq; onSave: (rfq: Rfq, body: o
         </span>
       )}
     </div>
+  );
+}
+
+// Actions menu (as on the Orders page): Commodity letters, Upload RFQ dump, and Download RFQs folder — the SOP's whole
+// RFQ folder tree as one ZIP (built by the server): the Master Working of every open RFQ, both entities' latest dumps,
+// and a folder per open RFQ under "John Deere (JDSN)" (only the picked entity's RFQs when one is picked).
+const menuItem = "flex w-full items-center gap-2 px-4 py-2.5 text-left text-base text-ink transition-colors hover:bg-canvas";
+
+function RfqActions({ entity, onLetters, onUpload }: { entity: RfqEntity | ""; onLetters: () => void; onUpload: () => void }) {
+  return (
+    <Dropdown label="Actions" width="w-72">
+      {(close) => (
+        <div className="py-1">
+          <button role="menuitem" type="button" onClick={() => { close(); onLetters(); }} className={menuItem}
+                  title="The letters new SASH part numbers are built with">
+            <TableIcon size={16} className="text-ink-muted" />Commodity letters
+          </button>
+          <button role="menuitem" type="button" onClick={() => { close(); onUpload(); }} className={menuItem}>
+            <UploadIcon size={16} className="text-ink-muted" />Upload RFQ dump
+          </button>
+          <a role="menuitem" href={`/api/rfqs/folder${entity ? `?entity=${entity}` : ""}`} download onClick={close} className={menuItem}
+             title={`Master Working, latest RFQ dumps and a folder per open RFQ${entity ? ` of ${SHORT[entity]}` : ""}, as in the SOP`}>
+            <DownloadIcon size={16} className="text-ink-muted" />Download RFQs folder (ZIP)
+          </a>
+        </div>
+      )}
+    </Dropdown>
   );
 }
 
@@ -314,16 +448,6 @@ function useRfqSync(onFinished?: () => void) {
   return { status, busy, reload };
 }
 
-// Under the header: the last JDSN dump of each entity, the sync running (with the SMS OTP box when Deere asks for it)
-// or why the last sync failed.
-type BarKind = "all" | "new" | "due_changed" | "closed";
-const CHIP_TONE: Record<BarKind, string> = {
-  all: "border-line bg-white text-ink hover:border-neutral-300 hover:bg-subtle",
-  new: "border-inc/25 bg-inc-bg text-inc hover:border-inc/50",
-  due_changed: "border-tint-amber-ink/25 bg-tint-amber text-tint-amber-ink hover:border-tint-amber-ink/50",
-  closed: "border-line bg-subtle text-ink-muted hover:border-neutral-300 hover:text-ink",
-};
-
 // What went wrong in the last JDSN sync (none while one runs): the sync itself, an entity's list, each RFQ not read.
 type SyncProblem = { key: string; title: string; message?: string | null; tone: "error" | "info" };
 function syncProblems({ status, busy }: RfqSyncState): SyncProblem[] {
@@ -355,71 +479,54 @@ function SyncProblems({ problems, sync }: { problems: SyncProblem[]; sync: RfqSy
   );
 }
 
-// One count of the bar as a chip: clicking it shows those RFQs (highlighted while shown); a 0 is a quiet, unclickable chip.
-function Chip({ n, label, kind, active, onClick }: { n: number; label: string; kind: BarKind; active: boolean; onClick: () => void }) {
-  if (!n) {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-dashed border-line px-2.5 py-1 text-xs text-ink-faint">
-        <span className="tabular font-semibold">0</span>{label}
-      </span>
-    );
-  }
-  return (
-    <button type="button" onClick={onClick} aria-pressed={active} title={`Show ${active ? "" : "these "}${formatCount(n)} RFQ${n === 1 ? "" : "s"}`}
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-all ${CHIP_TONE[kind]} ${
-              active ? "ring-2 ring-accent/40 ring-offset-1" : ""}`}>
-      <span className="tabular font-semibold">{formatCount(n)}</span>{label}
-    </button>
-  );
-}
+// Under the header, only while there is something to say: the sync running (with the SMS OTP box when Deere asks for
+// it) or that the last sync failed or had problems (with a link to the Sync problems tab). The failed/problems line can
+// be closed: it stays hidden for that sync (remembered in the browser) and shows again when a later sync has problems.
+const DISMISSED_SYNC_KEY = "rfqs.dismissed_sync_problems";
+const DISMISSED_SYNC_EVENT = "rfqs:dismissed-sync";
+const subscribeDismissed = (onChange: () => void) => {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(DISMISSED_SYNC_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(DISMISSED_SYNC_EVENT, onChange);
+  };
+};
+const getDismissed = () => window.localStorage.getItem(DISMISSED_SYNC_KEY);
 
-function SyncBar({ dumps, sync, problems, onShowProblems, onPick, picked }: {
-  dumps?: Record<RfqEntity, RfqDumpInfo | null>; sync: RfqSyncState; problems: number; onShowProblems: () => void;
-  onPick: (entity: RfqEntity, kind: BarKind) => void; picked: { entity: string; kind: BarKind | null };
-}) {
+function SyncStatus({ sync, problems, onShowProblems }: { sync: RfqSyncState; problems: number; onShowProblems: () => void }) {
   const { status, busy, reload } = sync;
+  const dismissed = useSyncExternalStore(subscribeDismissed, getDismissed, () => null);
+  const syncId = status?.finished_at ?? null;
+  const problemsShown = !!status && !busy && problems > 0 && !(syncId && dismissed === syncId);
+  if (!status || !(busy || status.otp || problemsShown)) return null;
+  const dismiss = () => {
+    if (!syncId) return;
+    window.localStorage.setItem(DISMISSED_SYNC_KEY, syncId);
+    window.dispatchEvent(new Event(DISMISSED_SYNC_EVENT));
+  };
   return (
-    <section className="mb-5 overflow-hidden rounded-xl border border-line bg-white shadow-card">
-      <div className="grid gap-px bg-line sm:grid-cols-2">
-        {ENTITIES.map((e) => {
-          const d = dumps?.[e.key];
-          return (
-            <div key={e.key} className="bg-white px-4 py-3.5 sm:px-5">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-                <p className="text-sm font-semibold text-ink">{e.label} <span className="ml-1 text-xs font-normal text-ink-faint">{e.code}</span></p>
-                {d && (
-                  <p className="text-xs text-ink-muted" title={d.filename}>
-                    Last list {formatDateTime(d.created_at)} · {d.source === "jdsn" ? "JDSN sync" : `uploaded by ${d.uploaded_by ?? "—"}`}
-                  </p>
-                )}
-              </div>
-              {d ? (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {([["all", d.rfqs, "open RFQs"], ["new", d.new, "new"], ["due_changed", d.due_changed, "due date changed"], ["closed", d.closed, "no longer listed"]] as const).map(([kind, n, label]) => (
-                    <Chip key={kind} n={n} label={label} kind={kind} active={picked.entity === e.key && picked.kind === kind} onClick={() => onPick(e.key, kind)} />
-                  ))}
-                </div>
-              ) : <p className="mt-1.5 text-sm text-ink-muted">No RFQ list yet: sync from JDSN or upload one.</p>}
-            </div>
-          );
-        })}
-      </div>
-      {status && (busy || status.otp || problems > 0) && (
-        <div className="border-t border-line px-4 py-3 sm:px-5">
-          {busy && !status.otp && (
-            <p className="flex items-center gap-2 text-sm text-ink"><Spinner className="h-4 w-4" />
-              {status.state === "queued" ? "Sync queued…"
-                : `${status.step ?? (status.scope === "details" ? "Reading RFQs from JDSN" : "Downloading the RFQ lists from JDSN")} (started ${formatDateTime(status.started_at)}${status.by ? ` by ${status.by}` : ""})…`}
-            </p>
-          )}
-          {status.otp && <OtpBox otp={status.otp} onSent={reload} />}
-          {!busy && problems > 0 && (
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink">
-              <AlertIcon size={15} className="text-dec" />
-              {status.state === "failed" ? "The last JDSN sync failed" : "The last JDSN sync had problems"}
-              <span className="text-ink-muted">({formatCount(problems)} item{problems === 1 ? "" : "s"}, {formatDateTime(status.finished_at)})</span>
-              <button type="button" onClick={onShowProblems} className="font-medium text-accent hover:underline">See sync problems</button>
-            </p>
+    <section className="mb-5 rounded-xl border border-line bg-white px-4 py-3 shadow-card sm:px-5">
+      {busy && !status.otp && (
+        <p className="flex items-center gap-2 text-sm text-ink"><Spinner className="h-4 w-4" />
+          {status.state === "queued" ? "Sync queued…"
+            : `${status.step ?? (status.scope === "details" ? "Reading RFQs from JDSN" : "Downloading the RFQ lists from JDSN")} (started ${formatDateTime(status.started_at)}${status.by ? ` by ${status.by}` : ""})…`}
+        </p>
+      )}
+      {status.otp && <OtpBox otp={status.otp} onSent={reload} />}
+      {problemsShown && (
+        <div className="flex items-start gap-2">
+          <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink">
+            <AlertIcon size={15} className="text-dec" />
+            {status.state === "failed" ? "The last JDSN sync failed" : "The last JDSN sync had problems"}
+            <span className="text-ink-muted">({formatCount(problems)} item{problems === 1 ? "" : "s"}, {formatDateTime(status.finished_at)})</span>
+            <button type="button" onClick={onShowProblems} className="font-medium text-accent hover:underline">See sync problems</button>
+          </p>
+          {syncId && (
+            <button type="button" onClick={dismiss} aria-label="Close" title="Close"
+                    className="-my-1 shrink-0 rounded-md p-1 text-ink-muted transition-colors hover:bg-subtle hover:text-ink">
+              <CloseIcon size={15} />
+            </button>
           )}
         </div>
       )}
@@ -623,6 +730,18 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
           </dl>
         </section>
 
+        {/* The RFQ pack: the SOP's whole RFQs folder tree as one ZIP, with only this RFQ's folder (built by the server). */}
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white px-5 py-3 shadow-card">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">RFQ pack</p>
+            <p className="text-xs text-ink-muted">The SOP&apos;s RFQs folder: Master Working, latest RFQ dumps, and this RFQ under John Deere (JDSN) with 01 Deere Original, 02 JD Standards, 03 Sanitised</p>
+          </div>
+          <a href={`/api/rfqs/${rfq.id}/pack`} download
+             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-50 hover:text-neutral-900">
+            <DownloadIcon size={14} className="text-ink-muted" />Download RFQ pack (ZIP)
+          </a>
+        </section>
+
         <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 px-5 py-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -717,167 +836,89 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
   );
 }
 
-// A part's drawings (download / view) or, without one, where the "no drawing" comment stands.
-// One drawing: the original (download / view), and the SOP Part F sanitise flow — Sanitise, then view the cleaned copy
-// and Approve or Reject it. A person must approve before a supplier gets it. PDFs open in the app's own viewer.
+// One drawing of a part: only its sanitised copy is shown (SOP Part F) — the Deere original is never opened here.
+// Sanitise makes the copy (Re-sanitise makes it again); View sanitised opens it in the app's own PDF viewer. Below, a
+// button per Deere standard the drawing references that is downloaded, opening that standard in the same viewer.
 function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
   rfqId: number; partNumber: string | null; drawing: RfqLine["drawings"][number]; onChanged: () => void;
 }) {
   const notify = useToast();
-  const [viewing, setViewing] = useState<"original" | "sanitised" | null>(null);
+  const [viewing, setViewing] = useState<{ url: string; title: string; downloadUrl: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isPdf = drawing.filename.toLowerCase().endsWith(".pdf");
-  const s = drawing.sanitise_status;
-  const BADGE: Record<string, { label: string; cls: string }> = {
-    none: { label: "Not sanitised", cls: "bg-neutral-100 text-ink-muted" },
-    ready: { label: "Needs check", cls: "bg-tint-amber text-tint-amber-ink" },
-    approved: { label: "Approved for supplier", cls: "bg-inc-bg text-inc" },
-    rejected: { label: "Rejected", cls: "bg-dec-bg text-dec" },
-  };
-  const size = drawing.byte_size > 0 ? `${Math.max(1, Math.round(drawing.byte_size / 1024))} KB` : null;
+  // A copy is there once sanitised (an older "approved" one too); "rejected" (from before) is treated as not sanitised.
+  const sanitised = drawing.sanitise_status === "ready" || drawing.sanitise_status === "approved";
+  const standards = drawing.standards.filter((st) => st.has_file);
+  const sanitisedUrl = `/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised`;
 
-  async function act(path: string, body: object, done: string) {
+  // The requirement note is read from the downloaded standard automatically — nothing is typed here.
+  async function sanitise(done: string) {
     setBusy(true);
     try {
-      await api.post(`/api/rfqs/${rfqId}/drawings/${drawing.id}/${path}`, body);
+      await api.post(`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitise`, {});
       notify(done);
       onChanged();
     } catch (err) {
-      notify(err instanceof ApiError ? err.message : "Could not do that.", "error");
+      notify(err instanceof ApiError ? err.message : "Could not sanitise the drawing.", "error");
     } finally {
       setBusy(false);
     }
   }
-  // The requirement note is read from the downloaded standard automatically — nothing is typed here.
-  const sanitise = (done: string) => act("sanitise", {}, done);
   const ghost = "rounded-md px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-40";
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-white shadow-sm">
-      {/* File row */}
-      <div className="flex items-center gap-2.5 border-b border-neutral-100 bg-subtle/40 px-3 py-2.5">
-        <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white text-ink-faint shadow-sm"><FileIcon size={16} /></span>
-        <a href={`/api/rfqs/${rfqId}/drawings/${drawing.id}`} className="min-w-0 flex-1 truncate text-sm font-semibold text-ink hover:text-accent hover:underline" title={`Download ${drawing.filename}`}>
-          {drawing.filename}
-        </a>
-        {size && <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-2xs font-medium text-ink-faint shadow-sm">{size}</span>}
-        {isPdf && <button type="button" onClick={() => setViewing("original")} className={`${ghost} shrink-0`}>View</button>}
-      </div>
-
-      {isPdf && (
-        <div className="space-y-2.5 px-3 py-2.5">
-          {/* Status + actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-2xs font-semibold ${BADGE[s].cls}`}>{BADGE[s].label}</span>
-            {busy && <Spinner className="h-3.5 w-3.5" />}
-            <span className="ml-auto flex flex-wrap items-center gap-1.5">
-              {(s === "ready" || s === "approved") && <button type="button" onClick={() => setViewing("sanitised")} className={ghost}>View cleaned</button>}
-              {(s === "none" || s === "rejected") && <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised. Check it, then approve.")} className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90 disabled:opacity-40"><SparkIcon size={13} />{s === "rejected" ? "Sanitise again" : "Sanitise"}</button>}
-              {s === "ready" && <>
-                <button type="button" disabled={busy} onClick={() => sanitise("Re-sanitised.")} className={ghost}>Re-sanitise</button>
-                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Rejected.")} className="rounded-md px-2 py-1 text-xs font-medium text-dec transition-colors hover:bg-dec-bg disabled:opacity-40">Reject</button>
-                <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "approve" }, "Approved for the supplier.")} className="inline-flex items-center gap-1 rounded-md bg-inc px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-inc/90 disabled:opacity-40"><CheckIcon size={13} />Approve</button>
-              </>}
-              {s === "approved" && <button type="button" disabled={busy} onClick={() => act("sanitise_decision", { decision: "reject" }, "Approval taken back.")} className={ghost}>Take back</button>}
-            </span>
-          </div>
-          {drawing.sanitise_warnings.length > 0 && (
-            <ul className="space-y-0.5 rounded-md border border-tint-amber bg-tint-amber/30 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
-              {drawing.sanitise_warnings.map((w, i) => <li key={i} className="flex gap-1"><AlertIcon size={12} className="mt-px shrink-0" />{w}</li>)}
-            </ul>
-          )}
-
-          {/* Deere standards → requirement notes (filled automatically from the downloaded standard) */}
-          {drawing.standards.length > 0 && (s === "none" || s === "ready" || s === "rejected") && (
-            <div className="rounded-md border border-line bg-subtle/60 p-3">
-              <p className="text-2xs font-semibold uppercase tracking-wider text-ink-muted">Deere standards referenced</p>
-              <p className="mt-0.5 text-2xs text-ink-faint">The reference is removed from the drawing. The requirement note is filled from the standard (downloaded from JDSN) and added as a plain note — no Deere standard number. Check it and put in the exact requirement the drawing points to (SOP Part F, step 8).</p>
-              <div className="mt-2.5 space-y-2">
-                {drawing.standards.map((st) => <StandardNote key={st.id} rfqId={rfqId} standard={st} onChanged={onChanged} />)}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-      {viewing === "original" && (
-        <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${drawing.id}?inline=1`} title={`Original · ${partNumber ?? "Drawing"} · ${drawing.filename}`}
-                   downloadUrl={`/api/rfqs/${rfqId}/drawings/${drawing.id}`} onClose={() => setViewing(null)} />
-      )}
-      {viewing === "sanitised" && (
-        <PdfViewer url={`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised?inline=1`} title={`Cleaned (for supplier) · ${drawing.sanitised_filename ?? ""}`}
-                   downloadUrl={`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised`} onClose={() => setViewing(null)} />
-      )}
-    </div>
-  );
-}
-
-// Why a standard has no file to view.
-const STANDARD_STATUS: Record<string, string> = {
-  pending: "Not downloaded yet",
-  failed: "Download failed: retried on the next run",
-  not_found: "Not on JDSN: ask SASH",
-  withdrawn: "Withdrawn on JDSN: ask SASH",
-};
-
-// One Deere standard reference on a drawing and its requirement note: filled from the downloaded standard, and editable
-// so a person can put in the exact requirement the drawing points to. Saving it means the drawing is sanitised again.
-function StandardNote({ rfqId, standard, onChanged }: {
-  rfqId: number; standard: RfqLine["drawings"][number]["standards"][number]; onChanged: () => void;
-}) {
-  const notify = useToast();
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(standard.requirement ?? "");
-  const [saving, setSaving] = useState(false);
-  const points = (standard.requirement ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-
-  async function save() {
-    setSaving(true);
-    try {
-      await api.patch(`/api/rfqs/${rfqId}/standards/${standard.id}`, { requirement: text });
-      notify("Note saved. Sanitise the drawing again to put it on.");
-      setEditing(false);
-      onChanged();
-    } catch (err) {
-      notify(err instanceof ApiError ? err.message : "Could not save the note.", "error");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="rounded-md border border-line bg-white p-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center rounded bg-neutral-200/70 px-1.5 py-0.5 text-2xs font-semibold text-ink">{standard.reference}</span>
-        <span className="flex items-center gap-3">
-          {!editing && !standard.drawing_practice && <button type="button" onClick={() => { setText(standard.requirement ?? ""); setEditing(true); }} className="text-2xs font-medium text-accent hover:underline">Edit note</button>}
-          {standard.has_file
-            ? <a href={`/api/rfqs/${rfqId}/standards/${standard.id}?inline=1`} target="_blank" rel="noopener" className="text-2xs font-medium text-accent hover:underline" title="Open the downloaded standard PDF">View standard</a>
-            : <span className="text-2xs text-ink-faint">{STANDARD_STATUS[standard.status ?? ""] ?? "Not downloaded yet"}</span>}
+      <div className="flex flex-wrap items-center gap-2.5 px-3 py-2.5">
+        <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-subtle text-ink-faint"><FileIcon size={16} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold text-ink" title={sanitised ? drawing.sanitised_filename ?? undefined : undefined}>
+            {sanitised ? drawing.sanitised_filename ?? "Sanitised drawing" : "Drawing"}
+          </span>
+          <span className={`block text-2xs font-medium ${sanitised ? "text-inc" : "text-ink-muted"}`}>
+            {!isPdf ? "Not a PDF: cannot be sanitised" : sanitised ? `Sanitised${drawing.sanitised_at ? ` ${formatDateTime(drawing.sanitised_at)}` : ""}` : "Not sanitised yet"}
+          </span>
         </span>
+        {busy && <Spinner className="h-3.5 w-3.5" />}
+        {isPdf && (
+          <span className="flex flex-wrap items-center gap-1.5">
+            {sanitised ? <>
+              <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised again.")} className={ghost}>Re-sanitise</button>
+              <button type="button" onClick={() => setViewing({ url: `${sanitisedUrl}?inline=1`, downloadUrl: sanitisedUrl, title: `Sanitised · ${partNumber ?? "Drawing"} · ${drawing.sanitised_filename ?? ""}` })}
+                      className="rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90">View sanitised</button>
+            </> : (
+              <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised.")}
+                      className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90 disabled:opacity-40">
+                <SparkIcon size={13} />Sanitise
+              </button>
+            )}
+          </span>
+        )}
       </div>
-      {standard.drawing_practice ? (
-        <p className="mt-1.5 text-xs text-ink-muted">Drawing-practice standard (title block): the reference is removed; it holds nothing a supplier makes, so no note is added (SOP Part F, step 8).</p>
-      ) : editing ? (
-        <div className="mt-1.5 space-y-1.5">
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4}
-                    placeholder="One requirement per line, e.g. Hardness 38-45 HRC"
-                    className="w-full rounded-md border border-line px-2 py-1.5 text-xs text-ink focus:border-accent focus:outline-none" />
-          <div className="flex justify-end gap-1.5">
-            <button type="button" disabled={saving} onClick={() => setEditing(false)} className="rounded-md px-2 py-1 text-xs font-medium text-ink-muted hover:bg-subtle disabled:opacity-40">Cancel</button>
-            <button type="button" disabled={saving} onClick={save} className="rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white hover:bg-accent/90 disabled:opacity-40">Save note</button>
-          </div>
-        </div>
-      ) : points.length > 0 ? (
-        <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-xs text-ink">
-          {points.map((p, i) => <li key={i}>{p}</li>)}
-        </ol>
-      ) : (
-        <p className="mt-1.5 text-xs italic text-ink-faint">No note yet: the standard is not downloaded, or nothing usable was found in it. Use Edit note.</p>
+      {sanitised && drawing.sanitise_warnings.length > 0 && (
+        <ul className="mx-3 mb-2.5 space-y-0.5 rounded-md border border-tint-amber bg-tint-amber/30 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
+          {drawing.sanitise_warnings.map((w, i) => <li key={i} className="flex gap-1"><AlertIcon size={12} className="mt-px shrink-0" />{w}</li>)}
+        </ul>
       )}
+      {drawing.standards.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-neutral-100 bg-subtle/40 px-3 py-2">
+          {standards.length === 0 ? <span className="text-2xs text-ink-faint">Standards not downloaded yet</span>
+            : standards.map((st, i) => (
+              <button key={st.id} type="button" className={`${ghost} inline-flex items-center gap-1 border border-line bg-white`}
+                      onClick={() => setViewing({
+                        url: `/api/rfqs/${rfqId}/standards/${st.id}?inline=1`, downloadUrl: `/api/rfqs/${rfqId}/standards/${st.id}`,
+                        title: `Standard · ${partNumber ?? "Drawing"} · ${st.reference}`,
+                      })}>
+                <FileIcon size={12} />View standard{standards.length > 1 ? ` ${i + 1}` : ""}
+              </button>
+            ))}
+        </div>
+      )}
+      {viewing && <PdfViewer url={viewing.url} title={viewing.title} downloadUrl={viewing.downloadUrl} onClose={() => setViewing(null)} />}
     </div>
   );
 }
 
+// A part's drawings (their sanitised copies) or, without one, where the "no drawing" comment stands.
 function DrawingCell({ rfqId, line, onTakeBack, onChanged }: { rfqId: number; line: RfqLine; onTakeBack: () => void; onChanged: () => void }) {
   if (line.drawing_status === "unknown") return <span className="text-ink-faint">Not read yet</span>;
   if (line.drawing_status === "found") {

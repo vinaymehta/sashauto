@@ -183,6 +183,7 @@ Rails.application.routes.draw do
         get :sync, action: :sync_status
         post :sync
         post "sync/otp", action: :otp
+        get :folder
       end
     end
   end

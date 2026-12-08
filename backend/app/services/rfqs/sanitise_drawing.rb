@@ -35,7 +35,7 @@ module Rfqs
       raise Error, "Only a PDF drawing can be sanitised (this one is #{@drawing.file.content_type})." unless pdf?
 
       line = @drawing.rfq_line
-      raise Error, "Give this part a SASH PN first (Part E), then sanitise." if line.sash_pn.blank?
+      raise Error, "Give this part a SASH PN first, then sanitise." if line.sash_pn.blank?
 
       StandardReferences.link!(@drawing)
       @drawing.drawing_standards.includes(:rfq_standard).each do |ds|

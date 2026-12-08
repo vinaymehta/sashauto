@@ -73,7 +73,7 @@ module Rfqs
       letter, fits = commodity_for(line.description, line.shop_description) unless letter
       unless letter
         why = fits.any? ? "fits #{fits.map { |l| "#{l} (#{name_of(l)})" }.join(' and ')}: choose one" :
-                          "no commodity letter fits \"#{line.description.presence || line.shop_description}\": goes to Sajal, who assigns a new unused letter (SOP Part E)"
+                          "no commodity letter fits \"#{line.description.presence || line.shop_description}\": goes to Sajal, who assigns a new unused letter"
         return { commodity_letter: nil, sash_pn: nil, sash_pn_source: nil, sash_pn_note: "No SASH PN yet: #{why}." }
       end
 

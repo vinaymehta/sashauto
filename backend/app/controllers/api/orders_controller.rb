@@ -1059,17 +1059,21 @@ module Api
       values == [ "yes" ] ? scope.where(condition) : scope.where.not(condition)
     end
 
-    # Vendor PO filter (po=none,generated,no_qty): "none" (a Qty, not dispatched by SASH India, and no PO yet: PO to
-    # generate, as the card), "generated" (has a PO), "no_qty" (no PO and nothing to order: no Qty, or dispatched
-    # already). Every order is in exactly one of them.
+    # Vendor PO filter (po=none,generated,placed,no_qty): "none" (a Qty, not dispatched by SASH India, and no PO yet: PO
+    # to generate, as the card), "generated" (has a PO, not every PO ticked "Order placed" yet), "placed" (has a PO and
+    # every PO is ticked "Order placed", i.e. sent to the vendor — the list's "Order placed" tag), "no_qty" (no PO and
+    # nothing to order: no Qty, or dispatched already). Every order is in exactly one of them.
     def filter_by_po(scope)
-      values = multi_param(:po, %w[none generated no_qty])
-      return scope if values.empty? || values.size == 3
+      values = multi_param(:po, %w[none generated placed no_qty])
+      return scope if values.empty? || values.size == 4
 
       key = order_key_sql
       placed = "EXISTS (SELECT 1 FROM vendor_order_placements p WHERE p.order_key = #{key})"
+      unsent = "EXISTS (SELECT 1 FROM vendor_order_placements p JOIN vendor_orders vo ON vo.vendor_order_placement_id = p.id " \
+               "WHERE p.order_key = #{key} AND vo.order_placed_at IS NULL)"
       made = "#{status_sql} IN (#{MADE_STATUSES.map { |s| "'#{s}'" }.join(', ')})"
-      conditions = { "none" => "NOT #{placed} AND order_rows.qty > 0 AND NOT #{made}", "generated" => placed,
+      conditions = { "none" => "NOT #{placed} AND order_rows.qty > 0 AND NOT #{made}",
+                     "generated" => "#{placed} AND #{unsent}", "placed" => "#{placed} AND NOT #{unsent}",
                      "no_qty" => "NOT #{placed} AND (order_rows.qty IS NULL OR order_rows.qty <= 0 OR #{made})" }
       scope.where(values.map { |value| "(#{conditions.fetch(value)})" }.join(" OR "))
     end

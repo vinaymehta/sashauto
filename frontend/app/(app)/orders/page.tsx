@@ -373,7 +373,7 @@ function OrdersView() {
     { section: "Dates", key: "ship_date", label: "Ship date", type: "date-range", options: [] },
     { section: "Dates", key: "firm_date", label: "Effective firm date", type: "date-range", options: [] },
     { ...AGE_FILTER, section: "Dates" },
-    { section: "Purchasing", key: "po", label: "Vendor PO", options: [{ value: "none", label: "No PO yet" }, { value: "generated", label: "PO generated" }, { value: "no_qty", label: "Nothing to order (no Qty, or dispatched)" }] },
+    { section: "Purchasing", key: "po", label: "Vendor PO", options: [{ value: "none", label: "No PO yet" }, { value: "generated", label: "PO generated" }, { value: "placed", label: "Order placed" }, { value: "no_qty", label: "Nothing to order (no Qty, or dispatched)" }] },
     { section: "Purchasing", key: "vendor", label: "Vendor", options: (facets?.vendors ?? []).map((v) => ({ value: String(v.id), label: v.name })) },
     { section: "Purchasing", key: "moq", label: "MOQ", options: [{ value: "below", label: "Below MOQ" }, { value: "reached", label: "Reached MOQ" }] },
     { section: "Purchasing", key: "combined", label: "Combined", options: [{ value: "yes", label: "Combined orders" }, { value: "no", label: "Not combined" }] },
