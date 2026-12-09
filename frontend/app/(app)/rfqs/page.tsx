@@ -5,7 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayIst } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
-import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, SparkIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
 import { useToast } from "@/components/toast";
@@ -840,33 +840,20 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
 // One drawing of a part: only its sanitised copy is shown (SOP Part F) — the Deere original is never opened here.
 // Sanitise makes the copy (Re-sanitise makes it again); View sanitised opens it in the app's own PDF viewer. Below, a
 // button per Deere standard the drawing references that is downloaded, opening that standard in the same viewer.
-function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
+function DrawingRow({ rfqId, partNumber, drawing }: {
   rfqId: number; partNumber: string | null; drawing: RfqLine["drawings"][number]; onChanged: () => void;
 }) {
-  const notify = useToast();
   const [viewing, setViewing] = useState<{ url: string; title: string; downloadUrl: string } | null>(null);
-  const [busy, setBusy] = useState(false);
   const isPdf = drawing.filename.toLowerCase().endsWith(".pdf");
+  const isZip = drawing.filename.toLowerCase().endsWith(".zip");
   // A copy is there once sanitised (an older "approved" one too); "rejected" (from before) is treated as not sanitised.
   const sanitised = drawing.sanitise_status === "ready" || drawing.sanitise_status === "approved";
   const standards = drawing.standards.filter((st) => st.has_file);
   const sanitisedUrl = `/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised`;
+  const originalUrl = `/api/rfqs/${rfqId}/drawings/${drawing.id}`; // as Deere sent it (for SASH's own check, never the pack)
 
-  // The requirement note is read from the downloaded standard automatically — nothing is typed here.
-  async function sanitise(done: string) {
-    setBusy(true);
-    try {
-      await api.post(`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitise`, {});
-      notify(done);
-      onChanged();
-    } catch (err) {
-      notify(err instanceof ApiError ? err.message : "Could not sanitise the drawing.", "error");
-      onChanged(); // a drawing that was not clean now carries the reasons
-    } finally {
-      setBusy(false);
-    }
-  }
-  // Sanitising stopped because the result was not clean (a scan, a check failed): no copy, the reasons are kept.
+  // Sanitising is automatic (RfqPrepareJob, after every RFQ sync): nothing to click here, only the result to view.
+  // It stopped because the result was not clean (a scan, a check failed): no copy, the reasons are kept.
   const notClean = !sanitised && drawing.sanitise_warnings.length > 0;
   const ghost = "rounded-md px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-40";
 
@@ -879,25 +866,19 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
             {sanitised ? drawing.sanitised_filename ?? "Sanitised drawing" : "Drawing"}
           </span>
           <span className={`block text-2xs font-medium ${sanitised ? "text-inc" : notClean ? "text-dec" : "text-ink-muted"}`}>
-            {!isPdf ? "Not a PDF: cannot be sanitised" : sanitised ? `Sanitised${drawing.sanitised_at ? ` ${formatDateTime(drawing.sanitised_at)}` : ""}`
-              : notClean ? "Not clean: kept out of the pack (see why below)" : "Not sanitised yet"}
+            {isZip ? "Zip file: the drawing PDFs inside it are given to their parts and sanitised there"
+              : !isPdf ? "Small picture, not a drawing PDF: too small to read or clean; ask Deere for the PDF" : sanitised ? `Sanitised${drawing.sanitised_at ? ` ${formatDateTime(drawing.sanitised_at)}` : ""}`
+              : notClean ? "Not clean: kept out of the pack (see why below)" : "Waiting: being sanitised automatically"}
           </span>
         </span>
-        {busy && <Spinner className="h-3.5 w-3.5" />}
-        {isPdf && (
-          <span className="flex flex-wrap items-center gap-1.5">
-            {sanitised ? <>
-              <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised again.")} className={ghost}>Re-sanitise</button>
-              <button type="button" onClick={() => setViewing({ url: `${sanitisedUrl}?inline=1`, downloadUrl: sanitisedUrl, title: `Sanitised · ${partNumber ?? "Drawing"} · ${drawing.sanitised_filename ?? ""}` })}
-                      className="rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90">View sanitised</button>
-            </> : (
-              <button type="button" disabled={busy} onClick={() => sanitise("Drawing sanitised.")}
-                      className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90 disabled:opacity-40">
-                <SparkIcon size={13} />Sanitise
-              </button>
-            )}
-          </span>
+        <span className="flex flex-wrap items-center gap-1.5">
+        <button type="button" onClick={() => isPdf ? setViewing({ url: `${originalUrl}?inline=1`, downloadUrl: originalUrl, title: `Original · ${partNumber ?? "Drawing"} · ${drawing.filename}` }) : window.open(originalUrl, "_blank")}
+                className="rounded-md border border-line px-2.5 py-1 text-xs font-semibold text-ink transition-colors hover:bg-subtle">{isPdf ? "View original" : "Download original"}</button>
+        {sanitised && (
+          <button type="button" onClick={() => setViewing({ url: `${sanitisedUrl}?inline=1`, downloadUrl: sanitisedUrl, title: `Sanitised · ${partNumber ?? "Drawing"} · ${drawing.sanitised_filename ?? ""}` })}
+                  className="rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90">View sanitised</button>
         )}
+        </span>
       </div>
       {drawing.sanitise_warnings.length > 0 && (sanitised || notClean) && (
         <ul className="mx-3 mb-2.5 space-y-0.5 rounded-md border border-tint-amber bg-tint-amber/30 px-2.5 py-1.5 text-2xs text-tint-amber-ink">

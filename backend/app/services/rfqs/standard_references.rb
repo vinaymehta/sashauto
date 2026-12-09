@@ -66,7 +66,13 @@ module Rfqs
 
     # OCR reads 1 as I and 0 as O in a scan's small lettering ("JDS GII3", "JDS GI13", "JDS I17"): in a code's number part
     # (after its one-letter series, if any) they are digits. "GII3" => "G113", "I17" => "117"; "H30", "A0" unchanged.
+    # The G series (JDS-G113, G25, G169, G252) is all digits after the G: a lowercase l or t read off a scan is a 1 too
+    # ("JDS-Gtl3" => G113).
     def self.digits_fixed(code)
+      if (g = code.match(/\AG(-?)([0-9IOLT]*\d[0-9IOLT]*)\z/))
+        return "G#{g[1]}#{g[2].tr('IOLT', '1011')}"
+      end
+
       m = code.match(/\A([A-HJ-NP-Z]?)(-?)([0-9IO]*\d[0-9IO]*)([A-Z]?)\z/) or return code
       "#{m[1]}#{m[2]}#{m[3].tr('IO', '10')}#{m[4]}"
     end
@@ -105,9 +111,11 @@ module Rfqs
       return [] unless drawing.file.attached?
 
       type = drawing.file.content_type.to_s
-      found = if type.include?("zip")
-                pdfs_in_zip(drawing.file.download).flat_map { |pdf| call(pdf) }.uniq(&:last)
-              elsif type.start_with?("image/")
+      # A zip's PDFs are given to their own parts (Rfqs::ZipDrawings), which link their own standards: the zip itself
+      # carries none (else it showed every standard of all its drawings at once).
+      return RfqDrawingStandard.where(rfq_drawing: drawing).delete_all && [] if type.include?("zip")
+
+      found = if type.start_with?("image/")
                 call(drawing.file.download, image: true)
               else
                 call(drawing.file.download)
@@ -122,18 +130,6 @@ module Rfqs
       end
     rescue ActiveRecord::RecordNotUnique
       retry # two runs linking the same standard at once: the second finds the first's row
-    end
-
-    # A drawing attachment can be a zip of drawings (RFQ 622953 "Hardware Drawings.zip": 28 PDFs): their PDFs' bytes.
-    def self.pdfs_in_zip(data)
-      require "zip"
-      pdfs = []
-      Zip::File.open_buffer(data) do |zip|
-        zip.each { |entry| pdfs << entry.get_input_stream.read if entry.file? && entry.name.downcase.end_with?(".pdf") }
-      end
-      pdfs
-    rescue Zip::Error
-      []
     end
   end
 end

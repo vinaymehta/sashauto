@@ -32,6 +32,11 @@ module PortalSync
     REDIS_POOL.with { |r| r.del(LOCK_KEY) if r.get(LOCK_KEY) == token }
   end
 
+  # Keeps a long run's lock (the online prices of every open RFQ: hours) from lapsing after LOCK_TTL.
+  def self.refresh(token)
+    REDIS_POOL.with { |r| r.expire(LOCK_KEY, LOCK_TTL) if r.get(LOCK_KEY) == token }
+  end
+
   def write(attrs)
     REDIS_POOL.with { |r| r.set(STATUS_KEY, attrs.to_json) }
   end

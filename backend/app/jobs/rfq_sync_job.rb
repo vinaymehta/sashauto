@@ -42,6 +42,7 @@ class RfqSyncJob < ApplicationJob
         JdsnRfqPortal.session do |portal|
           dumps(portal) unless only
           details(portal, only)
+          prices
         end
       end
       finished = true
@@ -144,6 +145,21 @@ class RfqSyncJob < ApplicationJob
     # SASH answered No Quote on every line (Rfqs::DueDates, refreshed by every sync just before this): nothing to read.
     never.reject! { |rfq| rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE) }
     (with_comments + never).uniq
+  end
+
+  # The online price of every part without one (Rfqs::ShopPrice: Deere shop, then RDO), through this run's VPN: the
+  # Deere shop blocks the server's own address for good (CloudFront 403 since 8 Dec 2026). After the RFQs are read and
+  # before the standards download (RfqStandardsJob). A failure here only leaves those prices empty.
+  def prices
+    lines = RfqLine.listed.joins(:rfq).where(rfqs: { open: true }).where.not(rfqs: { details_synced_at: nil })
+                   .where(online_price: nil).order("rfqs.due_date ASC NULLS LAST", :quote_number).to_a
+    return if lines.empty?
+
+    progress("Online prices for #{lines.size} parts (Deere shop, through the VPN)")
+    counts = Rfqs::ShopPrice.call(lines)
+    Rails.logger.info("[jdsn_rfq] online prices: #{counts.inspect}")
+  rescue StandardError => e
+    Rails.logger.warn("[jdsn_rfq] online prices failed: #{e.class}: #{e.message.lines.first&.strip}")
   end
 
   def progress(step = nil)

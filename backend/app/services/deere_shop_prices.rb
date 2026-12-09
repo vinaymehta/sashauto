@@ -19,8 +19,17 @@ class DeereShopPrices
   SHOP = "https://shop.deere.com".freeze
   # SOP Part D: shop.deere.com with zip 60191 and the first dealer it offers.
   ZIP = "60191".freeze
-  PAUSE = DeereShopImages::PAUSE # seconds between page loads, to go easy on the shop
-  WAIT_SECONDS = 20
+  # Seconds between page loads, to go easy on the shop: slower than the photo lookups (DeereShopImages::PAUSE), as about
+  # 300 quick lookups got the server's own address blocked for good (CloudFront 403, Dec 2026). Runs through the RFQ
+  # sync's VPN (RfqSyncJob#prices).
+  PAUSE = 6
+  # The shop is a React page: on this small, often busy box and through the VPN it can take most of a minute before its
+  # buttons respond (Dec 2026: "timed out after 20 seconds" on the dealer box; seen taking over a minute under load).
+  WAIT_SECONDS = 180
+  # While the page hydrates a click on "Select Dealer" is lost, so it is clicked again after this many seconds.
+  CLICK_RETRY_SECONDS = 8
+  # A product page with no price yet is read again this many times, 3 seconds apart, before the part counts as not stocked.
+  PRICE_RETRIES = 4
   # A money amount on the page: "$1,234.56".
   PRICE_RE = /\$\s?(\d[\d,]*\.\d{2})/
 
@@ -39,8 +48,7 @@ class DeereShopPrices
     setup = WebdriverSetup.new
     driver = setup.driver
     begin
-      set_dealer(driver, zip, dealer)
-      yield Finder.new(driver)
+      yield Finder.new(driver, set_dealer(driver, zip, dealer))
     ensure
       begin
         driver.quit
@@ -58,31 +66,47 @@ class DeereShopPrices
   def set_dealer(driver, zip, dealer)
     driver.navigate.to("#{SHOP}/")
     wait = Selenium::WebDriver::Wait.new(timeout: WAIT_SECONDS, ignore: Selenium::WebDriver::Error::StaleElementReferenceError)
-    wait.until { driver.execute_script("const b=document.querySelector('[data-testid=select-dealer-button]'); if(b){b.click(); return true} return false") }
+    # The button is in the page before its script runs, so a click can do nothing: click until the zip box shows.
     input = wait.until do
-      driver.find_elements(css: "input[type=text], input:not([type])").find { |i| visible?(i) && i.attribute("data-testid") != "searchInputCIO" }
+      driver.execute_script("document.querySelector('[data-testid=select-dealer-button]')?.click()")
+      zip_input(driver, CLICK_RETRY_SECONDS)
     end
+    # The box first lists the dealers near the browser's own address (the VPN's, New York): wait for that list, and after
+    # Update for a different one, so a slow Update never prices with a dealer near the wrong zip.
+    near_vpn = wait.until { dealer_names(driver).presence }
     input.clear
     input.send_keys(zip)
-    driver.execute_script("[...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Update')?.click()")
+    wait.until { driver.execute_script("const b=[...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Update'); if(b){b.click(); return true} return false") }
     sleep PAUSE
-    names = wait.until do
-      list = driver.execute_script(<<~JS)
-        return [...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Select' && b.offsetParent).map(b => {
-          let e = b; for (let i = 0; i < 5; i++) { e = e.parentElement; if (e.innerText.split('\\n').length > 4) break; }
-          return e.innerText.split('\\n')[0];
-        });
-      JS
-      list.presence
-    end
+    names = wait.until { (list = dealer_names(driver)).presence && list != near_vpn && list }
     index = dealer ? names.index { |name| name.match?(dealer) } : 0
     raise Error, "No dealer matching #{dealer.inspect} near #{zip} (#{names.join(', ')})" unless index
 
     driver.execute_script("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Select' && b.offsetParent)[arguments[0]].click()", index)
     sleep PAUSE
     Rails.logger.info("[rfq_shop_price] dealer: #{names[index]} (zip #{zip})")
+    names[index] # the dealer whose prices are read (shown with each price on the working sheet)
   rescue Selenium::WebDriver::Error::WebDriverError => e
     raise Error, "Could not set the Deere shop dealer (zip #{zip}): #{e.message.lines.first&.strip}"
+  end
+
+  # The names on the dealer box's cards, in order (each card has a "Select" button).
+  def dealer_names(driver)
+    driver.execute_script(<<~JS)
+      return [...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Select' && b.offsetParent).map(b => {
+        let e = b; for (let i = 0; i < 5; i++) { e = e.parentElement; if (e.innerText.split('\\n').length > 4) break; }
+        return e.innerText.split('\\n')[0];
+      });
+    JS
+  end
+
+  # The dealer box's zip field (not the shop's search box), waited for up to `seconds`; nil if it does not show.
+  def zip_input(driver, seconds)
+    Selenium::WebDriver::Wait.new(timeout: seconds, ignore: Selenium::WebDriver::Error::StaleElementReferenceError).until do
+      driver.find_elements(css: "input[type=text], input:not([type])").find { |i| visible?(i) && i.attribute("data-testid") != "searchInputCIO" }
+    end
+  rescue Selenium::WebDriver::Error::TimeoutError
+    nil
   end
 
   def first_dealer_button(driver)
@@ -100,7 +124,8 @@ class DeereShopPrices
   end
 
   # Reads one part's price from its product page (the dealer is already set on this driver).
-  Finder = Struct.new(:driver) do
+  # `dealer`: the name of the dealer chosen in set_dealer, whose prices this finder reads.
+  Finder = Struct.new(:driver, :dealer) do
     def price_for(part_number)
       item = DeereShopImages.new.find(part_number)
       url = item && item["url"].presence
@@ -108,7 +133,14 @@ class DeereShopPrices
 
       driver.navigate.to(url.start_with?("http") ? url : "#{DeereShopPrices::SHOP}#{url}")
       sleep DeereShopPrices::PAUSE
+      # On a busy box the price can show a few seconds after the pause; give it a little longer before "not stocked".
       amount = read_price
+      DeereShopPrices::PRICE_RETRIES.times do
+        break if amount
+
+        sleep 3
+        amount = read_price
+      end
       amount && { price: amount, currency: "USD" }
     end
 

@@ -133,7 +133,7 @@ module Rfqs
       # (tried on 9 Dec 2026: the Moline address, the drafters' names and the JDM/JDS references were left). With no
       # approval step, it is never handed over half-cleaned (Rfqs::SanitiseDrawing treats this warning as blocking).
       if @words.size < SCAN_BELOW
-        @warnings << "Scanned drawing (its lettering is a picture, not text): it cannot be cleaned automatically; ask Sajal or Deere for a CAD (text) PDF."
+        @warnings << "Scanned drawing (its lettering is a picture, not text): it cannot be cleaned automatically yet, so it is held back."
       end
     end
 
@@ -194,7 +194,7 @@ module Rfqs
         text = normal(w.text)
         text.include?(@deere_pn) || (core.length >= 5 && text.include?(core))
       end
-      @warnings << "The Deere part number was not found on the drawing: the SASH PN could not be placed; check it by hand." if found.empty?
+      @warnings << "The Deere part number was not found on the drawing: so the SASH PN could not be placed." if found.empty?
       found.map { |w| w.box.with(kind: :part_number).padded(PAD) }
     end
 
@@ -248,7 +248,7 @@ module Rfqs
     def title_blocks
       labels = @words.select { |w| w.text.match?(TITLE_LABEL) }
       if labels.select { |w| w.box.x0 > @width * 0.55 }.size < 3
-        @warnings << "No title block was found (right side): nothing was blanked there; check it by hand."
+        @warnings << "No title block was found (right side), so nothing was blanked there."
         return []
       end
 
@@ -423,7 +423,7 @@ module Rfqs
       # Last check before anything is printed (SOP "Check every drawing": zero hits for DEERE, JOHN, JX, JD, the Deere PN,
       # CONFIDENTIAL …): a point that would bring one back is left off, with a warning.
       unsafe, points = points.partition { |t| unsafe_note?(t) }
-      @warnings << "#{unsafe.size} requirement point(s) were left off: they named Deere or a Deere standard. Add the requirement by hand." if unsafe.any?
+      @warnings << "#{unsafe.size} requirement point(s) were left off: they named Deere or a Deere standard." if unsafe.any?
       lines = material + (points.any? ? [ "NOTES (REQUIREMENTS):" ] + points.each_with_index.map { |t, i| "#{i + 1}. #{t}" } : [])
       # A readable size tied to the sheet (not the box, which is tall and would force a tiny shrink_to_fit), to match the
       # drawing's own note lettering.

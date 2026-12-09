@@ -3,7 +3,7 @@
 # 0. Part Category (tracker) for every open RFQ without one, from the descriptions (Rfqs::PartCategory).
 # 1. SASH PN for every part (Rfqs::SashNumbers; a part no commodity letter fits gets none: it goes to Sajal, SOP Part E).
 # 2. Deere shop photo, link and description of the parts not looked up yet (Rfqs::ShopLookup).
-# 3. Online price of the parts without one (Rfqs::ShopPrice: Deere shop, then RDO).
+# 3. (Online prices: looked up by the RFQ sync through its VPN, RfqSyncJob#prices.)
 # 4. Every PDF drawing of a part with a SASH PN, not sanitised yet, is sanitised and given the SOP's automatic checks
 #    (Rfqs::SanitiseDrawing): it is ready for the RFQ pack straight away (no approval step).
 #
@@ -24,7 +24,8 @@ class RfqPrepareJob < ApplicationJob
     step("part category") { Rfqs::PartCategory.fill!(Rfq.open) }
     Rfqs::SashNumbers.call(lines)
     step("shop lookup") { Rfqs::ShopLookup.call(lines.select { |l| l.reload.shop_checked_at.nil? }) }
-    step("online price") { Rfqs::ShopPrice.call(lines.map(&:reload)) }
+    # The online price is looked up by the RFQ sync, through its VPN (RfqSyncJob#prices): the Deere shop blocks this
+    # server's own address.
 
     drawings = RfqDrawing.joins(:rfq_line).where(rfq_lines: { id: lines.map(&:id) }).where(sanitise_status: "none").where.not(rfq_lines: { sash_pn: nil })
     counts = Hash.new(0)

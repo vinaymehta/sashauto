@@ -183,6 +183,7 @@ export default function RfqWorkingSheetPage() {
                         {l.online_price ? (<>
                           <span className="tabular block font-medium text-ink">{formatQty(l.online_price)} {l.price_currency}</span>
                           <span className="block text-xs text-ink-muted">{l.price_source ? SOURCE_SHORT[l.price_source] : "—"}</span>
+                          {l.price_note && <span className="block max-w-56 text-xs text-ink-muted">{l.price_note}</span>}
                         </>) : <span className="font-medium text-accent hover:underline">Add price</span>}
                       </button>
                     </Td>

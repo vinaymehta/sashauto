@@ -45,7 +45,9 @@ module Rfqs
       lines.each do |line|
         result = finder.price_for(line.part_number)
         if result
-          line.update!(online_price: result[:price], price_currency: result[:currency], price_source: source)
+          dealer = finder.respond_to?(:dealer) ? finder.dealer.to_s.squish.presence : nil
+          line.update!(online_price: result[:price], price_currency: result[:currency], price_source: source,
+                       price_note: dealer && "Dealer: #{dealer}")
           counts[:found] += 1
         else
           counts[:not_found] += 1
