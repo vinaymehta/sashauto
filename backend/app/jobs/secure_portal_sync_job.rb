@@ -14,10 +14,21 @@ class SecurePortalSyncJob < ApplicationJob
   sidekiq_options retry: false
 
   # `trigger`: "schedule" (sidekiq-cron) or "manual" (Run sync now, by `user_id`).
-  def perform(trigger = "schedule", user_id = nil)
+  # `attempt`: a scheduled run that found another Deere run going (the keep-alive check, the RFQ sync) waits and tries
+  # again, up to LOCK_RETRIES times, instead of skipping the day's sync (9 Dec 2026: the 08:00 run met the keep-alive in
+  # the same second and was skipped).
+  LOCK_RETRIES = 5
+  LOCK_WAIT = 2.minutes
+
+  def perform(trigger = "schedule", user_id = nil, attempt = 0)
     token = SecureRandom.hex(8)
     unless PortalSync.lock(token)
-      Rails.logger.info("[secure_portal] a sync is already running; this #{trigger} run is skipped")
+      if trigger == "schedule" && attempt < LOCK_RETRIES
+        Rails.logger.info("[secure_portal] a Deere run is going; this scheduled run tries again in #{LOCK_WAIT.inspect} (#{attempt + 1}/#{LOCK_RETRIES})")
+        self.class.set(wait: LOCK_WAIT).perform_later(trigger, user_id, attempt + 1)
+      else
+        Rails.logger.info("[secure_portal] a sync is already running; this #{trigger} run is skipped")
+      end
       return
     end
 

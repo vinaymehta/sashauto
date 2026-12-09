@@ -39,6 +39,7 @@ class RfqStandardsJob < ApplicationJob
           standards.each { |standard| fetch(portal, standard) }
         end
       end
+      drop_ocr_misreads
     rescue JdsnStandardsPortal::NeedsSignIn => e
       log(e.message)
     ensure
@@ -46,6 +47,19 @@ class RfqStandardsJob < ApplicationJob
     end
   end
 
+
+  # A standard JDSN does not have, read only by OCR off scanned drawings ("JDS GTL3"): a misread, not a real reference.
+  # It is removed with its links (a real one is on JDSN, or is on a text drawing too, and stays "Not on JDSN").
+  def drop_ocr_misreads
+    RfqStandard.where(status: "not_found").find_each do |standard|
+      links = RfqDrawingStandard.where(rfq_standard_id: standard.id).includes(rfq_drawing: { file_attachment: :blob })
+      next unless links.any? && links.all? { |ds| Rfqs::StandardReferences.scanned?(ds.rfq_drawing) }
+
+      links.delete_all
+      standard.destroy
+      log("#{standard.code}: not on JDSN and only read by OCR off a scan: dropped as a misread")
+    end
+  end
 
   def fetch(portal, standard)
     found = portal.fetch(standard.code)

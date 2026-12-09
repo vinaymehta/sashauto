@@ -26,10 +26,12 @@ module Rfqs
           File.binwrite(path, data)
           out, _err, status = Open3.capture3("pdftotext", "-layout", path, "-")
           out = "" unless status.success?
-          # A scanned drawing has no text layer: its first pages are read by OCR (tesseract) instead.
-          if out.gsub(/\s/, "").size < 50
+          # A scanned drawing: its lettering is the picture; the text layer is at most a printed banner ("John Deere
+          # Confidential … Printed …", about 30 words: 622953's sheets). Its first pages are read by OCR (tesseract) as
+          # well. Same test as the sanitiser (DrawingSanitiser::SCAN_BELOW).
+          if out.split.size < SCAN_BELOW
             Open3.capture3("pdftoppm", "-l", "3", "-r", "300", "-gray", "-png", path, File.join(dir, "page"))
-            out = Dir[File.join(dir, "page*.png")].sort.map { |png| ocr(png) }.join("\n")
+            out = [ out, *Dir[File.join(dir, "page*.png")].sort.map { |png| ocr(png) } ].join("\n")
           end
           out
         end
@@ -38,6 +40,7 @@ module Rfqs
       current = text.upcase.lines.reject { |line| history?(line) }.join
       paint = current.scan(PAINT).map { |std, suffix| [ "JDM #{std}#{suffix}", "JDM #{std}" ] }
       plain = current.gsub(PAINT, " ").scan(REFERENCE).filter_map do |prefix, code|
+        code = digits_fixed(code)
         written = "#{prefix} #{code}"
         normalized = RfqStandard.normalize(written)
         [ written, normalized ] if normalized
@@ -61,7 +64,15 @@ module Rfqs
       line.match?(/\bWAS\b/) && line.match?(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[A-Z]{3}\d{2,4}\b/)
     end
 
+    # OCR reads 1 as I and 0 as O in a scan's small lettering ("JDS GII3", "JDS GI13", "JDS I17"): in a code's number part
+    # (after its one-letter series, if any) they are digits. "GII3" => "G113", "I17" => "117"; "H30", "A0" unchanged.
+    def self.digits_fixed(code)
+      m = code.match(/\A([A-HJ-NP-Z]?)(-?)([0-9IO]*\d[0-9IO]*)([A-Z]?)\z/) or return code
+      "#{m[1]}#{m[2]}#{m[3].tr('IO', '10')}#{m[4]}"
+    end
+
     STEEL_STANDARD = "JDM A0".freeze
+    SCAN_BELOW = 40 # text-layer words: fewer means a scanned drawing
 
     # "JDM 5160H" / "JDM 1080F" (a four-digit steel grade after JDM) => "5160H"; anything else nil.
     def self.steel_grade(reference)
@@ -75,6 +86,19 @@ module Rfqs
       status.success? ? out : ""
     rescue Errno::ENOENT
       ""
+    end
+
+    # A drawing read by OCR (a picture, or a scan whose text layer is at most a banner): its references can be misreads.
+    def self.scanned?(drawing)
+      return false unless drawing.file.attached?
+      return true if drawing.file.content_type.to_s.start_with?("image/")
+      return false unless drawing.file.content_type.to_s.include?("pdf")
+
+      Dir.mktmpdir("scan") do |dir|
+        path = File.join(dir, "drawing.pdf")
+        File.binwrite(path, drawing.file.download)
+        Open3.capture3("pdftotext", "-f", "1", "-l", "1", path, "-").first.split.size < SCAN_BELOW
+      end
     end
 
     def self.link!(drawing)

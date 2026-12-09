@@ -42,12 +42,17 @@ module Rfqs
         # Deere writes "NOUN, details" ("SPINDLE, COULTER" is a spindle, not a disc): only the text before the first comma or
         # semicolon names the part; in it (plain English, "HUB SEAL") the keyword that comes last. `fits`: the letters with
         # a keyword there.
-        words = " #{text.to_s.upcase.split(/[,;]/).first.to_s.gsub(/[^A-Z0-9]+/, ' ').squish} "
-        at = @commodities.filter_map do |c|
-          pos = c.keywords.filter_map { |k| words.rindex(" #{k} ") }.max
-          [ c.letter, pos ] if pos
+        # When that names nothing ("KIT, HD SCRAPER BLADE", "HALF, CLAMP"), the whole description.
+        head = text.to_s.upcase.split(/[,;]/).first.to_s
+        [ head, text.to_s.upcase ].uniq.each do |part|
+          # Text in brackets only adds detail: "CAP (SPINDLE)" is a cap.
+          words = " #{part.gsub(/\([^)]*\)?/, ' ').gsub(/[^A-Z0-9]+/, ' ').squish} "
+          at = @commodities.filter_map do |c|
+            pos = c.keywords.filter_map { |k| words.rindex(" #{k} ") }.max
+            [ c.letter, pos ] if pos
+          end
+          return [ at.max_by(&:last).first, at.map(&:first) ] if at.any?
         end
-        return [ at.max_by(&:last).first, at.map(&:first) ] if at.any?
       end
       [ nil, [] ]
     end
@@ -59,6 +64,10 @@ module Rfqs
 
       attrs = if line.sash_pn_source == "manual" && line.sash_pn.present?
         { sash_pn_note: clash(line, line.sash_pn) }
+      elsif line.sash_pn_source == "rule" && line.sash_pn.present? && line.drawings.where.not(sanitised_filename: nil).exists?
+        # Its sanitised drawing already carries this number (file name and title block): it never changes, even when the
+        # commodity table changes later.
+        {}
       elsif (product = Product.find_by(part_number: line.part_number)) && product.sash_part.present?
         { sash_pn: product.sash_part, sash_pn_source: "product", sash_pn_note: nil }
       else

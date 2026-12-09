@@ -861,10 +861,13 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
       onChanged();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : "Could not sanitise the drawing.", "error");
+      onChanged(); // a drawing that was not clean now carries the reasons
     } finally {
       setBusy(false);
     }
   }
+  // Sanitising stopped because the result was not clean (a scan, a check failed): no copy, the reasons are kept.
+  const notClean = !sanitised && drawing.sanitise_warnings.length > 0;
   const ghost = "rounded-md px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-40";
 
   return (
@@ -875,8 +878,9 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
           <span className="block truncate text-sm font-semibold text-ink" title={sanitised ? drawing.sanitised_filename ?? undefined : undefined}>
             {sanitised ? drawing.sanitised_filename ?? "Sanitised drawing" : "Drawing"}
           </span>
-          <span className={`block text-2xs font-medium ${sanitised ? "text-inc" : "text-ink-muted"}`}>
-            {!isPdf ? "Not a PDF: cannot be sanitised" : sanitised ? `Sanitised${drawing.sanitised_at ? ` ${formatDateTime(drawing.sanitised_at)}` : ""}` : "Not sanitised yet"}
+          <span className={`block text-2xs font-medium ${sanitised ? "text-inc" : notClean ? "text-dec" : "text-ink-muted"}`}>
+            {!isPdf ? "Not a PDF: cannot be sanitised" : sanitised ? `Sanitised${drawing.sanitised_at ? ` ${formatDateTime(drawing.sanitised_at)}` : ""}`
+              : notClean ? "Not clean: kept out of the pack (see why below)" : "Not sanitised yet"}
           </span>
         </span>
         {busy && <Spinner className="h-3.5 w-3.5" />}
@@ -895,7 +899,7 @@ function DrawingRow({ rfqId, partNumber, drawing, onChanged }: {
           </span>
         )}
       </div>
-      {sanitised && drawing.sanitise_warnings.length > 0 && (
+      {drawing.sanitise_warnings.length > 0 && (sanitised || notClean) && (
         <ul className="mx-3 mb-2.5 space-y-0.5 rounded-md border border-tint-amber bg-tint-amber/30 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
           {drawing.sanitise_warnings.map((w, i) => <li key={i} className="flex gap-1"><AlertIcon size={12} className="mt-px shrink-0" />{w}</li>)}
         </ul>

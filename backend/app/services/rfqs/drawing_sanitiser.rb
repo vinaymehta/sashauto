@@ -128,8 +128,16 @@ module Rfqs
           line.css("word").each { |w| @words << Word.new(text: w.text.strip, box: box_of(w), line: [ b, l ], block: b) }
         end
       end
-      @warnings << "The drawing has no text layer: nothing could be found to remove; check it by hand." if @words.empty?
+      # A scanned drawing (its lettering is the picture, as 622953's N164595: only a printed banner is text) cannot be
+      # cleaned automatically: OCR reads its small title-block lettering too poorly to find every name, address and code
+      # (tried on 9 Dec 2026: the Moline address, the drafters' names and the JDM/JDS references were left). With no
+      # approval step, it is never handed over half-cleaned (Rfqs::SanitiseDrawing treats this warning as blocking).
+      if @words.size < SCAN_BELOW
+        @warnings << "Scanned drawing (its lettering is a picture, not text): it cannot be cleaned automatically; ask Sajal or Deere for a CAD (text) PDF."
+      end
     end
+
+    SCAN_BELOW = 40 # text-layer words: fewer means a scan
 
     def box_of(node, kind = nil)
       Box.new(kind: kind, x0: node["xmin"].to_f, y0: node["ymin"].to_f, x1: node["xmax"].to_f, y1: node["ymax"].to_f)

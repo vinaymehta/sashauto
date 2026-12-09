@@ -12,12 +12,18 @@ module Rfqs
   # * the SASH PN is on the drawing and the file name is <SASH PN>_<rev>.pdf;
   # * the sanitiser had no warning (Deere PN not found, no title block …).
   #
-  # A failed check is added to the drawing's warnings. The result is always "ready": it goes into the RFQ pack
-  # as it is (no approval step; SASH decided to drop it).
+  # The text search runs on the cleaned drawing's text AND on its picture by OCR (the cleaned page is an image: lettering
+  # left on it is not text). There is no approval step (SASH dropped it), so these checks are the gate: a drawing that
+  # fails any of them, or that the sanitiser could not fully clean (no title block found, Deere PN not found …), gets no
+  # sanitised copy and stays "none" with its warnings (raises NotClean); only a clean one becomes "ready" for the pack.
   #
-  #   Rfqs::SanitiseDrawing.call(drawing, by: user)   # => drawing ("ready")
+  #   Rfqs::SanitiseDrawing.call(drawing, by: user)   # => drawing ("ready") | raises NotClean / Error
   class SanitiseDrawing
     class Error < StandardError; end
+    class NotClean < Error; end
+
+    # Sanitiser warnings that mean Deere data may be left on the drawing.
+    BLOCKING = /\ACheck failed|No title block was found|was not found on the drawing|no text layer|were left off|Scanned drawing/
 
     FORBIDDEN = %w[DEERE JOHN CONFIDENTIAL PROPRIETARY COPYRIGHT].freeze
 
@@ -49,6 +55,12 @@ module Rfqs
 
       result = sanitise_sheets(data, line, requirements)
       warnings = result.report[:warnings] + failed_checks(result, line)
+      blocking = warnings.select { |w| w.sub(/\ASheet \d+: /, "").match?(BLOCKING) }
+      if blocking.any?
+        @drawing.sanitised_file.purge if @drawing.sanitised_file.attached?
+        @drawing.update!(sanitise_status: "none", sanitise_warnings: warnings, sanitised_filename: nil, sanitised_at: nil)
+        raise NotClean, "Not clean, so not ready: #{blocking.join(' ')}"
+      end
       @drawing.sanitised_file.attach(io: StringIO.new(result.pdf), filename: result.filename, content_type: "application/pdf")
       @drawing.update!(sanitise_status: "ready", sanitise_warnings: warnings, sanitised_filename: result.filename,
                        sanitised_at: Time.current, sanitised_by: @by)
@@ -94,12 +106,18 @@ module Rfqs
 
     # The SOP's checks on the sanitised PDF: each failure as a warning line.
     def failed_checks(result, line)
-      text, info = Dir.mktmpdir("check") do |dir|
+      text, seen, info = Dir.mktmpdir("check") do |dir|
         path = File.join(dir, "sanitised.pdf")
         File.binwrite(path, result.pdf)
-        [ Open3.capture3("pdftotext", "-layout", path, "-").first, Open3.capture3("pdfinfo", path).first ]
+        Open3.capture3("pdftoppm", "-r", "300", "-gray", "-png", path, File.join(dir, "page"))
+        ocr = Dir[File.join(dir, "page*.png")].sort.map { |png| Open3.capture3("tesseract", png, "-", "--psm", "11").first }.join("\n")
+        [ Open3.capture3("pdftotext", "-layout", path, "-").first, ocr, Open3.capture3("pdfinfo", path).first ]
       end
       up = text.upcase
+      # What a person would see on the picture (OCR): the words only, as OCR also reads line art as stray letters.
+      seen_up = seen.upcase
+      seen_hits = (FORBIDDEN + %w[MOLINE]).select { |w| seen_up.match?(/\b#{w}\b/) } # Moline, Illinois: Deere's address
+      seen_hits << "a Deere standard (JDM/JDS …)" if seen_up.match?(/\bJD[MSHQN]\s*-?\s*[A-Z]?\d/)
       hits = FORBIDDEN.select { |w| up.include?(w) }
       hits << "JX" if up.match?(/\bJX/)
       hits << "JD" if up.match?(/\bJD/)
@@ -111,6 +129,9 @@ module Rfqs
 
       failed = []
       failed << "Check failed: the cleaned drawing still has #{hits.join(', ')} in its text." if hits.any?
+      pn_seen = pn.length >= 5 && seen_up.gsub(/[^A-Z0-9]/, "").include?(pn)
+      seen_hits << "the Deere PN" if pn_seen
+      failed << "Check failed: #{seen_hits.join(', ')} can still be read on the cleaned drawing (OCR)." if seen_hits.any?
       failed << "Check failed: the cleaned PDF has metadata (#{meta.join(', ')})." if meta.any?
       failed << "Check failed: the SASH PN is not on the cleaned drawing." unless up.include?(line.sash_pn.to_s.upcase)
       unless result.filename.start_with?(line.sash_pn.to_s) && !result.filename.upcase.include?(pn)

@@ -15,11 +15,11 @@ cache_cleanup:
   description: "Delete expired cache files, at 02:30 IST"
 # Keeps the JDSN sign-in (tmp/browser_sessions/jdsn.json) from going idle; never types a password or asks for an SMS.
 jdsn_keep_alive:
-  cron: "*/20 * * * * Asia/Kolkata"
+  cron: "10,30,50 * * * * Asia/Kolkata"
   class: "JdsnKeepAliveJob"
   queue: "default"
   active_job: true
-  description: "JDSN: keep the saved sign-in alive, every 20 minutes"
+  description: "JDSN: keep the saved sign-in alive, every 20 minutes at :10/:30/:50 (never at the 08:00 order sync)"
 # Daily Dashboard AI analysis (Dashboard::AiSummaryJob).
 dashboard_ai_summary:
   cron: "30 8 * * * Asia/Kolkata"

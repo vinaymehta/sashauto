@@ -133,6 +133,19 @@ class RfqSyncJob < ApplicationJob
     Rails.logger.warn("[jdsn_rfq] RFQ #{rfq.rfq_number}: #{e.class}: #{message}")
   end
 
+  # The RFQs to read this run, in order (see the class comment).
+  def targets(only)
+    with_comments = Rfq.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
+    return (with_comments + Rfq.where(id: only).order(:due_date).to_a).uniq if only
+
+    # An RFQ whose Bulk Quote page had no quote line (JdsnRfqPortal::EmptyGrid) is tried once a day only.
+    never = Rfq.open.where(details_synced_at: nil).order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
+    never.reject! { |rfq| rfq.details_error.to_s.include?("no quote lines") && rfq.details_error.include?("checked #{Date.current.iso8601}") }
+    # SASH answered No Quote on every line (Rfqs::DueDates, refreshed by every sync just before this): nothing to read.
+    never.reject! { |rfq| rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE) }
+    (with_comments + never).uniq
+  end
+
   def progress(step = nil)
     RfqSync.write(@run.merge(state: "running", step: step, results: @results, details: @details))
   end
