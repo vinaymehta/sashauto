@@ -37,6 +37,37 @@ module Rfqs
     # Text JDSN puts in the Part Number(s) cell besides part numbers ("More Exist" when the list is cut short).
     NOT_PARTS = %w[MORE EXIST EXISTS].freeze
 
+    # The part numbers of a dump's Part Number(s) cell. JDSN writes them stuck together with nothing between them
+    # (AB1234CDE56789More Exist), so a run of letters and digits is cut where letters follow 4 or more digits.
+    def self.part_numbers(value)
+      value.to_s.upcase.gsub(/MORE\s*EXISTS?/, " ").split(/[\s,;]+/).map { |p| p.delete_suffix(".") }
+           .select { |p| p.match?(/\A[A-Z0-9][A-Z0-9\-.]*\z/) && NOT_PARTS.exclude?(p) }
+           .flat_map { |p| unglue(p) }.uniq
+    end
+
+    # A Deere part number has letters then digits (with at times a letter or two between or after them): a new one
+    # starts where letters follow a run of 4 or more digits. Pieces without digits stay on the part before them.
+    def self.unglue(token)
+      return [ token ] unless token.match?(/\A[A-Z0-9]+\z/)
+
+      token.split(/(?<=\d)(?=[A-Z])/).each_with_object([]) do |piece, parts|
+        if parts.any? && parts.last[/\d+\z/].to_s.length >= 4 && piece.match?(/\d/)
+          parts << piece
+        elsif parts.any?
+          parts[-1] += piece
+        else
+          parts << piece
+        end
+      end
+    end
+
+    # Whether a dump row's Part Number(s) cell ends in "More Exist": JDSN cut the list short there.
+    def self.parts_cut_short?(row_data)
+      row_data.to_h.any? do |header, value|
+        COLUMNS[:part_numbers].include?(header.to_s.downcase.gsub(/[^a-z0-9]/, "")) && value.to_s.match?(/more\s*exists?/i)
+      end
+    end
+
     def self.call(path:, filename:, entity:, source:, user: nil)
       new(path, filename, entity, source, user).call
     end
@@ -182,8 +213,7 @@ module Rfqs
     end
 
     def part_numbers(value)
-      value.to_s.upcase.split(/[\s,;]+/).map { |p| p.delete_suffix(".") }
-           .select { |p| p.match?(/\A[A-Z0-9][A-Z0-9\-.]*\z/) && NOT_PARTS.exclude?(p) }.uniq
+      self.class.part_numbers(value)
     end
 
     # Quote Due Date: an Excel date, a day number, or text as JDSN writes it (12/15/2026, 15-Dec-2026, 2026-12-15,

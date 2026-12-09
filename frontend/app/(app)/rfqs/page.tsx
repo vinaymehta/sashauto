@@ -295,7 +295,7 @@ function Row({ rfq, columns, onOpen, onSave }: {
       case "parts":
         return (
           <Td key={key} className="py-3 align-top">
-            <span className="block font-medium">{formatCount(rfq.part_numbers.length)} part{rfq.part_numbers.length === 1 ? "" : "s"}</span>
+            <PartCount rfq={rfq} />
             {!rfq.details_synced_at ? <span className="block text-xs text-ink-faint">Drawings not read yet</span>
               : rfq.line_counts.without_drawing > 0 ? (
                 <span className="block text-xs font-medium text-dec">
@@ -834,6 +834,19 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
         </ConfirmDialog>
       )}
     </Sheet>
+  );
+}
+
+// How many parts the RFQ has: the quote lines read from JDSN once its details are read (exact), otherwise the part
+// numbers of the dump row, with "+" when JDSN cut that list short ("More Exist").
+function PartCount({ rfq }: { rfq: Rfq }) {
+  const read = Boolean(rfq.details_synced_at) && rfq.line_counts.lines > 0;
+  const count = read ? rfq.line_counts.lines : rfq.part_numbers.length;
+  const more = !read && rfq.parts_cut_short;
+  return (
+    <span className="block font-medium" title={more ? "The RFQ list shows only the first parts: Get details from JDSN for the full count." : undefined}>
+      {formatCount(count)}{more ? "+" : ""} part{count === 1 && !more ? "" : "s"}
+    </span>
   );
 }
 

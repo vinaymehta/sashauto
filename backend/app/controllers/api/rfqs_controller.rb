@@ -465,7 +465,7 @@ module Api
 
     def rfq_json(rfq, latest_ids)
       { id: rfq.id, entity: rfq.entity, entity_label: Rfq.entity_label(rfq.entity), rfq_number: rfq.rfq_number, description: rfq.description,
-        program: rfq.program, part_numbers: rfq.part_numbers, units: rfq.units, rfq_type: rfq.rfq_type, request_purpose: rfq.request_purpose,
+        program: rfq.program, part_numbers: rfq.part_numbers, parts_cut_short: Rfqs::DumpImport.parts_cut_short?(rfq.row_data), units: rfq.units, rfq_type: rfq.rfq_type, request_purpose: rfq.request_purpose,
         quote_status: rfq.quote_status, due_date: rfq.due_date, previous_due_date: rfq.previous_due_date, due_date_changed_at: rfq.due_date_changed_at,
         part_category: rfq.part_category, quote_submitted: rfq.quote_submitted, quote_submitted_at: rfq.quote_submitted_at,
         quote_submitted_by: rfq.quote_submitted_by&.name, open: rfq.open, closed_at: rfq.closed_at,

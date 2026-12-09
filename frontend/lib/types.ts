@@ -1038,6 +1038,8 @@ export interface Rfq {
   description: string | null;
   program: string | null;
   part_numbers: string[];
+  /** The dump's Part Number(s) cell ends in "More Exist": JDSN cut the list short. */
+  parts_cut_short: boolean;
   units: string | null;
   rfq_type: string | null;
   request_purpose: string | null;
