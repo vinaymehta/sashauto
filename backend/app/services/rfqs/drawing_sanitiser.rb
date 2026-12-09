@@ -50,7 +50,9 @@ module Rfqs
     NOTICE = /confidential|proprietary|copyright|rights\s+reserved|trade\s+secret|unpublished|©/i
     # Unimil (Brazil) is a John Deere company: its name and logo come off too.
     BRAND = /\A(?:john|deere|deere's|deere&|essentials|perma-?loc|unimil)[[:punct:]®]*\z/i
-    STANDARD = /\AJD[A-Z]{0,2}(?:-?[A-Z]?\d{1,5}[A-Z]?)?[[:punct:]]*\z/
+    # Any word that starts with JD is a Deere code: JDM A4, JDS-G113, JD90, and longer ones such as "JDV2-HT4" (heat
+    # treatment, RFQ 700285) that the old pattern let through into the material line.
+    STANDARD = /\A[[:punct:]]*JD[A-Z0-9-]*[[:punct:]]*\z/ # also "(JDV" in "(JDV 21 INSPECTION)"
     STANDARD_CODE = /\A[A-Z]{0,2}-?\d{1,5}[A-Z]?[[:punct:]]*\z/
     DATE = %r{\A(?:\d{1,2}[-/.](?:\d{1,2}|[A-Z]{3})[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[A-Z]{3}\d{2,4})[[:punct:]]*\z}i
     TITLE_LABEL = /\A(?:drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|originator|title|scale|sheet|dwg|release|
@@ -64,7 +66,7 @@ module Rfqs
     # same line and just below (the name/date value) is blanked with the label.
     PERSON_LABEL = /\A(?:originator|drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|dwg|eng|mfg|appr|released|release|desenhado|verificado|aprovado|nome)[[:punct:]]*\z/i
     PREVIEW_COLOURS = { part_number: "blue", brand: "red", notice: "red", standard: "orange", date: "magenta",
-                        title_block: "green", revision_table: "purple" }.freeze
+                        title_block: "green", revision_table: "purple", sibling: "blue" }.freeze
 
     def self.call(...)
       new(...).call
@@ -89,9 +91,12 @@ module Rfqs
         source = File.join(dir, "original.pdf")
         File.binwrite(source, @pdf_data)
         read_layout(source)
+        use_drawing_part_number
         @material = material_text
         boxes = find_boxes
         png, dpi = render(source, dir)
+        boxes = boxes.map { |b| clipped.include?(b) ? fit_to_ink(png, dpi, b, clipped[b]) : b }
+        boxes += margin_strips(png, dpi)
         preview = outline(png, boxes, dpi, dir) if @preview
         blank(png, boxes, dpi)
         # The requirement notes go into the bottom-RIGHT corner we cleared (where the Deere title block / codes were). Use
@@ -146,6 +151,7 @@ module Rfqs
     def find_boxes
       boxes = []
       boxes.concat(part_number_boxes)
+      boxes.concat(sibling_boxes)
       boxes.concat(brand_boxes)
       boxes.concat(notice_boxes)
       boxes.concat(standard_boxes)
@@ -188,14 +194,53 @@ module Rfqs
       @words.count { |w| w.line == word.line } == 1
     end
 
+    DEERE_PN_LIKE = /\A(?:JX)?[A-Z]{1,3}\d{4,}[A-Z]?\z/
+
+    # Deere sometimes attaches the drawing of the part under another number (RFQ 725037: line JXAN231796, drawing
+    # "PART NUMBER JXA22050"). When the line's number is nowhere on the drawing, the number in the drawing's own
+    # PART NUMBER field is the Deere PN that is replaced by the SASH PN (so it does not stay readable).
+    def use_drawing_part_number
+      core = @deere_pn.delete_prefix("JX")
+      return if @words.any? { |w| (t = normal(w.text)).include?(@deere_pn) || (core.length >= 5 && t.include?(core)) }
+
+      label = @words.find do |w|
+        w.text.casecmp?("PART") &&
+          @words.any? { |n| (n.box.y0 - w.box.y0).abs < 3 && n.box.x0 > w.box.x0 && n.box.x0 < w.box.x1 + 30 && n.text.match?(/\A(NUMBER|NO\.?)\z/i) }
+      end
+      return unless label
+
+      value = @words.select { |w| w.box.y0 > label.box.y0 - 2 && w.box.y0 < label.box.y1 + 40 && w.box.x1 > label.box.x0 - 20 &&
+                                 w.box.x0 < label.box.x1 + 200 && normal(w.text).match?(DEERE_PN_LIKE) }
+                    .min_by { |w| [ (w.box.y0 - label.box.y0).abs, (w.box.x0 - label.box.x0).abs ] }
+      return unless value
+
+      @warnings << "The drawing shows Deere part number #{normal(value.text)} (the RFQ line says #{@deere_pn}): it was replaced by the SASH PN."
+      @deere_pn = normal(value.text)
+    end
+
     def part_number_boxes
       core = @deere_pn.delete_prefix("JX")
       found = @words.select do |w|
         text = normal(w.text)
         text.include?(@deere_pn) || (core.length >= 5 && text.include?(core))
       end
-      @warnings << "The Deere part number was not found on the drawing: so the SASH PN could not be placed." if found.empty?
+      @warnings << "The Deere part number was not found on the drawing, so the SASH PN could not be placed." if found.empty?
       found.map { |w| w.box.with(kind: :part_number).padded(PAD) }
+    end
+
+    # The Deere number of the mirror part drawn on the same sheet (N130194 R.H. beside N130195 L.H., RFQ 705250): same
+    # letters and length, only the last two digits differ. It is blanked, not replaced: it is not this part.
+    def sibling_boxes
+      core = @deere_pn.delete_prefix("JX")
+      return [] unless (m = core.match(/\A([A-Z]{1,3})(\d{4,})([A-Z]?)\z/))
+
+      head = "#{m[1]}#{m[2][0..-3]}"
+      @words.filter_map do |w|
+        text = normal(w.text)[/[A-Z]{1,3}\d{4,}[A-Z]?/]
+        next unless text && text != core && text.size == core.size && text.start_with?(head) && !text.include?(core)
+
+        w.box.with(kind: :sibling).padded(PAD)
+      end
     end
 
     # A brand word: the word itself; a short line with one (a label such as "Essentials by John Deere" or "Deere &
@@ -219,6 +264,106 @@ module Rfqs
     end
 
     # "JDM H30", "JDS-G113", "JDH 612": the standard word and the code after it on the same line.
+    # The box cut back, above and below, to halfway between it and any word on another line that it would overlap.
+    def clear_of_neighbours(box, own)
+      full = box
+      @words.each do |w|
+        next if own.include?(w)
+
+        b = w.box
+        next unless b.x1 > box.x0 && b.x0 < box.x1 && b.y1 > box.y0 && b.y0 < box.y1 # overlaps the padded box
+
+        mid_own = (box.y0 + box.y1) / 2
+        mid_other = (b.y0 + b.y1) / 2
+        next if (mid_other - mid_own).abs < 2 # same line: a neighbour word to the side, left as it is
+
+        if mid_other > mid_own
+          box = box.with(y1: [ box.y1, (own.map { |o| o.box.y1 }.max + b.y0) / 2.0 ].min)
+        else
+          box = box.with(y0: [ box.y0, (own.map { |o| o.box.y0 }.min + b.y1) / 2.0 ].max)
+        end
+      end
+      clipped[box] = full unless box == full
+      box
+    end
+
+    # Boxes cut back for a neighbouring line, with the box they had before (see #fit_to_ink).
+    def clipped = (@clipped ||= {})
+
+    INK_SEARCH = 6.0 # points an edge may move to reach white
+    INK_LEVEL = 160  # grey value below which a pixel is ink
+
+    # pdftotext's word boxes are taller than the letters and the letters do not sit in their middle, so a box cut back
+    # halfway between two lines can leave the tops of its letters and cut into the next line (RFQ 700285, "JDHZ 613").
+    # Here the image decides: each cut edge moves to the nearest row with no ink across the box (never past the box it had
+    # before), and each side moves out while the letters' strokes go on (a stroke font draws wider than its text box).
+    def fit_to_ink(png, dpi, box, full)
+      scale = dpi / 72.0
+      x0 = (box.x0 * scale).floor; x1 = (box.x1 * scale).ceil
+      reach = (INK_SEARCH * scale).ceil
+      cx0 = [ x0 - reach, 0 ].max
+      cx1 = [ x1 + reach, (@width * scale).ceil - 1 ].min
+      cy0 = [ (full.y0 * scale).floor, 0 ].max
+      cy1 = [ (full.y1 * scale).ceil, (@height * scale).ceil - 1 ].min
+      w = cx1 - cx0 + 1
+      h = cy1 - cy0 + 1
+      return box if w <= 0 || h <= 0
+
+      raw = IO.popen([ "stream", "-map", "i", "-storage-type", "char", "-extract", "#{w}x#{h}+#{cx0}+#{cy0}", png, "-" ], "rb", err: File::NULL, &:read)
+      return box unless raw && raw.bytesize >= w * h
+
+      ink = ->(x, y) { raw.getbyte((y - cy0) * w + (x - cx0)) < INK_LEVEL }
+      white_row = ->(y) { (x0..x1).none? { |x| x >= cx0 && x <= cx1 && ink.(x, y) } }
+      top = (box.y0 * scale).floor.clamp(cy0, cy1)
+      bottom = (box.y1 * scale).ceil.clamp(cy0, cy1)
+      nearest = ->(edge) { (0..reach).flat_map { |d| [ edge - d, edge + d ] }.find { |y| y.between?(cy0, cy1) && white_row.(y) } }
+      top = nearest.(top) || top if box.y0 > full.y0
+      bottom = nearest.(bottom) || bottom if box.y1 < full.y1
+      return box if bottom <= top
+
+      ink_col = ->(x) { (top..bottom).any? { |y| ink.(x, y) } }
+      right = x1
+      right += 1 while right < cx1 && ink_col.(right + 1)
+      left = x0
+      left -= 1 while left > cx0 && ink_col.(left - 1)
+      box.with(x0: left / scale, y0: top / scale, x1: (right + 1) / scale, y1: bottom / scale)
+    end
+
+    MARGIN = 0.05       # the right part of the sheet searched for the drawing frame
+    FRAME_INK = 0.7     # share of the rows a column must be inked in to be the frame's line
+    STRIP_HEIGHT = 0.06 # share of the sheet's height from which a block of ink in the margin is a title strip
+    STRIP_GAP = 6.0     # points of white a strip may have inside it
+
+    # Deere sheets repeat the part number, version and sheet in a strip turned on its side in the right margin, outside the
+    # frame. Often it is outlines, not text (RFQ 705250, "N130194 & 195 JD90 1/1 V"), so no word box finds it: the image
+    # does. Right of the frame's line only the zone letters and their ticks are short; any tall block of ink there is the
+    # strip and is blanked. A sheet without a frame line near the right edge is left as it is.
+    def margin_strips(png, dpi)
+      scale = dpi / 72.0
+      full_w = (@width * scale).ceil
+      h = (@height * scale).ceil
+      x_from = (full_w * (1 - MARGIN)).floor
+      w = full_w - x_from
+      raw = IO.popen([ "stream", "-map", "i", "-storage-type", "char", "-extract", "#{w}x#{h}+#{x_from}+0", png, "-" ], "rb", err: File::NULL, &:read)
+      return [] unless raw && raw.bytesize >= w * h
+
+      ink = ->(x, y) { raw.getbyte(y * w + x) < INK_LEVEL }
+      inked = (0...w).map { |x| (0...h).step(2).count { |y| ink.(x, y) } }
+      frame = (0...w).select { |x| inked[x] * 2 >= h * FRAME_INK }.max
+      return [] unless frame
+
+      x0 = frame + 1
+      x0 += 1 while x0 < w && inked[x0] * 2 >= h * FRAME_INK # the frame line's own width
+      return [] if x0 >= w - 2
+
+      rows = (0...h).select { |y| (x0...w).any? { |x| ink.(x, y) } }
+      gap = (STRIP_GAP * scale).ceil
+      runs = rows.chunk_while { |a, b| b - a <= gap }.select { |r| r.last - r.first >= h * STRIP_HEIGHT }
+      runs.map do |r|
+        Box.new(kind: :title_block, x0: (x_from + x0) / scale, y0: r.first / scale, x1: @width, y1: (r.last + 1) / scale).padded(PAD)
+      end
+    end
+
     def standard_boxes
       @words.each_with_index.flat_map do |w, i|
         next [] unless w.text.match?(STANDARD)
@@ -226,7 +371,9 @@ module Rfqs
         following = @words[i + 1]
         parts = [ w ]
         parts << following if following && following.line == w.line && following.text.match?(STANDARD_CODE)
-        parts.map { |p| p.box.with(kind: :standard).padded(PAD) }
+        # A code inside a note sits between other lines of the note: its white box stops halfway to them, as full
+        # padding clipped them ("1.35 ± 0.15 EFFECTIVE CASE DEPTH", RFQ 700285). The OCR check catches any trace left.
+        parts.map { |p| clear_of_neighbours(p.box.with(kind: :standard).padded(PAD), parts) }
       end
     end
 
@@ -245,8 +392,16 @@ module Rfqs
     # Sheet, Rev …) in the right part of the sheet. A Creo drawing often has two — a strip along the top right and a block
     # in the bottom right — so each cluster is blanked, from its label rows out to the nearest top/bottom edge and the
     # right edge. The SASH PN is drawn back on afterwards (build_pdf), so blanking the strip it sits in is fine.
+    SENTENCE_WORDS = 6 # words on one pdftotext line from which it is a note, not a title-block caption row
+
     def title_blocks
-      labels = @words.select { |w| w.text.match?(TITLE_LABEL) }
+      # A caption stands alone; the same word inside a sentence is drawing text ("… ON FINISH MACHINED AREAS", "CENTER 80%
+      # OF FACE WIDTH", RFQ 700285: they pulled the title block over a heat-treatment note and a chart).
+      # A row of captions (pdftotext often puts DRAWN CHECKED SCALE … on one line) is mostly captions: it still counts.
+      sentence = @words.group_by(&:line).select do |_, ws|
+        ws.size >= SENTENCE_WORDS && ws.count { |w| w.text.match?(TITLE_LABEL) } * 2 < ws.size
+      end.keys.to_set
+      labels = @words.select { |w| w.text.match?(TITLE_LABEL) && !sentence.include?(w.line) }
       if labels.select { |w| w.box.x0 > @width * 0.55 }.size < 3
         @warnings << "No title block was found (right side), so nothing was blanked there."
         return []
@@ -254,17 +409,43 @@ module Rfqs
 
       # The top strip (a header band across the top) and the bottom block (bottom-right corner) are each their own band,
       # so growing one never reaches the other or the Notes block that sits to the left of the bottom corner.
-      top = title_box(labels.select { |w| w.box.y0 < @height * 0.1 },
-                      ->(b) { b.y0 < @height * 0.12 }, :top)
+      # Only labels on the right side count for it, and it never reaches left of them: a label word inside the drawing's
+      # own tables at the top left ("DESIGN DATA SHEET", RFQ 700285) pulled the strip over the gear data.
+      # The labels of the strip sit together from the right edge: a label far left of the others (gap over 25 % of the
+      # width) belongs to the drawing.
+      top_labels = labels.select { |w| w.box.y0 < @height * 0.1 && !w.text.match?(/\AOF\z/i) }.sort_by { |w| -w.box.x0 }
+                         .slice_when { |a, b| a.box.x0 - b.box.x1 > @width * 0.25 }.first.to_a
+      top_left = top_labels.map { |w| w.box.x0 }.min.to_f - 6
+      top = title_box(top_labels, ->(b) { b.y0 < @height * 0.12 && b.x0 > top_left }, :top)
       # The bottom block: only the labels stacked together at the very bottom (a view's "SECTION A-A / SCALE 3:2" higher
       # up is drawing content, not title block: on 8 Dec 2026 it pulled the block up over a section view). The block never
       # grows above its top label row.
-      bottom_labels = bottom_cluster(labels.select { |w| w.box.x0 > @width * 0.65 && w.box.y0 > @height * 0.55 && !view_label?(w) })
+      # The brand ("DEERE & COMPANY / Moline, Illinois") sits inside the block and links its upper rows (MATERIAL, the
+      # title) to the caption rows below: without it the gap left them out (RFQ 705250).
+      # Those upper rows are a box of their own, no wider than they are: one rectangle from the caption rows' left edge
+      # would cut the end of a drawing note beside them ("…ADDITIONAL REQUIREMENTS.").
+      corner = ->(w) { w.box.x0 > @width * 0.65 && w.box.y0 > @height * 0.55 && !view_label?(w) }
+      bottom_labels = bottom_cluster(labels.select(&corner))
       top_row = bottom_labels.map { |w| w.box.y0 }.min
       bottom_labels = extend_left(bottom_labels, labels, top_row) if top_row
       left = [ bottom_labels.map { |w| w.box.x0 }.min.to_f - 6, @width * 0.6 ].min
       bottom = top_row && title_box(bottom_labels, ->(b) { b.y0 >= top_row - 4 && b.x0 > left }, :bottom)
-      [ top, bottom, side_strip ].compact
+      # Only words over the caption rows count (never a banner such as "ESSENTIALS BY JOHN DEERE" beside the block).
+      inside = ->(w) { corner.(w) && w.box.x0 >= bottom_labels.map { |b| b.box.x0 }.min - 6 }
+      lines = @words.group_by(&:line)
+      logo = ->(w) { (ws = lines[w.line]).size <= 4 && ws.any? { |o| o.text.match?(/\Acompany\z/i) } }
+      upper = top_row && upper_rows(labels.select(&inside) + @words.select { |w| w.text.match?(BRAND) && logo.(w) && inside.(w) }, top_row)
+      [ top, bottom, upper, side_strip ].compact
+    end
+
+    # The rows of the bottom block above its caption rows, found through the brand words (see #title_blocks).
+    def upper_rows(anchors, top_row)
+      stacked = bottom_cluster(anchors).select { |w| w.box.y0 < top_row - 4 }
+      return nil if stacked.empty?
+
+      upper_top = stacked.map { |w| w.box.y0 }.min
+      upper_left = stacked.map { |w| w.box.x0 }.min - 6
+      title_box(stacked, ->(b) { b.y0 >= upper_top - 4 && b.x0 > upper_left }, :bottom)
     end
 
     # A title block that starts left of 65 % of the width (Unimil's: its DESENHADO / MATERIAL / CÓDIGO column sits at about
@@ -335,29 +516,55 @@ module Rfqs
 
     # The revision table: a line whose words include REV and a column such as DATE / DESCRIPTION / BY, with the rows
     # under it (same columns, close below).
+    ROW_GAP = 120 # points between two words of one table row; wider is another thing at the same height
+    MAX_TABLE_HEIGHT = 0.35 # of the sheet
+
+    ROW_STEP_MIN = 14 # points: the least gap a revision table grows across to its next row
+
     def revision_tables
       # Words on one row (same height), not pdftotext's lines: a table's cells are often separate lines (Unimil's).
-      rows = @words.sort_by { |w| w.box.y0 }.chunk_while { |a, b| (b.box.y0 - a.box.y0).abs < 2 }.to_a
-      rows.filter_map do |line|
+      # The printed banner ("John Deere Confidential - Copies are uncontrolled - Printed … By …") is blanked as a notice;
+      # it is never a table row (at the bottom edge it made a "table" grow up over the drawing, RFQ 700285).
+      banner = @words.select { |w| w.text.match?(/\A(confidential|uncontrolled|printed)\z/i) }.map(&:line).to_set
+      rows = @words.reject { |w| banner.include?(w.line) }.sort_by { |w| w.box.y0 }.chunk_while { |a, b| (b.box.y0 - a.box.y0).abs < 2 }.to_a
+      # A row is cut where its words are far apart: a banner at the same height ("John Deere Confidential - Printed …",
+      # RFQ 700285) is not part of the table's header, and joining it made the "table" the whole sheet wide.
+      cells = rows.flat_map { |line| line.sort_by { |w| w.box.x0 }.chunk_while { |a, b| b.box.x0 - a.box.x1 < ROW_GAP }.to_a }
+      cells.filter_map do |line|
         texts = line.map(&:text)
         next unless texts.any? { |t| t.match?(REV_HEADER) } && texts.any? { |t| t.match?(REV_COLUMN) }
 
         area = line.map(&:box).reduce(:union)
         row = area.height
+        # A header in tiny letters (6 pt, RFQ 705250) under rows 18 pt apart still reaches the first row.
+        step = [ row * 1.6, ROW_STEP_MIN ].max
         # Deere's table has its header on top and the rows below; a header in the lower half of the sheet (Unimil's) has
         # its rows above it, so the table grows upwards too.
         upwards = area.y0 > @height * 0.5
         loop do
           below = @words.map(&:box).select do |b|
             in_x = b.x0 >= area.x0 - row && b.x1 <= area.x1 + row
-            down = b.y0 >= area.y0 && b.y0 <= area.y1 + row * 1.6
-            up = upwards && b.y1 <= area.y1 && b.y1 >= area.y0 - row * 1.6
+            down = b.y0 >= area.y0 && b.y0 <= area.y1 + step
+            up = upwards && b.y1 <= area.y1 && b.y1 >= area.y0 - step
             in_x && (down || up)
           end
           grown = below.reduce(area, :union)
           break if grown == area
+          # A revision table is a strip of rows, never most of the sheet: growing past MAX_TABLE_HEIGHT means it ran into
+          # the drawing itself, so it stops there.
+          break if grown.height > @height * MAX_TABLE_HEIGHT
 
           area = grown
+        end
+        # The columns left of the header's cell (SYM, DESCRIPTION: the header row was cut at a wide gap) are the same
+        # rows: words inside the table's height, a table gap or less from its left edge, join it (RFQ 705250).
+        loop do
+          side = @words.map(&:box).select do |b|
+            b.y0 >= area.y0 - 2 && b.y1 <= area.y1 + 2 && b.x1 <= area.x0 + 2 && area.x0 - b.x1 < ROW_GAP && b.x0 > @width * 0.55
+          end
+          break if side.empty?
+
+          area = side.reduce(area, :union)
         end
         area.with(kind: :revision_table).padded(PAD * 2)
       end

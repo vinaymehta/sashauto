@@ -23,7 +23,9 @@ module Rfqs
     class NotClean < Error; end
 
     # Sanitiser warnings that mean Deere data may be left on the drawing.
-    BLOCKING = /\ACheck failed|No title block was found|was not found on the drawing|no text layer|were left off|Scanned drawing/
+    # ("were left off" is not here: a requirement point that named Deere is dropped, which is the safe outcome, and a
+    # missing note does not hold a drawing back.)
+    BLOCKING = /\ACheck failed|No title block was found|was not found on the drawing|no text layer|Scanned drawing/
 
     FORBIDDEN = %w[DEERE JOHN CONFIDENTIAL PROPRIETARY COPYRIGHT].freeze
 
@@ -104,27 +106,61 @@ module Rfqs
       @drawing.file.content_type.to_s.include?("pdf") || @drawing.filename.to_s.downcase.end_with?(".pdf")
     end
 
+    OCR_DPI = 300
+    OCR_TILE = 12_000 # pixels: a larger page (a 136 in long sheet: about 41,000 px at 300 dpi) is read in tiles
+    OCR_OVERLAP = 300 # pixels shared by neighbouring tiles, so a word on a tile edge is read whole in one of them
+
+    # What OCR reads on every page of the PDF at OCR_DPI. A page too big for one image is read tile by tile at the same
+    # resolution, so the check is as strict on a huge sheet as on a small one.
+    def ocr_text(path, dir)
+      info = Open3.capture3("pdfinfo", "-f", "1", "-l", "9999", path).first
+      sizes = info.scan(/^Page\s+(\d+) size:\s+([\d.]+) x ([\d.]+)/)
+      # No page sizes read: the whole PDF at OCR_DPI, as before (never an empty, so passing, check).
+      if sizes.empty?
+        Open3.capture3("pdftoppm", "-r", OCR_DPI.to_s, "-gray", "-png", path, File.join(dir, "page"))
+        return Dir[File.join(dir, "page*.png")].sort.map { |png| Open3.capture3("tesseract", png, "-", "--psm", "11").first }.join("\n")
+      end
+      sizes.flat_map do |page, w, h|
+        width = (w.to_f / 72 * OCR_DPI).ceil
+        height = (h.to_f / 72 * OCR_DPI).ceil
+        (0...height).step(OCR_TILE).flat_map do |y|
+          (0...width).step(OCR_TILE).map do |x|
+            base = File.join(dir, "p#{page}-#{x}-#{y}")
+            Open3.capture3("pdftoppm", "-f", page, "-l", page, "-r", OCR_DPI.to_s, "-x", x.to_s, "-y", y.to_s,
+                           "-W", [ OCR_TILE + OCR_OVERLAP, width - x ].min.to_s, "-H", [ OCR_TILE + OCR_OVERLAP, height - y ].min.to_s,
+                           "-gray", "-png", "-singlefile", path, base)
+            text = File.exist?("#{base}.png") ? Open3.capture3("tesseract", "#{base}.png", "-", "--psm", "11").first : ""
+            FileUtils.rm_f("#{base}.png")
+            text
+          end
+        end
+      end.join("\n")
+    end
+
     # The SOP's checks on the sanitised PDF: each failure as a warning line.
     def failed_checks(result, line)
       text, seen, info = Dir.mktmpdir("check") do |dir|
         path = File.join(dir, "sanitised.pdf")
         File.binwrite(path, result.pdf)
-        Open3.capture3("pdftoppm", "-r", "300", "-gray", "-png", path, File.join(dir, "page"))
-        ocr = Dir[File.join(dir, "page*.png")].sort.map { |png| Open3.capture3("tesseract", png, "-", "--psm", "11").first }.join("\n")
+        ocr = ocr_text(path, dir)
         [ Open3.capture3("pdftotext", "-layout", path, "-").first, ocr, Open3.capture3("pdfinfo", path).first ]
       end
       up = text.upcase
       # What a person would see on the picture (OCR): the words only, as OCR also reads line art as stray letters.
       seen_up = seen.upcase
       seen_hits = (FORBIDDEN + %w[MOLINE]).select { |w| seen_up.match?(/\b#{w}\b/) } # Moline, Illinois: Deere's address
-      seen_hits << "a Deere standard (JDM/JDS …)" if seen_up.match?(/\bJD[MSHQN]\s*-?\s*[A-Z]?\d/)
+      # Any Deere code family (JDM, JDS, JDV, JDHZ …), not only the common ones: "JDV 21" got past the narrower pattern.
+      seen_hits << "a Deere standard (JDM/JDS …)" if seen_up.match?(/\bJD[A-Z]{0,3}\s*-?\s*[A-Z]?\d/)
       hits = FORBIDDEN.select { |w| up.include?(w) }
       hits << "JX" if up.match?(/\bJX/)
       hits << "JD" if up.match?(/\bJD/)
       pn = line.part_number.to_s.upcase.gsub(/[^A-Z0-9]/, "")
       digits = pn.gsub(/\D/, "")
       hits << "the Deere PN" if pn.present? && up.gsub(/[^A-Z0-9]/, "").include?(pn)
-      hits << "the Deere PN digits" if digits.size >= 5 && up.scan(/\d+/).any? { |n| n.include?(digits) }
+      # The SASH PN's own text is left out first: its digits are the Deere PN's reversed, the same when they read the same
+      # both ways (JXL62426 -> LE62426, RFQ 714488).
+      without_sash = up.gsub(line.sash_pn.to_s.upcase, " ")
+      hits << "the Deere PN digits" if digits.size >= 5 && without_sash.scan(/\d+/).any? { |n| n.include?(digits) }
       meta = info.lines.grep(/\A(?:Title|Author|Subject|Keywords|Creator|Producer):\s*\S/).map { |l| l.split(":").first }
 
       failed = []
@@ -132,6 +168,14 @@ module Rfqs
       pn_seen = pn.length >= 5 && seen_up.gsub(/[^A-Z0-9]/, "").include?(pn)
       seen_hits << "the Deere PN" if pn_seen
       failed << "Check failed: #{seen_hits.join(', ')} can still be read on the cleaned drawing (OCR)." if seen_hits.any?
+      # The drawing's own number, when it was not the line's (Rfqs::DrawingSanitiser#use_drawing_part_number): it must be
+      # gone too, from the text and from what OCR reads.
+      if (own = result.report[:warnings].join(" ")[/shows Deere part number ([A-Z0-9]+)/, 1])
+        own_digits = own.gsub(/\D/, "")
+        left = up.gsub(/[^A-Z0-9]/, "").include?(own) || seen_up.gsub(/[^A-Z0-9]/, "").include?(own) ||
+               (own_digits.size >= 5 && (up + " " + seen_up).scan(/\d+/).any? { |n| n.include?(own_digits) })
+        failed << "Check failed: the drawing's own part number #{own} can still be read on the cleaned drawing." if left
+      end
       failed << "Check failed: the cleaned PDF has metadata (#{meta.join(', ')})." if meta.any?
       failed << "Check failed: the SASH PN is not on the cleaned drawing." unless up.include?(line.sash_pn.to_s.upcase)
       unless result.filename.start_with?(line.sash_pn.to_s) && !result.filename.upcase.include?(pn)
