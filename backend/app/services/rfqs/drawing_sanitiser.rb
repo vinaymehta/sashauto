@@ -93,10 +93,14 @@ module Rfqs
         read_layout(source)
         use_drawing_part_number
         @material = material_text
-        boxes = find_boxes
+        boxes = @scan ? [] : find_boxes
         png, dpi = render(source, dir)
-        boxes = boxes.map { |b| clipped.include?(b) ? fit_to_ink(png, dpi, b, clipped[b]) : b }
-        boxes += margin_strips(png, dpi)
+        if @scan
+          boxes = scan_boxes(png, dpi)
+        else
+          boxes = boxes.map { |b| clipped.include?(b) ? fit_to_ink(png, dpi, b, clipped[b]) : b }
+          boxes += margin_strips(png, dpi)
+        end
         preview = outline(png, boxes, dpi, dir) if @preview
         blank(png, boxes, dpi)
         # The requirement notes go into the bottom-RIGHT corner we cleared (where the Deere title block / codes were). Use
@@ -105,7 +109,9 @@ module Rfqs
         # The requirement notes (and the kept material) go inside the cleared bottom-right title block, never above it
         # where the drawing's own views are.
         block = boxes.select { |b| b.kind == :title_block && b.x0 >= @width * 0.55 && b.y1 >= @height * 0.95 }.max_by { |b| b.width * b.height }
-        area = if block
+        area = if @scan_area
+                 @scan_area
+        elsif block
                  Box.new(kind: :title_block, x0: block.x0 + 4, y0: block.y0 + 4, x1: [ block.x1, @width * 0.985 ].min, y1: @height * 0.985)
         else
                  Box.new(kind: :title_block, x0: @width * 0.78, y0: @height * 0.86, x1: @width * 0.97, y1: @height * 0.98)
@@ -133,16 +139,31 @@ module Rfqs
           line.css("word").each { |w| @words << Word.new(text: w.text.strip, box: box_of(w), line: [ b, l ], block: b) }
         end
       end
-      # A scanned drawing (its lettering is the picture, as 622953's N164595: only a printed banner is text) cannot be
-      # cleaned automatically: OCR reads its small title-block lettering too poorly to find every name, address and code
-      # (tried on 9 Dec 2026: the Moline address, the drafters' names and the JDM/JDS references were left). With no
-      # approval step, it is never handed over half-cleaned (Rfqs::SanitiseDrawing treats this warning as blocking).
+      # Few words: a scanned drawing (its lettering is a picture, as 622953's N164595, or lines, as 705250's M157573: only a
+      # printed banner is text), cleaned by Rfqs::ScanSanitiser; except Deere's one-line "Spec Callout Report" for a
+      # standard screw (622953's 19H3167), real text, cleaned as text but with no title block to look for.
       if @words.size < SCAN_BELOW
-        @warnings << "Scanned drawing (its lettering is a picture, not text): it cannot be cleaned automatically yet, so it is held back."
+        # (a drawing exported with its lettering as lines holds no image either: only the report's own words decide)
+        @report = @words.map(&:text).join(" ").match?(/Spec\s+Callout/i)
+        @scan = !@report
       end
     end
 
     SCAN_BELOW = 40 # text-layer words: fewer means a scan
+
+    # A scanned drawing: its regions found by its lines and OCR (Rfqs::ScanSanitiser), and the few text-layer words (the
+    # "John Deere Confidential … Printed … By <name>" banner) by the usual finders. A scan it cannot clean carries a
+    # "Scanned drawing" warning, which Rfqs::SanitiseDrawing treats as blocking; its OCR check of the result stays the gate.
+    def scan_boxes(png, dpi)
+      scan = ScanSanitiser.new(png: png, dpi: dpi, width: @width, height: @height, deere_pn: @deere_pn).call
+      @warnings.concat(scan.warnings)
+      @scan_area = scan.notes_area
+      core = @deere_pn.delete_prefix("JX")
+      text_pn = @words.select { |w| normal(w.text).include?(@deere_pn) || (core.length >= 5 && normal(w.text).include?(core)) }
+                      .map { |w| w.box.with(kind: :part_number).padded(PAD) }
+      dates = @words.select { |w| w.text.match?(DATE) }.map { |w| w.box.with(kind: :date).padded(PAD) }
+      text_pn + brand_boxes + notice_boxes + standard_boxes + dates + scan.boxes
+    end
 
     def box_of(node, kind = nil)
       Box.new(kind: kind, x0: node["xmin"].to_f, y0: node["ymin"].to_f, x1: node["xmax"].to_f, y1: node["ymax"].to_f)
@@ -366,11 +387,18 @@ module Rfqs
 
     def standard_boxes
       @words.each_with_index.flat_map do |w, i|
-        next [] unless w.text.match?(STANDARD)
-
         following = @words[i + 1]
+        # "STD A17F" (a Spec Callout's "JDM A17F" without its prefix) is a Deere code too
+        std = w.text.match?(/\ASTD\z/) && following && following.line == w.line && following.text.match?(STANDARD_CODE)
+        next [] unless w.text.match?(STANDARD) || std
+
         parts = [ w ]
-        parts << following if following && following.line == w.line && following.text.match?(STANDARD_CODE)
+        if following && following.line == w.line && following.text.match?(STANDARD_CODE)
+          parts << following
+          # a two-part code: "JDM F15 A2C" (class A2C of JDM F15)
+          after = @words[i + 2]
+          parts << after if after && after.line == w.line && after.text.match?(/\A[A-Z]\d[A-Z]\z/)
+        end
         # A code inside a note sits between other lines of the note: its white box stops halfway to them, as full
         # padding clipped them ("1.35 ± 0.15 EFFECTIVE CASE DEPTH", RFQ 700285). The OCR check catches any trace left.
         parts.map { |p| clear_of_neighbours(p.box.with(kind: :standard).padded(PAD), parts) }
@@ -402,6 +430,7 @@ module Rfqs
         ws.size >= SENTENCE_WORDS && ws.count { |w| w.text.match?(TITLE_LABEL) } * 2 < ws.size
       end.keys.to_set
       labels = @words.select { |w| w.text.match?(TITLE_LABEL) && !sentence.include?(w.line) }
+      return [] if @report # a one-line report page has no title block
       if labels.select { |w| w.box.x0 > @width * 0.55 }.size < 3
         @warnings << "No title block was found (right side), so nothing was blanked there."
         return []

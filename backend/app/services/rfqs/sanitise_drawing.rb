@@ -150,7 +150,10 @@ module Rfqs
       seen_up = seen.upcase
       seen_hits = (FORBIDDEN + %w[MOLINE]).select { |w| seen_up.match?(/\b#{w}\b/) } # Moline, Illinois: Deere's address
       # Any Deere code family (JDM, JDS, JDV, JDHZ …), not only the common ones: "JDV 21" got past the narrower pattern.
-      seen_hits << "a Deere standard (JDM/JDS …)" if seen_up.match?(/\bJD[A-Z]{0,3}\s*-?\s*[A-Z]?\d/)
+      # On a scan OCR glues a stray mark to the code ("UJDS 19", RFQ 622953) or reads JD as JO / ID ("JON 200"): JD is
+      # looked for anywhere in a word, its misreads at a word's start.
+      seen_hits << "a Deere standard (JDM/JDS …)" if seen_up.match?(/JD[A-Z]{0,3}\s*-?\s*[A-Z]?\d/) ||
+                                                    seen_up.match?(/\b(?:J[O0]|ID)[MSNHQT]\s*-?\s*[A-Z]?\d/)
       hits = FORBIDDEN.select { |w| up.include?(w) }
       hits << "JX" if up.match?(/\bJX/)
       hits << "JD" if up.match?(/\bJD/)
@@ -165,7 +168,11 @@ module Rfqs
 
       failed = []
       failed << "Check failed: the cleaned drawing still has #{hits.join(', ')} in its text." if hits.any?
-      pn_seen = pn.length >= 5 && seen_up.gsub(/[^A-Z0-9]/, "").include?(pn)
+      # OCR reads 1 as I or L, 0 as O … on a scan ("R85I69"): compared with those folded together.
+      fold = ->(t) { t.gsub(/[^A-Z0-9]/, "").tr("ILOSZBQD", "11052800") }
+      core = pn.delete_prefix("JX")
+      pn_seen = pn.length >= 5 && (seen_up.gsub(/[^A-Z0-9]/, "").include?(pn) ||
+                                   (core.length >= 5 && seen_up.split.any? { |w| fold.(w).include?(fold.(core)) }))
       seen_hits << "the Deere PN" if pn_seen
       failed << "Check failed: #{seen_hits.join(', ')} can still be read on the cleaned drawing (OCR)." if seen_hits.any?
       # The drawing's own number, when it was not the line's (Rfqs::DrawingSanitiser#use_drawing_part_number): it must be
