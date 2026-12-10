@@ -30,11 +30,12 @@ module Ai
       query = check(sql)
       conn = ActiveRecord::Base.connection
       result = nil
+      reader = reader_role?(conn) # checked before the transaction: an error inside it would abort every query after
       conn.transaction(requires_new: true) do
         conn.execute("SET TRANSACTION READ ONLY")
         conn.execute("SET LOCAL statement_timeout = #{TIMEOUT_MS}")
         conn.execute("SET LOCAL search_path = ai")
-        conn.execute("SET LOCAL ROLE #{READER_ROLE}") if reader_role?(conn)
+        conn.execute("SET LOCAL ROLE #{READER_ROLE}") if reader
         result = conn.exec_query("SELECT * FROM (#{query}) AS ai_result LIMIT #{MAX_ROWS + 1}")
         raise ActiveRecord::Rollback
       end
@@ -74,7 +75,11 @@ module Ai
     def reader_role?(conn)
       return @reader_role unless @reader_role.nil?
 
-      @reader_role = conn.select_value("SELECT pg_has_role(current_user, #{conn.quote(READER_ROLE)}, 'MEMBER')") == true
+      # By oid from pg_roles: no row (false) when the role was never made (the migration needs CREATEROLE), where
+      # pg_has_role(name) raises "role does not exist".
+      @reader_role = conn.select_value(<<~SQL.squish) == true
+        SELECT pg_has_role(current_user, oid, 'MEMBER') FROM pg_roles WHERE rolname = #{conn.quote(READER_ROLE)}
+      SQL
     rescue ActiveRecord::StatementInvalid
       @reader_role = false
     end
