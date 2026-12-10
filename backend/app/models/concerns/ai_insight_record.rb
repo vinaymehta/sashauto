@@ -10,10 +10,15 @@ module AiInsightRecord
   end
 
   class_methods do
+    # Two requests at once (the panel opening twice) can both find no row: the second one's insert then fails on the
+    # uniqueness validation or the unique index, so it takes the row the first one made.
     def upsert_by!(attrs)
       find_or_initialize_by(attrs).tap { |record| yield(record) }
-    rescue ActiveRecord::RecordNotUnique
-      find_by!(attrs).tap { |record| yield(record) }
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
+      existing = find_by(attrs)
+      raise e unless existing
+
+      existing.tap { |record| yield(record) }
     end
   end
 

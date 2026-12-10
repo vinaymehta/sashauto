@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { PartSummary } from "@/lib/types";
 import { formatCount, formatDate, formatQty } from "@/lib/format";
 import { useApi } from "../use-api";
+import { PartInsights } from "../products/part-insights";
 import { formatAmount, formatCustomer } from "../vendors/price-format";
 import { Badge } from "../ui/badge";
 import { Alert } from "../ui/feedback";
@@ -106,6 +107,8 @@ export function PartSummaryPanel({ part, uploadId }: { part: string; uploadId?: 
           ))}
         </div>
       </section>
+
+      {s.product_id ? <PartInsights productId={s.product_id} partNumber={s.part_number} /> : null}
 
       {/* Totals at a glance, with one bar (delivered | dispatched, not yet delivered | still to dispatch) */}
       <section className="space-y-3 rounded-lg border border-line bg-white px-5 py-4 shadow-card">

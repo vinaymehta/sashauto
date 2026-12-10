@@ -9,7 +9,6 @@ import {
   CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
-  CloseIcon,
   RefreshIcon,
   SparkIcon,
   TruckIcon,
@@ -41,16 +40,14 @@ function detailItemsOf(card: DashboardAiCard): string[] {
   return [...(card.points?.strengths ?? []), ...(card.points?.improvements ?? [])];
 }
 
-// Detailed panel shown directly below the 5 cards inside the AI analysis box when a card is clicked.
+// The open tab's panel inside the AI analysis box: when it was made, Re-analyse for this tab, and the streamed answer.
 export function AiAnalysisCard({
   card,
   onReanalyse,
-  onClose,
   busy = false,
 }: {
   card: DashboardAiCard;
   onReanalyse: (cardKey: DashboardAiCardKey) => void;
-  onClose: () => void;
   busy?: boolean;
 }) {
   const running = busy || card.status === "running";
@@ -63,70 +60,47 @@ export function AiAnalysisCard({
       : "Not generated yet";
 
   return (
-    <section className="animate-fade-in overflow-hidden rounded-lg border border-accent/25 bg-white shadow-card ring-4 ring-accent/5">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 px-4 py-3.5 sm:px-5">
-        <div className="flex min-w-0 items-center gap-3">
-          <span aria-hidden className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${meta.chip}`}>
-            {meta.icon}
-          </span>
-          <div className="min-w-0">
-            <h3 className="truncate text-base font-semibold text-ink">{meta.label}</h3>
-            <p className="truncate text-xs text-ink-muted" title={card.generated_at ? formatDateTime(card.generated_at) : undefined}>
-              AI analysis · {subtitle}
-            </p>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button size="sm" variant="secondary" disabled={running} onClick={() => onReanalyse(card.card)}>
-            <RefreshIcon size={13} className={running ? "animate-spin text-accent" : "text-ink-muted"} />
-            {running ? "Analysing…" : "Re-analyse"}
-          </Button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={`Close ${meta.label} details`}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-subtle hover:text-ink"
-          >
-            <CloseIcon size={16} />
-          </button>
-        </div>
-      </header>
-
-      <div className="px-4 py-4 sm:px-5">
-        {running ? (
-          <div className="space-y-3 py-1">
-            <p className="flex items-center gap-2 text-sm text-ink-muted">
-              <Spinner className="h-4 w-4" />
-              Analysing {meta.label.toLowerCase()}…
-            </p>
-            <Skeleton className="h-4 w-5/6" />
-            <Skeleton className="h-4 w-2/3" />
-          </div>
-        ) : card.status === "failed" ? (
-          <Alert tone="error" title="Analysis could not be generated">
-            {card.error ?? "Please try Re-analyse in a moment."}
-          </Alert>
-        ) : card.status === "pending" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-line bg-subtle/40 px-4 py-3.5">
-            <p className="text-sm text-ink-muted">
-              No saved analysis for <span className="font-medium text-ink">{meta.label}</span> yet. Click{" "}
-              <span className="font-medium text-ink">Re-analyse</span> to generate now, or wait for the daily 08:00 IST update.
-            </p>
-            <Button size="sm" variant="primary" onClick={() => onReanalyse(card.card)}>
-              <SparkIcon size={13} />
-              Generate now
-            </Button>
-          </div>
-        ) : (
-          <StreamingAnalysisBody
-            key={`${card.card}-${card.generated_at ?? "done"}`}
-            summary={card.summary}
-            items={items}
-            heading={card.card === "recommended" ? "Recommended actions" : "Details"}
-          />
-        )}
+    <div role="tabpanel" id={`ai-tab-${card.card}`} aria-labelledby={`ai-tab-button-${card.card}`} className="animate-fade-in space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-ink-muted" title={card.generated_at ? formatDateTime(card.generated_at) : undefined}>{subtitle}</p>
+        <Button size="sm" variant="secondary" disabled={running} onClick={() => onReanalyse(card.card)} className="h-7 px-2.5 text-xs">
+          <RefreshIcon size={12} className={running ? "animate-spin text-accent" : "text-ink-muted"} />
+          {running ? "Analysing…" : "Re-analyse"}
+        </Button>
       </div>
-    </section>
+      {running ? (
+        <div className="space-y-3 py-1">
+          <p className="flex items-center gap-2 text-sm text-ink-muted">
+            <Spinner className="h-4 w-4" />
+            Analysing {meta.label.toLowerCase()}…
+          </p>
+          <Skeleton className="h-4 w-5/6" />
+          <Skeleton className="h-4 w-2/3" />
+        </div>
+      ) : card.status === "failed" ? (
+        <Alert tone="error" title="Analysis could not be generated">
+          {card.error ?? "Please try Re-analyse in a moment."}
+        </Alert>
+      ) : card.status === "pending" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-line bg-subtle/40 px-4 py-3.5">
+          <p className="text-sm text-ink-muted">
+            No saved analysis for <span className="font-medium text-ink">{meta.label}</span> yet. Click{" "}
+            <span className="font-medium text-ink">Generate now</span>, or wait for the daily 08:30 IST update.
+          </p>
+          <Button size="sm" variant="primary" onClick={() => onReanalyse(card.card)}>
+            <SparkIcon size={13} />
+            Generate now
+          </Button>
+        </div>
+      ) : (
+        <StreamingAnalysisBody
+          key={`${card.card}-${card.generated_at ?? "done"}`}
+          summary={card.summary}
+          items={items}
+          heading={card.card === "recommended" ? "Recommended actions" : "Details"}
+        />
+      )}
+    </div>
   );
 }
 
@@ -166,11 +140,13 @@ function StreamingAnalysisBody({
   );
 }
 
-// Five clickable AI analysis cards inside one Dashboard box; clicking any card opens its streaming detail section below.
+// The Dashboard's AI analysis box: open by default (the header button collapses it), with the 5 saved summaries as tabs;
+// the open tab's answer streams in below the tab bar.
 export function DashboardAiAnalysisSection() {
   const assistant = !!useSession().user?.assistant;
   const { data, error, loading, reload } = useApi<DashboardAiSummaryResponse>(assistant ? "/api/stats/ai_summary" : null);
-  const [selected, setSelected] = useState<DashboardAiCardKey | null>(null);
+  const [open, setOpen] = useState(true);
+  const [selected, setSelected] = useState<DashboardAiCardKey>("summary");
   const [triggering, setTriggering] = useState<DashboardAiCardKey | "all" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -212,21 +188,17 @@ export function DashboardAiAnalysisSection() {
     }
   }
 
-  function toggleCard(key: DashboardAiCardKey) {
-    setSelected((current) => (current === key ? null : key));
-  }
-
-  const activeCard = selected ? cards.find((c) => c.card === selected) ?? null : null;
+  const activeCard = cards.find((c) => c.card === selected) ?? cards[0];
   const allBusy = triggering === "all" || anyRunning;
   const headerStatus = anyRunning
     ? "Updating summaries…"
     : data?.generated_at
-      ? `5 summaries · Updated ${formatRelative(data.generated_at)}`
-      : "5 summaries · Daily update at 08:00 IST";
+      ? `Updated ${formatRelative(data.generated_at)}`
+      : "Daily update at 08:30 IST";
 
   return (
     <section className="overflow-hidden rounded-lg border border-line bg-surface shadow-card">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 px-4 py-2.5 sm:px-5">
+      <header className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5 ${open ? "border-b border-neutral-100" : ""}`}>
         <div className="flex min-w-0 items-center gap-2">
           <span aria-hidden className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-tint-violet text-accent">
             <SparkIcon size={13} />
@@ -236,72 +208,73 @@ export function DashboardAiAnalysisSection() {
             · {headerStatus}
           </span>
         </div>
-        <Button size="sm" variant="secondary" disabled={allBusy} onClick={() => void reanalyse()} className="h-7 px-2.5 text-xs">
-          <RefreshIcon size={12} className={allBusy ? "animate-spin text-accent" : "text-ink-muted"} />
-          {allBusy ? "Analysing…" : "Re-analyse all"}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {open && (
+            <Button size="sm" variant="secondary" disabled={allBusy} onClick={() => void reanalyse()} className="h-7 px-2.5 text-xs">
+              <RefreshIcon size={12} className={allBusy ? "animate-spin text-accent" : "text-ink-muted"} />
+              {allBusy ? "Analysing…" : "Re-analyse all"}
+            </Button>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            aria-label={open ? "Collapse AI analysis" : "Expand AI analysis"}
+            title={open ? "Collapse" : "Expand"}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-subtle hover:text-ink"
+          >
+            <ChevronDownIcon size={15} className={`transition-transform ${open ? "rotate-180" : ""}`} />
+          </button>
+        </div>
       </header>
 
-      <div className="space-y-3 p-3 sm:px-5 sm:py-3.5">
-        {actionError && <Alert title="Could not start analysis">{actionError}</Alert>}
-        {error && <Alert title="Could not load AI analysis">{error.message}</Alert>}
+      {open && (
+        <div className="space-y-3 px-4 pb-4 pt-2 sm:px-5">
+          {actionError && <Alert title="Could not start analysis">{actionError}</Alert>}
+          {error && <Alert title="Could not load AI analysis">{error.message}</Alert>}
 
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          {cards.map((card) => {
-            const meta = CARD_META[card.card];
-            const isSelected = selected === card.card;
-            const isRunning = triggering === "all" || triggering === card.card || card.status === "running";
-            return (
-              <button
-                key={card.card}
-                type="button"
-                onClick={() => toggleCard(card.card)}
-                aria-expanded={isSelected}
-                className={`flex items-center gap-2.5 rounded-md border px-3 py-2 text-left transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
-                  isSelected
-                    ? "border-accent bg-tint-violet/25 ring-1 ring-accent/20"
-                    : "border-line bg-neutral-50/70 hover:border-neutral-300 hover:bg-white"
-                }`}
-              >
-                <span aria-hidden className={`flex h-6 w-6 shrink-0 items-center justify-center rounded ${meta.chip}`}>
-                  {meta.icon}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-semibold text-ink">{meta.label}</span>
-                  {loading && !data ? (
-                    <Skeleton className="mt-1 h-2.5 w-16" />
-                  ) : isRunning ? (
-                    <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted">
-                      <Spinner className="h-2.5 w-2.5" />
-                      Analysing…
-                    </span>
-                  ) : card.status === "failed" ? (
-                    <span className="block truncate text-[11px] font-medium text-age-red-ink">Failed</span>
-                  ) : card.status === "done" && card.generated_at ? (
-                    <span className="block truncate text-[11px] text-ink-muted">{formatRelative(card.generated_at)}</span>
-                  ) : (
-                    <span className="block truncate text-[11px] text-ink-faint">Not generated</span>
-                  )}
-                </span>
-                <ChevronDownIcon
-                  size={13}
-                  className={`shrink-0 transition-transform ${isSelected ? "rotate-180 text-accent" : "text-ink-faint"}`}
-                />
-              </button>
-            );
-          })}
+          <div role="tablist" aria-label="AI analysis" className="flex flex-wrap gap-1 border-b border-line">
+            {cards.map((card) => {
+              const meta = CARD_META[card.card];
+              const active = card.card === activeCard.card;
+              const isRunning = triggering === "all" || triggering === card.card || card.status === "running";
+              return (
+                <button
+                  key={card.card}
+                  id={`ai-tab-button-${card.card}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={`ai-tab-${card.card}`}
+                  onClick={() => setSelected(card.card)}
+                  className={`-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-2 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+                    active ? "border-accent text-ink" : "border-transparent text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  <span aria-hidden className={`flex h-5 w-5 items-center justify-center rounded ${meta.chip}`}>{meta.icon}</span>
+                  {meta.label}
+                  {isRunning ? <Spinner className="h-3 w-3" />
+                    : card.status === "failed" ? <span aria-label="Failed" className="h-1.5 w-1.5 rounded-full bg-age-red-ink" /> : null}
+                </button>
+              );
+            })}
+          </div>
+
+          {loading && !data ? (
+            <div className="space-y-2 py-1">
+              <Skeleton className="h-4 w-5/6" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          ) : (
+            <AiAnalysisCard
+              key={`${activeCard.card}-${activeCard.generated_at ?? activeCard.status}`}
+              card={activeCard}
+              busy={triggering === "all" || triggering === activeCard.card}
+              onReanalyse={(key) => void reanalyse(key)}
+            />
+          )}
         </div>
-
-        {activeCard && (
-          <AiAnalysisCard
-            key={`${activeCard.card}-${activeCard.generated_at ?? activeCard.status}`}
-            card={activeCard}
-            busy={triggering === "all" || triggering === activeCard.card}
-            onReanalyse={(key) => void reanalyse(key)}
-            onClose={() => setSelected(null)}
-          />
-        )}
-      </div>
+      )}
     </section>
   );
 }
