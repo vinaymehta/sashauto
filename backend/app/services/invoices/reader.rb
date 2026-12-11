@@ -14,9 +14,12 @@ module Invoices
   #   * Exporter: the first text below the "Exporter" label (fallback: the consignee, Lotus Automotive or John Deere).
   #   * Invoice number and date: below the "Invoice No. & Date" label, from its column on: the first invoice-number-like
   #     text, then the first date after it ("29.10.2026", "Date: Nov 3rd, 2026", an Excel date).
-  #   * A cell with "PO No.5500910948 dt.02.02.2026" starts a PO group; its item rows follow.
+  #   * A cell with "PO No.5500910948 dt.02.02.2026" starts a PO group; its item rows follow. A PO label that is not a
+  #     Deere PO number ("Excess PO No.LEXT-09") starts a group of its own, so its rows never take the PO above them.
   #   * Item row: a Part No. cell (PART, e.g. JXAW30717) and its Quantity, the last number with a unit ("192 Nos.", or
-  #     192 then "Nos."), else the number under the "Quantity" header.
+  #     192 then "Nos."), else the number under the "Quantity" header. A row printed a little out of line in the PDF
+  #     comes out as two text lines (the Part No. on one, its description, Qty and price on the next: EX/26-27/268):
+  #     a Part No. without a Qty takes them from the next line when that line has neither a Part No. nor a PO.
   #   * Its price: the number after the Quantity's unit (the price of one piece on the invoice).
   #   * The lines' Qty is checked against the invoice's total ("… 3803  Total USD"), when the file has one.
   # Only the PDF template is verified (both sample invoices); the Excel reading follows the same template and the
@@ -33,6 +36,8 @@ module Invoices
     INVOICE_LABEL = /\AInvoice\s*No\b/i
     QUANTITY_LABEL = /\AQuantity\z/i
     PO_GROUP = /PO\s*No\.?\s*:?\s*(\d{6,})(?:\s*dt\.?\s*:?\s*(\d{1,2}[.\/-]\d{1,2}[.\/-]\d{4}))?/i
+    # A PO label with a reference that is not a Deere PO number ("Excess PO No.LEXT-09"): its own group.
+    OTHER_PO_GROUP = /\bPO\s*No\.?\s*:?\s*([A-Z][A-Z0-9\/-]*\d[A-Z0-9\/-]*)/i
     PART = /\A[A-Z]{1,6}\d[A-Z0-9]{2,}\z/
     UNIT = /\A(?:nos|pcs|sets?|kits?|ea|units?)\.?\z/i
     NUMBER = /\A\d{1,3}(?:,\d{3})*(?:\.\d+)?\z|\A\d+(?:\.\d+)?\z/
@@ -196,10 +201,15 @@ module Invoices
       quantity_at = find_label(QUANTITY_LABEL)
       po = nil
       lines = []
-      @rows.each do |cells|
+      continued = nil # index of a row read as the rest of the row above it
+      @rows.each_with_index do |cells, row_index|
+        next if row_index == continued
+
         texts = cells.map { |_, value| cell_text(value) }
         if (group = texts.lazy.filter_map { |t| PO_GROUP.match(t) }.first)
           po = { number: group[1], date: group[2] && date(group[2]) }
+        elsif (group = texts.lazy.filter_map { |t| OTHER_PO_GROUP.match(t) }.first)
+          po = { number: group[1], date: nil }
         end
         part_at = texts.index { |t| PART.match?(t.upcase) && !t.match?(PO_GROUP) }
         if part_at
@@ -215,14 +225,38 @@ module Invoices
         end
 
         qty = quantity(cells, part_at, quantity_at&.last)
+        description = texts[part_at + 1]
+        item_cells = cells
+        item_part_at = part_at
+        if qty.nil? && cells[(part_at + 1)..].empty? && (rest = continuation(row_index))
+          # The Part No. alone on its line: the row's other cells are on the next line.
+          qty = quantity(rest, -1, quantity_at&.last)
+          if qty
+            continued = row_index + 1
+            # (its description: the first text of the line, after the item number when the line starts with one)
+            description = rest.map { |_, value| cell_text(value) }.find { |t| t.match?(/[a-z]{3}/i) && !UNIT.match?(t) }
+            item_cells = rest
+            item_part_at = -1
+          end
+        end
         next unless qty
 
-        description = texts[part_at + 1]
         lines << Line.new(index: lines.size, po_number: po&.dig(:number), po_date: po&.dig(:date), part_number: part,
-                          description: description&.match?(/[a-z]/i) ? description.first(200) : nil, qty: qty, price: price(cells, part_at))
+                          description: description&.match?(/[a-z]/i) ? description.first(200) : nil, qty: qty, price: price(item_cells, item_part_at))
         raise InvalidFile, "The invoice has more than #{MAX_LINES} item lines." if lines.size > MAX_LINES
       end
       lines
+    end
+
+    # The cells of the row after `row_index` when they are the rest of an item row (no Part No., no PO label), else nil.
+    def continuation(row_index)
+      rest = @rows[row_index + 1]
+      return nil if rest.blank?
+
+      texts = rest.map { |_, value| cell_text(value) }
+      return nil if texts.any? { |t| PART.match?(t.upcase) || PO_GROUP.match?(t) || OTHER_PO_GROUP.match?(t) }
+
+      rest
     end
 
     # The one part Deere's order files list on this PO (e.g. 00010, "Air Freight Charges", on PO 4500593651); nil when

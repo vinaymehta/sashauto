@@ -153,7 +153,8 @@ module Orders
         { row: row, open: open, shipped: shipped, delivered: delivered, price: price, status: info[:status], charge: charge,
           billed: charge && !row[:manual] && billed_charge?(row), order_qty_was: ordered, shipped_was: shipped, kept: row[:kept] ? true : false }
       end.then { |lines| receipts_delivered(lines, receipts) }.each do |l|
-        l[:ordered] = l[:open] + l[:delivered]
+        # (less what was delivered but is still in Deere's open Qty, not booked as received yet: #receipts_delivered)
+        l[:ordered] = l[:open] + l[:delivered] - l[:unbooked].to_d
       end.then { |lines| allocate_pending(lines) }.each do |l|
         # Deere's receipts' status by what the row keeps after #allocate_pending (as #receipt_statuses, so the Status
         # column and the status filter agree).
@@ -190,6 +191,9 @@ module Orders
     # rows earliest ship date first, each up to what it was dispatched (an Outbound mark or invoice keeps its Qty when
     # more). A kept row whose PO line Deere no longer lists was received in full: its dispatched Qty is delivered.
     # Receipts beyond what SASH dispatched are not counted (Deere's own, to reconcile with Deere).
+    # Delivered beyond what Deere has booked as received is still in Deere's open Qty (it drops only on receipt), so it
+    # is not ordered a second time: `unbooked` on the line's open rows, earliest ship date first (JXAR79464: 150 on a SASH
+    # Inc invoice of 11 Aug, no receipt booked, the same 150 still open at Deere).
     def receipts_delivered(lines, receipts)
       lines.select { |l| RECEIPT_CHECKED.include?(l[:row][:business]) && !l[:row][:manual] && !l[:charge] }
            .group_by { |l| [ l[:row][:business], l[:row].po_number, l[:row].part_number, l[:row].po_line_number ] }.each do |key, group|
@@ -198,6 +202,14 @@ module Orders
         if received.nil?
           group.each { |l| l[:delivered] = [ l[:delivered], l[:shipped] ].max if l[:row][:kept] }
           next
+        end
+        unbooked = group.sum(0.to_d) { |l| l[:delivered] } - received
+        group.each do |l|
+          break unless unbooked.positive?
+          next if l[:row][:kept] || !l[:open].positive?
+
+          l[:unbooked] = [ l[:open], unbooked ].min
+          unbooked -= l[:unbooked]
         end
         # What Deere received beyond what is already delivered on the line (invoices, Outbound marks) goes to the rows
         # sent but not yet delivered, earliest ship date first.
@@ -283,7 +295,8 @@ module Orders
         causes << if l[:kept]
           "Deere no longer lists this row, so only what Deere has received (#{Serializers.qty(l[:delivered])}) counts as ordered."
         else
-          "Ordered = delivered to Deere (#{Serializers.qty(l[:delivered])}) + still open at Deere (#{Serializers.qty(l[:open])}); " \
+          unbooked = l[:unbooked].to_d.positive? ? " − delivered but not yet booked as received by Deere (#{Serializers.qty(l[:unbooked])})" : ""
+          "Ordered = delivered to Deere (#{Serializers.qty(l[:delivered])}) + still open at Deere (#{Serializers.qty(l[:open])})#{unbooked}; " \
             "the Order Qty at dispatch was #{Serializers.qty(l[:order_qty_was])}."
         end
       end

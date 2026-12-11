@@ -52,7 +52,7 @@ module Orders
     # reads several maps.
     def cached(name)
       batches = latest_batches
-      Rails.cache.fetch([ "orders/current_lines/v5", businesses, lines_version(batches) ], expires_in: 30.minutes) do
+      Rails.cache.fetch([ "orders/current_lines/v6", businesses, lines_version(batches) ], expires_in: 30.minutes) do
         maps(lines(batches))
       end.fetch(name)
     end
