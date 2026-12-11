@@ -154,7 +154,9 @@ class JdsnRfqPortal < SecurePortal
     @download_to
   end
 
-  # A persistent Chrome profile for the RFQ browser when AppConfig.jdsn_chrome_profile_dir is set (SecurePortal).
+  # A persistent Chrome profile for the JDSN browsers (this one, the standards download, the keep-alive and
+  # bin/jdsn_otp_session) when AppConfig.jdsn_chrome_profile_dir is set, alongside the saved-session file (SecurePortal).
+  # One Chrome at a time can open it: every JDSN run holds the PortalSync lock.
   def chrome_profile_dir
     AppConfig.jdsn_chrome_profile_dir
   end

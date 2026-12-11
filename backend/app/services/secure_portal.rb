@@ -34,8 +34,9 @@ class SecurePortal
     @webdriversetup = WebdriverSetup.new('secure_portal', user_data_dir: profile)
     @driver = @webdriversetup.driver
     @wait = @webdriversetup.wait
-    # With a Chrome profile, Chrome keeps the cookies itself: the saved-session file is neither restored nor saved.
-    @session_store = BrowserSessionStore.new(session_key, enabled: profile.nil?)
+    # With a Chrome profile the saved-session file is still restored and saved: Chrome keeps the device's own cookies and
+    # storage in the profile, but drops session-only cookies when it closes (Deere's sign-in, idx, is one of them).
+    @session_store = BrowserSessionStore.new(session_key)
   end
 
   # Downloads the requirement report of each business, in one sign-in: `suppliers` maps a business to its Supplier

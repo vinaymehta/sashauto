@@ -24,8 +24,15 @@ class RfqShopPriceJob < ApplicationJob
       return
     end
 
-    # A run over every open RFQ takes hours (about a minute a part): the lock is renewed while it goes.
-    keeper = Thread.new { loop { sleep 10.minutes; PortalSync.refresh(token) } }
+    # A run over every open RFQ takes hours (about a minute a part): the lock is renewed while it goes, and the JDSN
+    # sign-in is kept alive (the keep-alive cron skips while this run holds the lock; idle for hours, Deere signs it out).
+    keeper = Thread.new do
+      loop do
+        sleep 10.minutes
+        PortalSync.refresh(token)
+        Rails.application.executor.wrap { JdsnKeepAliveJob.refresh_if_due }
+      end
+    end
     begin
       VpnSplitRouter.with_vpn(config: RfqSyncJob::VPN_CONFIG) do
         lines = if rfq

@@ -56,7 +56,7 @@ module Rfqs
     STANDARD_CODE = /\A[A-Z]{0,2}-?\d{1,5}[A-Z]?[[:punct:]]*\z/
     DATE = %r{\A(?:\d{1,2}[-/.](?:\d{1,2}|[A-Z]{3})[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[A-Z]{3}\d{2,4})[[:punct:]]*\z}i
     TITLE_LABEL = /\A(?:drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|originator|title|scale|sheet|dwg|release|
-                      zone|sym|description|change|doc|date|material|part|rev|revision|qty|size|cage|fscm|weight|finish|appr|unit|units|dr|chk|
+                      zone|sym|description|change|doc|date|material|matl|part|rev|revision|qty|size|cage|fscm|weight|finish|appr|unit|units|dr|chk|
                       app|eng|mfg|sheets|of|no|number|
                       desenhado|verificado|aprovado|c[óo]digo|descri[çc][ãa]o|revis[ãa]o|nome|data|escala|formato|dimens[ãa]o|peso|folha|
                       opera[çc][ãa]o|di[ée]dro)[[:punct:]]*\z/ix # the English labels, and the Portuguese of Brazilian (Unimil) drawings
@@ -101,8 +101,13 @@ module Rfqs
           boxes = boxes.map { |b| clipped.include?(b) ? fit_to_ink(png, dpi, b, clipped[b]) : b }
           boxes += margin_strips(png, dpi)
         end
+        grid = pixels(png, dpi)
+        boxes = boxes.map { |b| snap_to_rules(grid, b) } if grid
         preview = outline(png, boxes, dpi, dir) if @preview
-        blank(png, boxes, dpi)
+        lines = grid ? kept_lines(grid, boxes) : []
+        lines += frame_lines(grid, @scan_frame) if grid && @scan_frame
+        blank(png, boxes, dpi, lines)
+        @grid = grid && grid.merge(blanked: boxes.map { |b| rectangle(b, dpi).scan(/\d+/).map(&:to_i) }, lines: lines)
         # The requirement notes go into the bottom-RIGHT corner we cleared (where the Deere title block / codes were). Use
         # the title-block boxes on the right side and anchor to their lower-right so the note sits in that corner, clear of
         # the kept engineering notes on the left; if none were found there, use a bottom-right rectangle.
@@ -116,7 +121,9 @@ module Rfqs
         else
                  Box.new(kind: :title_block, x0: @width * 0.78, y0: @height * 0.86, x1: @width * 0.97, y1: @height * 0.98)
         end
-        pdf = build_pdf(png, boxes.select { |b| b.kind == :part_number }, area)
+        stamps = boxes.select { |b| b.kind == :part_number }
+        @stamps = stamps
+        pdf = build_pdf(png, stamps, inside_lines(area, lines, dpi / 72.0, stamps))
         Result.new(pdf: pdf, filename: filename, report: report(boxes), preview_png: preview)
       end
     end
@@ -158,6 +165,7 @@ module Rfqs
       scan = ScanSanitiser.new(png: png, dpi: dpi, width: @width, height: @height, deere_pn: @deere_pn).call
       @warnings.concat(scan.warnings)
       @scan_area = scan.notes_area
+      @scan_frame = scan.frame
       core = @deere_pn.delete_prefix("JX")
       text_pn = @words.select { |w| normal(w.text).include?(@deere_pn) || (core.length >= 5 && normal(w.text).include?(core)) }
                       .map { |w| w.box.with(kind: :part_number).padded(PAD) }
@@ -186,7 +194,10 @@ module Rfqs
     # The title block's MATERIAL cell (SOP Part F: keep the material spec): the words just under the label, written back as
     # a plain note after the title block is blanked. Deere standard references and brand words are left out of it.
     def material_text
-      label = @words.find { |w| w.text.match?(/\AMATERIAL[[:punct:]]*\z/i) && w.box.x0 > @width * 0.55 && w.box.y0 > @height * 0.55 }
+      # The title block's MATERIAL caption, not the word inside a drawing note ("RUBBER MATERIAL: NEOPRENE BLEND").
+      # "MATL" on older sheets (RFQ 3902886: MATL / PURCHASE / 7/16-14 UNC-2A / SPECIAL … / HEX HEAD CAP SCREW).
+      label = @words.select { |w| w.text.match?(/\A(?:MATERIAL|MATL)[[:punct:]]*\z/i) && w.box.x0 > @width * 0.55 && w.box.y0 > @height * 0.55 && caption?(w) }
+                    .max_by { |w| w.box.x0 }
       return nil unless label
 
       # The cell ends at the next label to its right on the label's row (Unimil: MATERIAL | DIMENSÃO | PESO).
@@ -464,8 +475,12 @@ module Rfqs
       lines = @words.group_by(&:line)
       logo = ->(w) { (ws = lines[w.line]).size <= 4 && ws.any? { |o| o.text.match?(/\Acompany\z/i) } }
       upper = top_row && upper_rows(labels.select(&inside) + @words.select { |w| w.text.match?(BRAND) && logo.(w) && inside.(w) }, top_row)
+      title_core[bottom] = bottom_labels.map { |w| w.box.x0 }.min if bottom
       [ top, bottom, upper, side_strip ].compact
     end
+
+    # Bottom title-block boxes with the left edge of their own labels (see #snap_to_rules).
+    def title_core = (@title_core ||= {})
 
     # The rows of the bottom block above its caption rows, found through the brand words (see #title_blocks).
     def upper_rows(anchors, top_row)
@@ -479,8 +494,12 @@ module Rfqs
 
     # A title block that starts left of 65 % of the width (Unimil's: its DESENHADO / MATERIAL / CÓDIGO column sits at about
     # 57 %): the label columns right next to the block's left edge, within its rows, join it. Never left of half the sheet.
+    #
+    # A label word after an ordinary word on its line is part of a note ("RUBBER MATERIAL: NEOPRENE BLEND", RFQ 4784968),
+    # not a caption: it never joins.
     def extend_left(cluster, labels, top_row)
       cluster = cluster.dup
+      labels = labels.select { |w| caption?(w) }
       loop do
         left = cluster.map { |w| w.box.x0 }.min
         more = labels.reject { |w| cluster.include?(w) }.select do |w|
@@ -491,6 +510,14 @@ module Rfqs
         cluster.concat(more)
       end
       cluster
+    end
+
+    # A label word that starts its line or follows another label: a caption. After an ordinary word it is part of a note
+    # ("RUBBER MATERIAL: NEOPRENE BLEND").
+    def caption?(word)
+      @lines_by ||= @words.group_by(&:line)
+      before = @lines_by[word.line].select { |o| o.box.x1 <= word.box.x0 + 1 }.max_by { |o| o.box.x1 }
+      before.nil? || before.text.match?(TITLE_LABEL)
     end
 
     # Labels joined into one stack from the lowest one up, while the gap to the next label above is small (a title block's
@@ -606,11 +633,288 @@ module Rfqs
       [ "#{base}.png", dpi ]
     end
 
-    # Paints every box white in the image itself: the pixels are gone, nothing is left underneath.
-    def blank(png, boxes, dpi)
+    # Paints every box white in the image itself: the pixels are gone, nothing is left underneath. Then draws back the
+    # ruled lines of the kept drawing that ran through a box (#kept_lines: the frame, a kept table's edge).
+    def blank(png, boxes, dpi, lines = [])
       return if boxes.empty?
 
-      run("convert", png, "-fill", "white", "-stroke", "none", "-draw", boxes.map { |b| rectangle(b, dpi) }.join(" "), png)
+      args = [ "convert", png, "-fill", "white", "-stroke", "none", "-draw", boxes.map { |b| rectangle(b, dpi) }.join(" ") ]
+      args += [ "-fill", "black", "-draw", lines.map { |x0, y0, x1, y1| "rectangle #{x0},#{y0} #{x1},#{y1}" }.join(" ") ] if lines.any?
+      run(*args, png)
+    end
+
+    # A scan's frame (found from its own lines by Rfqs::ScanSanitiser, on a coarse copy): each side moved onto the real
+    # line near it on the full page (the row or column within 4 points that is dark along most of the side), measured
+    # there for its thickness, and drawn back whole, so the cleaned corners and margins keep the border.
+    def frame_lines(grid, frame)
+      w, h, raw, scale = grid.values_at(:w, :h, :raw, :scale)
+      x0, y0, x1, y1 = [ frame.x0, frame.y0, frame.x1, frame.y1 ].map { |v| (v * scale).round }
+      x1 = [ x1, w - 1 ].min
+      y1 = [ y1, h - 1 ].min
+      near = (4 * scale).ceil
+      most = (LINE_THICK * scale).ceil
+      dark = ->(x, y) { x.between?(0, w - 1) && y.between?(0, h - 1) && raw.getbyte(y * w + x) < INK_LEVEL }
+      share = ->(cells) { cells.count(true).to_f / cells.size }
+      xs = (x0..x1).step(3).to_a
+      ys = (y0..y1).step(3).to_a
+      # the rows (or columns) of the real line: the darkest one near the found side, and its neighbours as dark
+      line_at = lambda do |found, along, horizontal|
+        cover = ((found - near)..(found + near)).to_h do |c|
+          [ c, share.(along.map { |a| horizontal ? dark.(a, c) : dark.(c, a) }) ]
+        end
+        best, value = cover.max_by { |_, v| v }
+        next [ found, found ] if value < 0.3
+
+        lo = best
+        lo -= 1 while lo > found - near && cover[lo - 1].to_f >= value * 0.6 && best - lo < most
+        hi = best
+        hi += 1 while hi < found + near && cover[hi + 1].to_f >= value * 0.6 && hi - lo < most
+        [ lo, hi ]
+      end
+      top = line_at.(y0, xs, true)
+      bottom = line_at.(y1, xs, true)
+      left = line_at.(x0, ys, false)
+      right = line_at.(x1, ys, false)
+      l, r, t, b = left.first, right.last, top.first, bottom.last
+      [ [ l, top[0], r, top[1] ], [ l, bottom[0], r, bottom[1] ], [ left[0], t, left[1], b ], [ right[0], t, right[1], b ] ]
+    end
+
+    LINE_MIN = 36.0    # points: a straight ink run at least this long outside every box is a ruled line of the kept drawing
+    LINE_THICK = 3.0   # points: a thicker run is a bar or a filled area, not a ruled line
+    FRAME_SHARE = 0.4  # of the sheet's side: a ruled line this long is the drawing frame, kept even where a box covers it
+    TOUCH = 3          # pixels: a line ending this close to another one meets it
+
+    # A box drawn around Deere data (the title block reaching to the sheet's edge, the side strip) also takes the straight
+    # lines that cross it: the drawing frame, and the edge a kept table shares with the title block (RFQ 3902881's model
+    # rev table, left of the title block). Those lines carry no text, so they are drawn back:
+    #
+    # * a thin straight run of ink (horizontal or vertical) of which at least LINE_MIN lies outside every box: a line of
+    #   the kept drawing that runs into a box (the frame's bottom line, a kept table's rows), with its part inside;
+    # * a thin run of FRAME_SHARE of the sheet's side or more: the frame line, even where a box covers all of it;
+    # * a line inside a box that two or more of those lines meet: the shared edge, from the first to the last one meeting
+    #   it (the model rev table's right edge; the rest of the title block's edge stays blank).
+    #
+    # Returns pixel rectangles [x0, y0, x1, y1] to paint black after the boxes are blanked (only their parts inside a box:
+    # outside every box the page is as it was).
+    def kept_lines(grid, boxes)
+      return [] if boxes.empty?
+
+      rects = boxes.map { |b| rectangle(b, grid[:dpi]).scan(/\d+/).map(&:to_i) }
+      grid = grid.merge(rects: rects)
+      across = ruled_lines(grid, :x, (FRAME_SHARE * grid[:w]).round)
+      down = ruled_lines(grid, :y, (FRAME_SHARE * grid[:h]).round)
+      shared = shared_edges(grid, across, :y) + shared_edges(grid, down, :x)
+      (across + down + shared).flat_map do |a, b, c, d|
+        rects.filter_map do |x0, y0, x1, y1|
+          box = [ [ a, x0 ].max, [ b, y0 ].max, [ c, x1 ].min, [ d, y1 ].min ]
+          box if box[0] <= box[2] && box[1] <= box[3]
+        end
+      end.uniq
+    end
+
+    # The rendered page's grey pixels (one byte each) with what the line steps need, or nil when it cannot be read.
+    def pixels(png, dpi)
+      w, h = IO.popen([ "identify", "-format", "%w %h", png ], err: File::NULL, &:read).to_s.split.map(&:to_i)
+      return unless w.to_i.positive? && h.to_i.positive?
+
+      raw = IO.popen([ "stream", "-map", "i", "-storage-type", "char", png, "-" ], "rb", err: File::NULL, &:read)
+      return unless raw && raw.bytesize >= w * h
+
+      scale = dpi / 72.0
+      { w: w, h: h, raw: raw, dpi: dpi, scale: scale, min: (LINE_MIN * scale).round, thick: (LINE_THICK * scale).ceil }
+    end
+
+    # A title block or revision table box reaches PAD past the table's own border line, and so clips whatever touches
+    # that line from outside (RFQ 3902881: the V of the model rev table's "MODEL REV", against the title block's left
+    # edge). A side with a ruled line just inside it is moved onto that line: the table is still blanked to its border,
+    # nothing outside it is touched.
+    #
+    # The bottom title block grows over words beside it within its band, and can reach the drawing's own notes left of
+    # it (RFQ 4784968, MN166521: "NOTES: 1. BELT CONSTRUCTION …" sit on the title block's rows, one of them reads
+    # "RUBBER MATERIAL:"). Its left edge goes no further left than the title block's own border: the first tall ruled
+    # line left of its labels.
+    def snap_to_rules(grid, box)
+      return frame_of(grid, box) if box.kind == :brand
+      return box unless %i[title_block revision_table].include?(box.kind)
+
+      w, h, raw, scale = grid.values_at(:w, :h, :raw, :scale)
+      x0, y0, x1, y1 = rectangle(box, grid[:dpi]).scan(/\d+/).map(&:to_i)
+      x1 = [ x1, w - 1 ].min
+      y1 = [ y1, h - 1 ].min
+      return box if x1 <= x0 || y1 <= y0
+
+      if (core = title_core[box]) && (core * scale).floor - x0 > ((PAD + 1.5) * scale).ceil
+        tall_line = lambda do |x|
+          best = run = 0
+          (y0..y1).each { |y| run = raw.getbyte(y * w + x) < INK_LEVEL ? run + 1 : 0; best = run if run > best }
+          best >= (y1 - y0) * 0.5
+        end
+        border = ((core * scale).floor - 1).downto(x0).find { |x| tall_line.(x) }
+        if border
+          box = box.with(x0: border / scale)
+          x0 = border
+        end
+      end
+
+      reach = ((PAD + 1.5) * scale).ceil
+      ink = ->(x, y) { raw.getbyte(y * w + x) < INK_LEVEL }
+      longest = lambda do |cells|
+        best = run = 0
+        cells.each { |c| run = c ? run + 1 : 0; best = run if run > best }
+        best
+      end
+      tall = [ (y1 - y0) / 2, grid[:min] ].min
+      wide = [ (x1 - x0) / 2, grid[:min] ].min
+      column = ->(x) { longest.((y0..y1).map { |y| ink.(x, y) }) >= tall }
+      row = ->(y) { longest.((x0..x1).map { |x| ink.(x, y) }) >= wide }
+      left = (x0..[ x0 + reach, x1 ].min).find { |x| column.(x) }
+      right = [ x1 - reach, x0 ].max.step(x1).reverse_each.find { |x| column.(x) }
+      top = (y0..[ y0 + reach, y1 ].min).find { |y| row.(y) }
+      bottom = [ y1 - reach, y0 ].max.step(y1).reverse_each.find { |y| row.(y) }
+      snapped = box.with(x0: left ? left / scale : box.x0, x1: right ? (right + 1) / scale : box.x1,
+                         y0: top ? top / scale : box.y0, y1: bottom ? (bottom + 1) / scale : box.y1)
+      # The top strip's own wall just outside it (the revision table's left side, RFQ 4784968) goes with it.
+      box.kind == :title_block && box.y0 < 1 ? frame_of(grid, snapped) : snapped
+    end
+
+    # A brand banner in a frame of its own ("ESSENTIALS BY JOHN DEERE" in a rectangle, RFQ 4784968): a side of the frame
+    # just outside the box (within PAD + 2 points) is taken in too, else it is left standing as a stray stroke. Only a
+    # line that ends near the box's corners counts: a longer line passing by is the drawing's.
+    def frame_of(grid, box)
+      w, h, raw, scale = grid.values_at(:w, :h, :raw, :scale)
+      x0, y0, x1, y1 = rectangle(box, grid[:dpi]).scan(/\d+/).map(&:to_i)
+      x1 = [ x1, w - 1 ].min
+      y1 = [ y1, h - 1 ].min
+      return box if x1 <= x0 || y1 <= y0
+
+      reach = ((PAD + 2) * scale).ceil
+      slack = reach * 2
+      ink = ->(x, y) { x.between?(0, w - 1) && y.between?(0, h - 1) && raw.getbyte(y * w + x) < INK_LEVEL }
+      # A side: the longest stroke along it (looked at a little past the box's ends) is long enough to be a frame side
+      # (a third of the box, at least 8 points) and ends before the look-out does: it does not run on past the box.
+      side = lambda do |along, at|
+        cells = ((along.first - slack)..(along.last + slack)).map { |a| at.(a) }
+        best = cur = 0
+        stop = nil
+        cells.each_with_index do |c, i|
+          cur = c ? cur + 1 : 0
+          (best = cur; stop = i) if cur > best
+        end
+        best >= [ along.size * 0.3, 8 * scale ].max && stop < cells.size - 1 && stop - best + 1 > 0
+      end
+      ys = (y0..y1).to_a
+      xs = (x0..x1).to_a
+      left = (x0 - 1).downto(x0 - reach).find { |x| side.(ys, ->(y) { ink.(x, y) }) }
+      right = (x1 + 1).upto(x1 + reach).find { |x| side.(ys, ->(y) { ink.(x, y) }) }
+      top = (y0 - 1).downto(y0 - reach).find { |y| side.(xs, ->(x) { ink.(x, y) }) }
+      bottom = (y1 + 1).upto(y1 + reach).find { |y| side.(xs, ->(x) { ink.(x, y) }) }
+      thick = (LINE_THICK * scale).ceil
+      box.with(x0: left ? (left - thick) / scale : box.x0, x1: right ? (right + thick) / scale : box.x1,
+               y0: top ? (top - thick) / scale : box.y0, y1: bottom ? (bottom + thick) / scale : box.y1)
+    end
+
+    # The kept lines along `axis` (:x horizontal runs, :y vertical ones) that pass through a box: [x0, y0, x1, y1] each,
+    # one per line (its rows joined; a group thicker than LINE_THICK is no line and is left out).
+    def ruled_lines(grid, axis, frame_length)
+      w, h, raw, rects = grid.values_at(:w, :h, :raw, :rects)
+      ink = axis == :x ? ->(a, b) { raw.getbyte(b * w + a) < INK_LEVEL } : ->(a, b) { raw.getbyte(a * w + b) < INK_LEVEL }
+      along_max = axis == :x ? w : h
+      covered = lambda do |a, b|
+        x, y = axis == :x ? [ a, b ] : [ b, a ]
+        rects.any? { |x0, y0, x1, y1| x.between?(x0, x1) && y.between?(y0, y1) }
+      end
+      runs = {}
+      rects.each do |x0, y0, x1, y1|
+        from, to, across_from, across_to = axis == :x ? [ x0, x1, y0, y1 ] : [ y0, y1, x0, x1 ]
+        (across_from..[ across_to, (axis == :x ? h : w) - 1 ].min).each do |b|
+          a = from
+          while a <= [ to, along_max - 1 ].min
+            unless ink.(a, b)
+              a += 1
+              next
+            end
+            start = a
+            start -= 1 while start.positive? && ink.(start - 1, b)
+            stop = a
+            stop += 1 while stop < along_max - 1 && ink.(stop + 1, b)
+            a = stop + 1
+            next if runs[[ b, start ]]
+
+            length = stop - start + 1
+            next if length < grid[:min]
+
+            outside = (start..stop).step(2).count { |i| !covered.(i, b) } * 2
+            runs[[ b, start ]] = [ start, stop ] if outside >= grid[:min] || length >= frame_length
+          end
+        end
+      end
+      # Neighbouring rows of one line become one rectangle; too thick is a bar, not a line.
+      found = runs.map { |(b, _), (start, stop)| [ b, start, stop ] }.sort
+      groups = []
+      found.each do |b, start, stop|
+        group = groups.find { |g| g[:b1] >= b - 1 && start <= g[:stop] && stop >= g[:start] }
+        if group
+          group.merge!(b1: b, start: [ group[:start], start ].min, stop: [ group[:stop], stop ].max)
+        else
+          groups << { b0: b, b1: b, start: start, stop: stop }
+        end
+      end
+      groups.reject { |g| g[:b1] - g[:b0] + 1 > grid[:thick] }.map do |g|
+        axis == :x ? [ g[:start], g[:b0], g[:stop], g[:b1] ] : [ g[:b0], g[:start], g[:b1], g[:stop] ]
+      end
+    end
+
+    # A line inside a box that kept `lines` (horizontal when `axis` is :y, i.e. the line runs along y) end at or cross:
+    # drawn back from the first to the last of them, when two or more meet it.
+    def shared_edges(grid, lines, axis)
+      w, h, raw = grid.values_at(:w, :h, :raw)
+      ink = ->(x, y) { x.between?(0, w - 1) && y.between?(0, h - 1) && raw.getbyte(y * w + x) < INK_LEVEL }
+      ends = lines.flat_map do |x0, y0, x1, y1|
+        axis == :y ? [ [ x0, (y0 + y1) / 2 ], [ x1, (y0 + y1) / 2 ] ] : [ [ (x0 + x1) / 2, y0 ], [ (x0 + x1) / 2, y1 ] ]
+      end
+      edges = []
+      ends.each do |ex, ey|
+        # The perpendicular line at this end: the nearest inked column (row) within TOUCH.
+        spot = (-TOUCH..TOUCH).map { |d| axis == :y ? [ ex + d, ey ] : [ ex, ey + d ] }.find { |x, y| ink.(x, y) } or next
+        x, y = spot
+        next if edges.any? { |e| axis == :y ? (e[0]..e[2]).cover?(x) && (e[1]..e[3]).cover?(y) : (e[1]..e[3]).cover?(y) && (e[0]..e[2]).cover?(x) }
+
+        step = axis == :y ? ->(t) { ink.(x, t) } : ->(t) { ink.(t, y) }
+        pos = axis == :y ? y : x
+        lo = pos
+        lo -= 1 while step.(lo - 1)
+        hi = pos
+        hi += 1 while step.(hi + 1)
+        meets = lines.select do |lx0, ly0, lx1, ly1|
+          if axis == :y
+            ly1 >= lo && ly0 <= hi && lx0 <= x + TOUCH && lx1 >= x - TOUCH
+          else
+            lx1 >= lo && lx0 <= hi && ly0 <= y + TOUCH && ly1 >= y - TOUCH
+          end
+        end
+        next if meets.size < 2
+
+        first = meets.map { |l| axis == :y ? l[1] : l[0] }.min
+        last = meets.map { |l| axis == :y ? l[3] : l[2] }.max
+        # The line's own width: the narrowest of a few places along it (where another line crosses it, it looks wide).
+        c = axis == :y ? x : y
+        spans = [ 0.25, 0.5, 0.75 ].map do |f|
+          at = (first + (last - first) * f).round
+          across = axis == :y ? ->(t) { ink.(t, at) } : ->(t) { ink.(at, t) }
+          next unless across.(c)
+
+          c0 = c
+          c0 -= 1 while c - c0 < grid[:thick] && across.(c0 - 1)
+          c1 = c
+          c1 += 1 while c1 - c < grid[:thick] && across.(c1 + 1)
+          [ c0, c1 ]
+        end.compact
+        next if spans.empty?
+
+        c0, c1 = spans.min_by { |a, b| b - a }
+        edges << (axis == :y ? [ c0, first, c1, last ] : [ first, c0, last, c1 ])
+      end
+      edges
     end
 
     # A copy of the original page with each box outlined in its kind's colour (for the person who checks the result).
@@ -649,27 +953,259 @@ module Rfqs
     # whenever the drawing referenced a standard, so the checker always sees what still needs filling. No Deere standard
     # number is written. (`area` is a Box in Prawn's bottom-left origin: y1 is the top, y0 the bottom.)
     def requirement_notes(doc, area)
-      notes = @requirements.map { |r| r[:text].to_s.strip }
-      material = @material.present? ? [ "MATERIAL: #{@material}" ] : []
-      return if notes.empty? && material.empty?
-
-      # Points come from the downloaded standards (one standard's note can be several lines). A standard with no usable
-      # note adds nothing (SASH's decision: no placeholder, no warning; its reference is still removed).
-      points = notes.flat_map { |t| t.split(/\n+/) }.map { |l| l.strip.sub(/\A\d+[.)]\s*/, "") }.reject(&:blank?)
+      # One entry per standard: its title, then its points as the standard gives them (Rfqs::RequirementNote). A standard
+      # with no usable text adds nothing (SASH's decision: no placeholder, no warning; its reference is still removed).
+      entries = @requirements.filter_map { |r| RequirementNote.call(title: r[:title], text: r[:text]) }.uniq
+      if @material.present? && entries.none? { |e| e[:heading].start_with?("MATERIAL:") }
+        entries.unshift({ heading: "MATERIAL: #{@material.upcase}", points: [] })
+      end
       # Last check before anything is printed (SOP "Check every drawing": zero hits for DEERE, JOHN, JX, JD, the Deere PN,
-      # CONFIDENTIAL …): a point that would bring one back is left off, with a warning.
-      unsafe, points = points.partition { |t| unsafe_note?(t) }
-      @warnings << "#{unsafe.size} requirement point(s) were left off: they named Deere or a Deere standard." if unsafe.any?
-      lines = material + (points.any? ? [ "NOTES (REQUIREMENTS):" ] + points.each_with_index.map { |t, i| "#{i + 1}. #{t}" } : [])
-      # A readable size tied to the sheet (not the box, which is tall and would force a tiny shrink_to_fit), to match the
-      # drawing's own note lettering.
-      size = (@height * 0.012).clamp(11, 16)
-      doc.font("Helvetica")
+      # CONFIDENTIAL …): a heading or point that would bring one back is left off, with a warning.
+      dropped = 0
+      entries = entries.filter_map do |e|
+        next (dropped += 1) && nil if unsafe_note?(e[:heading])
+
+        safe = e[:points].reject { |t| unsafe_note?(t) }
+        dropped += e[:points].size - safe.size
+        e.merge(points: safe)
+      end
+      @warnings << "#{dropped} requirement point(s) were left off: they named Deere or a Deere standard." if dropped.positive?
+      return if entries.empty?
+
+      # On the drawing when the notes fit there at a readable size; else on a continuation sheet (as a drafter does), with
+      # a reference to it in the cleared title-block area.
+      edges = notes_edges(area)
+      width = (edges[:right] || area.x1 - 4) - (edges[:left] || area.x0 + 4)
+      place = notes_area(doc, area, entries)
+      size = notes_size_for(doc, place, entries, width: width)
+      if size >= READABLE && notes_layout(doc, entries, width, size)[:height] <= place.height - 2
+        notes_block(doc, place, entries, size: size, edges: edges, fill_top: area.y0 - 4)
+      else
+        notes_block(doc, area, [ { heading: "REQUIREMENT NOTES: SEE CONTINUATION SHEET", points: [] } ], heading: false, edges: edges)
+        notes_sheet(doc, entries)
+      end
+    end
+
+    READABLE = 7.0 # points: notes that would be lettered smaller go on a continuation sheet
+
+    # A second page of the drawing's size with the notes at a comfortable size, headed as the continuation sheet of the
+    # SASH PN, in a frame like the drawing's.
+    def notes_sheet(doc, entries)
+      doc.start_new_page(size: [ @width, @height ], margin: 0)
+      margin = [ @width, @height ].min * 0.04
+      doc.stroke_color "000000"
+      doc.line_width = 1
+      doc.stroke_rectangle [ margin, @height - margin ], @width - margin * 2, @height - margin * 2
+      title = [ @sash_pn, @revision && "REV #{@revision}" ].compact.join("  ")
+      size = [ note_size * 1.25, 10 ].max
+      doc.font("Helvetica", style: :bold) do
+        doc.draw_text("REQUIREMENT NOTES (CONTINUATION SHEET)", at: [ margin * 2, @height - margin * 2 - size * 1.4 ], size: size * 1.4)
+      end
+      doc.font("Helvetica") { doc.draw_text(title, at: [ @width - margin * 2 - doc.width_of(title, size: size * 1.4), margin * 2 ], size: size * 1.4) }
+      area = Box.new(kind: :title_block, x0: margin * 2, y0: margin * 2 + size * 3, x1: @width - margin * 2, y1: @height - margin * 3 - size * 2)
+      # As large as the sheet allows, up to drawing-title lettering.
+      fit = 16.0
+      fit -= 0.5 while fit > size && notes_layout(doc, entries, area.width - 8, fit, heading: false)[:height] > area.height - 2
+      notes_block(doc, area, entries, size: fit, align: :top, heading: false)
+    end
+
+    NOTE_GAP = 8.0       # points kept clear between the notes block and the drawing above it
+    NOTE_REACH = 0.5     # of the sheet's height: how far above the cleared area the block may grow
+
+    # The cleared title-block area is often low (one row of the sheet): the block may grow upward from it, its full
+    # width, into page that is empty after cleaning, never onto a line, letter or the SASH PN (NOTE_GAP clear of them).
+    def notes_area(doc, area, entries)
+      return area unless @grid
+
+      free = free_above(area).min.to_f
+      grown = area.with(y0: area.y0 - free)
+      free.positive? && notes_size_for(doc, grown, entries) > notes_size_for(doc, area, entries) ? grown : area
+    end
+
+    # The lines the notes box sits on (#kept_lines, in points): the kept table's wall on its left, the frame on its right
+    # and below (under the SASH PN). nil for a side with no such line close by (the box then has its own edge there).
+    def notes_edges(area)
+      return {} unless @grid
+
+      g = @grid
+      w, h, raw, scale = g.values_at(:w, :h, :raw, :scale)
+      # Ink left on the cleaned page: not under a white box, or a kept line drawn back.
+      inked = lambda do |px, py|
+        next false unless px.between?(0, w - 1) && py.between?(0, h - 1)
+        next true if g[:lines].any? { |x0, y0, x1, y1| px.between?(x0, x1) && py.between?(y0, y1) }
+
+        raw.getbyte(py * w + px) < INK_LEVEL && g[:blanked].none? { |x0, y0, x1, y1| px.between?(x0, x1) && py.between?(y0, y1) }
+      end
+      covers = ->(cells) { cells.count(true) >= cells.size * 0.9 }
+      px = ->(pt) { (pt * scale).round }
+      near = 14.0
+      rows = (px.(area.y0 + 2)..px.(area.y1 - 2)).step(2).to_a
+      # A wall: a line standing on the area's bottom, at least a third of its height (the model-rev table beside the
+      # title block is lower than the cleared area: RFQ 3902881). Its top, in points.
+      wall_top = lambda do |x_pt|
+        qx = px.(x_pt)
+        up = rows.reverse.take_while { |py| inked.(qx, py) || inked.(qx, py - 1) }
+        up.size >= rows.size / 3.0 ? up.last / scale : nil
+      end
+      left_at = (area.x0 + 1).step(area.x0 - near, -0.36).find { |x| wall_top.(x) }
+      right_at = (area.x1 - 1).step(area.x1 + near, 0.36).find { |x| wall_top.(x) }
+      left = left_at
+      right = right_at
+      cols = (px.((left || area.x0) + 3)..px.((right || area.x1) - 3)).step(3).to_a
+      rule = ->(y_pt) { covers.(cols.map { |qx| inked.(qx, px.(y_pt)) }) }
+      bottom = (area.y1 - 1).step(area.y1 + 60, 0.36).find { |y| rule.(y) }
+      top = (area.y0 + 2).step(area.y0 - near, -0.36).find { |y| rule.(y) }
+      { left: left, right: right, bottom: bottom, top: top,
+        left_top: left && wall_top.(left), right_top: right && wall_top.(right) }
+    end
+
+    # Points free above the area, column by column (every 2 points across it), in the cleaned page.
+    def free_above(area)
+      g = @grid
+      w, raw, scale = g.values_at(:w, :raw, :scale)
+      reach = @height * NOTE_REACH
+      (0...((area.x1 - area.x0) / 2.0).floor).map do |i|
+        x_pt = area.x0 + i * 2.0 + 1
+        px = (x_pt * scale).round.clamp(0, w - 1)
+        blanks = g[:blanked].select { |x0, _, x1, _| px.between?(x0, x1) }.map { |_, y0, _, y1| (y0..y1) }
+        lines = g[:lines].select { |x0, _, x1, _| px.between?(x0, x1) }.map { |_, y0, _, y1| (y0..y1) }
+        stamps = @stamps.select { |s| x_pt.between?(s.x0, s.x1) }
+        y_pt = area.y0
+        y_pt -= 1 while y_pt > area.y0 - reach && y_pt > 1 && begin
+          py = (y_pt * scale).round
+          ink = raw.getbyte(py * w + px) < INK_LEVEL && blanks.none? { |r| r.cover?(py) }
+          !(ink || lines.any? { |r| r.cover?(py) } || stamps.any? { |s| y_pt.between?(s.y0, s.y1) })
+        end
+        [ area.y0 - y_pt - NOTE_GAP, 0 ].max
+      end
+    end
+
+    NOTE_SCALE = 0.8 # the notes are lettered this much smaller than the drawing's own notes (they are secondary)
+
+    def notes_size_for(doc, area, entries, width: area.width - 8)
+      size = (note_size * NOTE_SCALE).round(1)
+      size -= 0.5 while size > SMALLEST && notes_layout(doc, entries, width, size)[:height] > area.height - 2
+      size
+    end
+
+    NOTE_HEADING = "REQUIREMENT NOTES".freeze
+    SMALLEST = 5.5 # points: the notes are never lettered smaller
+
+    # The notes as a drafted block: a ruled box at the BOTTOM of the cleared area (just above the SASH PN / the frame),
+    # NOTE_HEADING over a rule, then each standard numbered (1., 2. …) with its points under it (1.1, 1.2 …), hanging
+    # indents, capitals, at the size of the drawing's own note lettering; smaller only as far as needed to fit, and only
+    # below SMALLEST are the last points left off (with a warning). `area` is in our top-left coordinates.
+    def notes_block(doc, area, entries, size: nil, align: :bottom, heading: true, edges: {}, fill_top: nil)
+      left = edges[:left] || area.x0 + 4
+      right = edges[:right] || area.x1 - 4
+      width = right - left
+      return if width < 60 || area.height < 16
+
+      size ||= notes_size_for(doc, area, entries, width: width)
+      layout = notes_layout(doc, entries, width, size, heading: heading)
+      shown = entries.map(&:dup)
+      left_off = 0
+      while layout[:height] > area.height - 2
+        longest = shown.select { |e| e[:points].any? }.max_by { |e| e[:points].size } or break
+        longest[:points] = longest[:points][0...-1]
+        left_off += 1
+        layout = notes_layout(doc, shown, width, size, heading: heading)
+      end
+      @warnings << "#{left_off} requirement point(s) did not fit on the drawing." if left_off.positive?
+
+      # Prawn y of the block's top edge: resting on the area's bottom, or hanging from its top. The box goes down to the
+      # frame line below when there is one (the SASH PN then sits inside it, under the notes).
+      top = align == :top ? @height - area.y0 : @height - (area.y1 - 1) + layout[:height]
+      # Sitting on the walls of the cleared title block: it fills that corner up to its top (text from the top), rather
+      # than leaving the old block's walls standing above it.
+      if fill_top && (edges[:left] || edges[:right]) && @height - fill_top > top
+        top = @height - (edges[:top] || fill_top)
+        align = :top
+      end
+      bottom = edges[:bottom] ? @height - edges[:bottom] : top - layout[:height]
+      doc.stroke_color "000000"
       doc.fill_color "000000"
-      # Our boxes use a top-left origin (y0 = top edge from the top of the sheet); Prawn's origin is bottom-left and
-      # text_box places its top-left at (x, y) measured from the bottom, so the top edge is @height - area.y0.
-      doc.text_box(lines.join("\n"), at: [ area.x0 + 4, @height - area.y0 - 2 ], width: area.width - 8, height: area.height - 6,
-                   size: size, leading: size * 0.5, overflow: :shrink_to_fit)
+      doc.line_width = 0.6
+      # A side that sits on a line already on the sheet (the frame, the table's wall) is that line: only the other sides
+      # are drawn, so no double line shows.
+      on_top = edges[:top] && (top - (@height - edges[:top])).abs < 1.5
+      doc.stroke_horizontal_line left, right, at: top unless on_top
+      doc.stroke_horizontal_line left, right, at: bottom unless edges[:bottom]
+      # A wall lower than the box (the model-rev table) is carried on up to the box's top.
+      { left => edges[:left_top], right => edges[:right_top] }.each do |x, wall|
+        from = wall ? @height - wall : bottom
+        doc.stroke_vertical_line from, top, at: x if top - from > 1
+      end
+      pad = layout[:pad]
+      y = top - pad
+      if heading
+        doc.font("Helvetica", style: :bold) { doc.draw_text(NOTE_HEADING, at: [ left + pad, y - size ], size: size) }
+        y -= size * 1.45
+        doc.stroke_horizontal_line left, left + width, at: y
+        y -= pad
+      end
+      doc.font("Helvetica")
+      layout[:rows].each do |row|
+        doc.text_box(row[:number], at: [ left + pad + row[:at], y ], width: row[:indent], height: size * 1.5, size: size)
+        doc.text_box(row[:text], at: [ left + pad + row[:at] + row[:indent], y ], width: row[:width], height: row[:height] + 1,
+                                 size: size, leading: size * 0.25)
+        y -= row[:height] + row[:gap]
+      end
+    end
+
+    # Rows of the block (a standard's heading, then its points) with their indents and heights at `size`.
+    def notes_layout(doc, entries, width, size, heading: true)
+      doc.font("Helvetica")
+      pad = size * 0.6
+      inner = width - pad * 2
+      main = doc.width_of("#{entries.size}.  ", size: size)
+      sub = doc.width_of("#{entries.size}.#{entries.map { |e| e[:points].size }.max.to_i}  ", size: size)
+      line = ->(t, w) { doc.height_of(t, width: w, size: size, leading: size * 0.25) }
+      rows = []
+      entries.each_with_index do |e, i|
+        title = e[:points].any? ? "#{e[:heading]}:" : e[:heading]
+        number = entries.size == 1 && e[:points].empty? ? "" : "#{i + 1}."
+        main_at = number.empty? ? 0 : main
+        rows << { number: number, at: 0, indent: main_at, width: inner - main_at, text: title,
+                  height: line.(title, inner - main_at), gap: size * (e[:points].any? ? 0.2 : 0.45) }
+        e[:points].each_with_index do |p, j|
+          w = inner - main - sub
+          rows << { number: "#{i + 1}.#{j + 1}", at: main, indent: sub, width: w, text: p, height: line.(p, w),
+                    gap: size * (j == e[:points].size - 1 ? 0.45 : 0.2) }
+        end
+      end
+      head = heading ? size * 1.45 + pad : 0
+      { rows: rows, pad: pad, height: pad + head + rows.sum { |r| r[:height] + r[:gap] } + pad * 0.5 }
+    end
+
+    # The drawing's own note lettering: the usual height of its text-layer words; for a scan (no text layer) one tied to
+    # the sheet.
+    def note_size
+      heights = @words.to_a.map { |w| w.box.height }.select { |h| h.between?(4, 30) }.sort
+      base = heights.any? ? heights[heights.size / 2] * 0.8 : @height * 0.009
+      base.clamp(7, 12)
+    end
+
+    # The notes area kept inside the lines drawn back (#kept_lines: the frame, a kept table's edge) and above the SASH PN
+    # written in the title block, so the block never runs over them.
+    def inside_lines(area, lines, scale, stamps)
+      a = area
+      lines.each do |x0, y0, x1, y1|
+        lx0, ly0, lx1, ly1 = x0 / scale, y0 / scale, (x1 + 1) / scale, (y1 + 1) / scale
+        next unless lx1 > a.x0 && lx0 < a.x1 && ly1 > a.y0 && ly0 < a.y1
+
+        if ly1 - ly0 > lx1 - lx0 # vertical
+          lx0 > (a.x0 + a.x1) / 2 ? a = a.with(x1: [ a.x1, lx0 - 3 ].min) : a = a.with(x0: [ a.x0, lx1 + 3 ].max)
+        else
+          ly0 > (a.y0 + a.y1) / 2 ? a = a.with(y1: [ a.y1, ly0 - 3 ].min) : a = a.with(y0: [ a.y0, ly1 + 3 ].max)
+        end
+      end
+      stamps.each do |s|
+        next unless s.x1 > a.x0 && s.x0 < a.x1 && s.y1 > a.y0 && s.y0 < a.y1
+
+        a = a.with(y1: [ a.y1, s.y0 - 4 ].min) if s.y0 > (a.y0 + a.y1) / 2
+      end
+      a
     end
 
     def unsafe_note?(text)

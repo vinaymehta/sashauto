@@ -41,7 +41,7 @@ module Rfqs
     CODE = /\A(?=[A-Z0-9.\-]*\d)[A-Z0-9][A-Z0-9.\-]{0,9}\z/ # the code after "JDM": A4-3, F11A3 (OCR: FIIA3), G113, 5160H
     REV_WORD = /\A(?:REV|REVISION|REVISIONS|DESCRIPTION|DATE|BY|APPR|APPROVED|DECISION|ZONE|SYM|CHANGE|ECN|DOC)\z/
 
-    attr_reader :boxes, :notes_area, :warnings, :part_number_boxes
+    attr_reader :boxes, :notes_area, :warnings, :part_number_boxes, :frame
 
     def initialize(png:, dpi:, width:, height:, deere_pn:)
       @png = png
@@ -59,12 +59,16 @@ module Rfqs
       load_raster
       @ocr = read_ocr
       find_frame
+      # The sheet's own frame, as found from its lines: drawn back after cleaning (blanking the margins and the title
+      # block to the sheet's edge took parts of it, RFQ 3902885).
+      @frame = box(:frame, @left, @top, @right + 1, @bottom + 1) if @left && @top && @right && @bottom
       title = title_block
       if title.empty?
         @warnings << "Scanned drawing held back: its title block could not be found, so it could not be cleaned."
         return self
       end
 
+      title = keep_material(title, material_cell)
       @boxes.concat(title)
       @boxes.concat(revision_tables)
       @boxes.concat(margins)
@@ -168,8 +172,10 @@ module Rfqs
     def branches(y0, y1, min)
       found = []
       (y0..y1).each do |y|
-        # from the frame line, or from a second frame line just inside it (a double border)
-        starts = ((@right - 25)..(@right + 4)).select { |x| dark?(x, y) }
+        # from the frame line, or from a second frame line just inside it (a double border): a long vertical line there.
+        # A table that only ends near the frame (a parts list whose right side stops short of it, RFQ 4571814) is not
+        # the title block.
+        starts = ((@right - 25)..(@right + 4)).select { |x| dark?(x, y) && (x >= @right - 4 || v_run(x, y) > @h * 0.45) }
         next if starts.empty?
 
         left = starts.map { |x| follow_h(x, y, -1, gap: 12) }.min # a scanned line is often broken for a few pixels
@@ -202,6 +208,50 @@ module Rfqs
       missed = anchors.reject { |a| blocks.any? { |b| inside?(a.box, b) } }
       blocks.concat(anchor_block(missed)) if missed.any?
       blocks
+    end
+
+    # The material cell of an older sheet (MATL / PURCHASE / 7/16-14 UNC-2A / SPECIAL … / HEX HEAD CAP SCREW, RFQ
+    # 3902886), at the left of the title block: the block's left edge cut it in two. It is the material the supplier
+    # needs, and OCR misreads its small lettering ("T/16-14" for 7/16-14), so it is kept whole, as drawn: the title block
+    # stops at its right wall. Deere codes in it ("JDM A17F") are still blanked by #standard_boxes.
+    MATL = /\A(?:MATL|MATERIAL)[:.]?\z/
+    def material_cell
+      # (anywhere along the bottom: on a small sheet the block runs the full width, MATL at its far left, RFQ 3902885)
+      bottom_words = @ocr.select { |w| w.box.y0 > @height * 0.6 }
+      # The MATL caption; when OCR cannot read it (it is tiny), the JDM material code written in the cell ("JDM A17F").
+      label = bottom_words.find { |w| w.text.match?(MATL) } ||
+              bottom_words.each_cons(2).find { |w, nxt| w.text.match?(/\A[JI][DO]M\z/) && fold(nxt.text).match?(CODE) && (nxt.box.y0 - w.box.y0).abs < w.box.height * 0.6 }&.first
+      return nil unless label
+
+      x0, y0, x1, y1 = px(label.box)
+      cy = (y0 + y1) / 2
+      # Its side walls: straight lines through the label's row, dark over nearly all of a stretch several rows tall
+      # (stacked letters of the rows above and below leave gaps; a ruled line does not).
+      reach = (label.box.height * 3 / @pt).round
+      wall = lambda do |x|
+        rows = ((cy - reach)..(cy + reach)).select { |y| y.between?(0, @h - 1) }
+        rows.count { |y| (-1..1).any? { |d| dark?(x + d, y) } } >= rows.size * 0.95
+      end
+      left = (x0 - 1).downto([ x0 - (@w * 0.5).round, 0 ].max).find { |x| wall.(x) }
+      right = (x1 + 1).upto([ x1 + (@w * 0.5).round, @w - 1 ].min).find { |x| wall.(x) }
+      return nil unless left && right
+
+      # its top line: the first line above that runs across most of the cell (letters of the rows above it do not)
+      mid = (left + right) / 2
+      top = (y0 - 1).downto([ y0 - (@h * 0.15).round, 0 ].max).find { |y| dark?(mid, y) && h_run(mid, y) >= (right - left) * 0.8 }
+      return nil unless top
+
+      box(:material, left, top, right + 1, @bottom || @h)
+    end
+
+    # The title-block parts that reach into the material cell start at its right wall instead.
+    def keep_material(blocks, cell)
+      return blocks unless cell
+
+      blocks.map do |b|
+        rows = b.y1 > cell.y0 && b.y0 < cell.y1
+        rows && b.x0 < cell.x1 && b.x1 > cell.x1 ? b.with(x0: cell.x1) : b
+      end
     end
 
     # Words that only a title block holds, read low on the right of the sheet.
@@ -308,10 +358,26 @@ module Rfqs
 
     # A header whose table lines could not be followed (a faint scan): its rows sit above or below it, so a band of
     # eight header heights each way, a little wider than the header.
+    # Below the header the band stops at the table's last row line (a line under most of the header's width): the drawing
+    # below is not the table (RFQ 3902885: the band reached the dimension 4.00 and cut it to "4.").
     def table_guess(area)
       reach = area.height * 8
-      area.with(kind: :revision_table, x0: area.x0 - area.height * 3, x1: area.x1 + area.height * 3,
-                y0: area.y0 - reach, y1: area.y1 + reach)
+      guess = area.with(kind: :revision_table, x0: area.x0 - area.height * 3, x1: area.x1 + area.height * 3,
+                        y0: area.y0 - reach, y1: area.y1 + reach)
+      x0, _, x1, y1 = px(area)
+      span = x1 - x0
+      probes = [ 0.2, 0.5, 0.8 ].map { |f| (x0 + span * f).round }
+      row_lines = (y1..[ (guess.y1 / @pt).ceil, @h - 1 ].min).select do |y|
+        probes.count { |x| dark?(x, y) } >= 2 && probes.any? { |x| dark?(x, y) && h_run(x, y) >= span * 0.8 }
+      end
+      last = row_lines.chunk_while { |a, b| b - a <= 2 }.map(&:last).last
+      return guess unless last
+
+      # and across, to the ends of that line (the table's own walls), not a guess from the header's width
+      start = probes.find { |x| dark?(x, last) } || probes[1]
+      left = follow_h(start, last, -1)
+      right = follow_h(start, last, 1)
+      guess.with(x0: [ guess.x0, (left - 3) * @pt ].min, x1: [ guess.x1, (right + 3) * @pt ].max, y1: (last + 3) * @pt)
     end
 
     # Outside the frame: the banner, the side strip (part number written upward), zone letters, the sheet's edge.
@@ -416,7 +482,12 @@ module Rfqs
         if code && (nxt.box.y0 - w.box.y0).abs < w.box.height * 0.6 && nxt.box.x0 - w.box.x1 < w.box.height * 1.5
           parts << nxt.box
         end
-        [ parts.reduce(:union).with(kind: :standard).padded([ w.box.height * 0.3, 2.5 ].max) ]
+        # wide to the sides, but only a little up and down: the rows above and below are often the cell's other lines
+        # ("SPECIAL JDM A17F" between "3/8-16 UNC - 2A" and "HEX HEAD CAP SCREW", RFQ 3902885)
+        area = parts.reduce(:union)
+        side = [ w.box.height * 0.3, 2.5 ].max
+        up = [ w.box.height * 0.12, 1.0 ].max
+        [ area.with(kind: :standard, x0: area.x0 - side, x1: area.x1 + side, y0: area.y0 - up, y1: area.y1 + up) ]
       end
     end
 
@@ -425,15 +496,72 @@ module Rfqs
       return [] if @deere_pn.length < 5
 
       targets = [ @deere_pn, @deere_pn.delete_prefix("JX") ].uniq.select { |t| t.length >= 5 }.map { |t| fold(t) }
-      @ocr.filter_map do |w|
-        text = fold(w.text.gsub(/[^A-Z0-9]/, ""))
-        next if text.length < 5
-
-        hit = targets.any? do |t|
+      hit = lambda do |raw|
+        text = fold(raw.gsub(/[^A-Z0-9]/, ""))
+        text.length >= 5 && targets.any? do |t|
           text.include?(t) || ((text.length - t.length).abs <= 1 && distance(text, t) <= 1 && t.length >= 6)
         end
-        w.box.with(kind: :part_number).padded([ w.box.height * 0.2, 2.5 ].max) if hit
       end
+      found = @ocr.select { |w| hit.(w.text) }.map { |w| w.box }
+      # A widely spaced part number that OCR splits into pieces on one row ("RI" + "75130" for R175130, RFQ 3902887):
+      # neighbouring words of the same height and row, read together.
+      @ocr.each_with_index do |w, i|
+        group = [ w ]
+        @ocr[(i + 1)..].to_a.each do |o|
+          last = group.last
+          same_row = (o.box.y0 - last.box.y0).abs < last.box.height * 0.4 && (o.box.height - last.box.height).abs < last.box.height * 0.3
+          close = o.box.x0 > last.box.x0 && o.box.x0 - last.box.x1 < last.box.height * 1.2
+          break unless same_row && close
+
+          group << o
+          break if group.size > 3
+        end
+        next if group.size < 2
+
+        (2..group.size).each do |n|
+          pieces = group.first(n)
+          next unless hit.(pieces.map(&:text).join)
+          next if pieces.any? { |p| hit.(p.text) } # already found whole
+
+          found << pieces.map(&:box).reduce(:union)
+          break
+        end
+      end
+      found = [ part_number_cell ].compact if found.empty?
+      found.map { |b| b.with(kind: :part_number).padded([ b.height * 0.2, 2.5 ].max) }
+    end
+
+    # When OCR cannot read the part number at all (tiny lettering: 219's AH87787 came out "ANS 118I"), its place is still
+    # known from the sheet itself: the title block's PART NUMBER caption, and the cell it heads (its walls and the line
+    # under it, followed on the page). The value in that cell is the drawing's part number.
+    def part_number_cell
+      # (the title block's caption, inside the block found on the sheet: a parts list has a PART NUMBER column too)
+      blocks = @boxes.select { |b| b.kind == :title_block }
+      caption = @ocr.each_cons(2).select do |a, b|
+        a.text == "PART" && b.text.start_with?("NUMBER") &&
+          (b.box.y0 - a.box.y0).abs < a.box.height * 0.5 && b.box.x0 - a.box.x1 < a.box.height * 2
+      end.select { |a, _| blocks.any? { |blk| inside?(a.box, blk) } }.max_by { |a, _| a.box.y0 } # the lowest: the block's own
+      return nil unless caption
+
+      label = caption.map(&:box).reduce(:union)
+      x0, y0, x1, y1 = px(label)
+      cy = (y0 + y1) / 2
+      reach = [ (label.height * 2 / @pt).round, 4 ].max # a caption row is low: its walls, not the rows around it
+      wall = lambda do |x|
+        rows = ((cy - reach)..(cy + reach)).select { |y| y.between?(0, @h - 1) }
+        rows.count { |y| (-1..1).any? { |d| dark?(x + d, y) } } >= rows.size * 0.9
+      end
+      # (a faint scanned wall on the left: the cell's value starts under its caption anyway)
+      left = (x0 - 1).downto([ x0 - (@w * 0.05).round, 0 ].max).find { |x| wall.(x) } || x0 - 3
+      right = (x1 + 1).upto([ x1 + (@w * 0.4).round, @w - 1 ].min).find { |x| wall.(x) }
+      return nil unless right
+
+      mid = (left + right) / 2
+      bottom = (y1 + 2).upto([ y1 + (@h * 0.08).round, @h - 1 ].min).find { |y| dark?(mid, y) && h_run(mid, y) >= (right - left) * 0.8 }
+      bottom ||= @bottom
+      return nil unless bottom && bottom > y1 + 2
+
+      box(:part_number, left + 2, y1 + 1, right - 2, bottom - 2)
     end
 
     def part_number?(text) = part_numbers_folded.any? { |t| fold(text.gsub(/[^A-Z0-9]/, "")).include?(t) }

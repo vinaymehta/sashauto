@@ -53,7 +53,7 @@ module Rfqs
       end
       # A drawing-practice standard (JDS-G113, the title block) only comes off: no note goes back for it.
       requirements = @drawing.drawing_standards.reload.includes(:rfq_standard).reject { |ds| ds.rfq_standard&.drawing_practice? }
-                             .map { |ds| { ref: ds.reference, text: ds.requirement } }
+                             .map { |ds| { ref: ds.reference, text: ds.requirement, title: ds.rfq_standard&.description } }
 
       result = sanitise_sheets(data, line, requirements)
       warnings = result.report[:warnings] + failed_checks(result, line)
