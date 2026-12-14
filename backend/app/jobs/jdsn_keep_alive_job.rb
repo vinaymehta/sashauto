@@ -1,25 +1,33 @@
 # Keeps the JDSN sign-in (tmp/browser_sessions/jdsn.json, the one that passed Deere's SMS check) from going idle: every
-# 20 minutes (config/schedule.yml) it loads the saved session, opens Engineering Standards (a Deere sign-in check for
-# the JDSN apps, Quote Search included) and saves the refreshed cookies. It never types a password and never asks for an
-# SMS code: when Deere shows its sign-in or code page the session has expired, and the people who look after the Deere
-# sync are alerted once (PortalAlerts) to renew it with bin/jdsn_otp_session. Skipped while another Deere run holds the
-# lock (PortalSync): the JDSN runs refresh the session themselves, and a long run that does not use JDSN (the price job)
-# calls .refresh_if_due while it holds the lock. Each check's result is in the Sidekiq log ([jdsn_keepalive]) and in
-# Redis (STATUS_KEY): last_ok and expired_at show how long Deere keeps a sign-in.
+# 20 minutes (config/schedule.yml) it signs in the way the RFQ sync does (JdsnRfqPortal#start), through the same USA VPN
+# (RfqSyncJob::VPN_CONFIG): the saved session, JDSN Collaboration, then Quote Search, whose own session is cleared first
+# so every check passes through Deere's main sign-in (sso.johndeere.com) and keeps it in use. When Deere shows its
+# sign-in page the password is typed (JdsnRfqPortal#sign_in_on_sso_page / SecurePortal#login); it never asks for an SMS
+# code: when Deere wants one (JdsnRfqPortal::NeedsOtp) the session has expired, and the people who look after the Deere
+# sync are alerted once (PortalAlerts) to renew it with bin/jdsn_otp_session.
+#
+# It never stops for good: every run checks again, so a check that failed for another reason (the VPN, a slow page) or a
+# session that works again is picked up at the next run, and expired_at is cleared once a check passes. Skipped while
+# another Deere run holds the lock (PortalSync): the JDSN runs refresh the session themselves, and a long run that does
+# not use JDSN (the price job, already on the VPN) calls .refresh_if_due while it holds the lock. Each check's result is
+# in the Sidekiq log ([jdsn_keepalive]) and in Redis (STATUS_KEY): last_ok, expired_at and last_error.
 class JdsnKeepAliveJob < ApplicationJob
   sidekiq_options retry: false
 
   STATUS_KEY = "jdsn_keepalive:status".freeze
+  # A page behind the JDSN sign-in, opened by bin/jdsn_otp_session to check a renewed session.
   CHECK_URL = "https://jdsn.deere.com/engineering-standards".freeze
-  SSO_HOST = "sso.johndeere.com".freeze
   # .refresh_if_due checks again once the last good check is this old (the cron checks every 20 minutes).
   REFRESH_AFTER = 18.minutes
 
   # For a run that holds the PortalSync lock for long without using JDSN (RfqShopPriceJob): the check, when the last
-  # good one is REFRESH_AFTER old. Never raises: a failed check must not stop that run.
+  # good one is REFRESH_AFTER old, on that run's VPN. Not while Deere wants an SMS code (the cron keeps checking).
+  # Never raises: a failed check must not stop that run.
   def self.refresh_if_due
     job = new
     status = job.send(:read_status)
+    return if status["expired_at"]
+
     last_ok = status["last_ok"] && Time.zone.parse(status["last_ok"])
     return if last_ok && last_ok > REFRESH_AFTER.ago
 
@@ -29,13 +37,13 @@ class JdsnKeepAliveJob < ApplicationJob
   end
 
   def perform
-    return log("session expired at #{read_status['expired_at']}: waiting for bin/jdsn_otp_session") if read_status["expired_at"]
-
     token = SecureRandom.hex(8)
     return log("another Deere run is going: skipped") unless PortalSync.lock(token)
 
     begin
-      check
+      VpnSplitRouter.with_vpn(config: RfqSyncJob::VPN_CONFIG) { check }
+    rescue StandardError => e
+      failed(e) # the VPN did not come up: tried again at the next run
     ensure
       PortalSync.unlock(token)
     end
@@ -43,42 +51,40 @@ class JdsnKeepAliveJob < ApplicationJob
 
   private
 
-  # The check itself; the caller holds the PortalSync lock.
+  # The check itself; the caller holds the PortalSync lock and the VPN is up.
   def check(from: nil)
     unless File.exist?(BrowserSessionStore::SESSIONS_DIR.join("jdsn.json"))
       return log("no JDSN session saved yet (bin/jdsn_otp_session)")
     end
 
+    JdsnRfqPortal.session(&:save_session)
     status = read_status
-    return log("session expired at #{status['expired_at']}: waiting for bin/jdsn_otp_session") if status["expired_at"]
-
-    begin
-      # The RFQ browser's own Chrome profile when there is one (AppConfig.jdsn_chrome_profile_dir), so it stays in step.
-      setup = WebdriverSetup.new("secure_portal", user_data_dir: AppConfig.jdsn_chrome_profile_dir)
-      driver = setup.driver
-      store = BrowserSessionStore.new("jdsn")
-      store.restore(driver)
-      driver.get(CHECK_URL)
-      sleep 8
-      if URI.parse(driver.current_url).host.to_s.end_with?(SSO_HOST)
-        expired(status, driver.title)
-      else
-        store.capture_storage(driver)
-        store.save(driver)
-        write_status(status.merge("last_ok" => Time.current.iso8601))
-        log("ok (#{driver.title})#{" #{from}" if from}")
-      end
-    ensure
-      driver&.quit
-    end
+    log(status["expired_at"] ? "ok again: the sign-in works (marked expired at #{status['expired_at']})" : "ok#{" #{from}" if from}")
+    write_status(status.except("expired_at", "last_error").merge("last_ok" => Time.current.iso8601))
+  rescue JdsnRfqPortal::NeedsOtp
+    expired
+  rescue StandardError => e
+    failed(e)
   end
 
-  def expired(status, title)
+  # Deere wants an SMS code: alerted once, when it first happens; later runs only log it.
+  def expired
+    status = read_status
+    return log("Deere still asks for an SMS code (since #{status['expired_at']}): waiting for bin/jdsn_otp_session") if status["expired_at"]
+
     write_status(status.merge("expired_at" => Time.current.iso8601))
-    message = "The saved JDSN sign-in has expired (Deere shows \"#{title}\"; last good check #{status['last_ok'] || 'never'}). " \
-              "The RFQ sync and the standards download stop until it is renewed with bin/jdsn_otp_session (one SMS)."
+    message = "The saved JDSN sign-in has expired: Deere asks for an SMS code after the password (last good check " \
+              "#{status['last_ok'] || 'never'}). No code was requested. The RFQ sync and the standards download stop " \
+              "until it is renewed with bin/jdsn_otp_session (one SMS)."
     log(message)
     PortalAlerts.failed(error: message)
+  end
+
+  # Any other failure (VPN, a page that did not load): not an expiry, no alert; the next run checks again.
+  def failed(error)
+    message = "#{error.class}: #{error.message.lines.first&.strip}".first(500)
+    write_status(read_status.merge("last_error" => message, "last_error_at" => Time.current.iso8601))
+    log("check failed (#{message}): checking again at the next run")
   end
 
   def read_status

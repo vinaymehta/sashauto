@@ -54,6 +54,12 @@ class JdsnRfqPortal < SecurePortal
   # What a clickable control is, for click_text: links, buttons, inputs, tabs and menu items.
   CLICKABLE = "self::a or self::button or self::input or self::li or self::span or self::label or self::div or self::td".freeze
   STEP_TIMEOUT = 30
+  # Deere's main sign-in (Okta), which Quote Search goes through once that sign-in has ended: its username and password
+  # fields and their Next / Verify button (the order sync's sign-in, SecurePortal#login, uses the same page).
+  SSO_HOST = "sso.johndeere.com".freeze
+  SSO_USERNAME_CSS = 'input[name="identifier"]'.freeze
+  SSO_PASSWORD_CSS = 'input[type="password"]'.freeze
+  SSO_SUBMIT_CSS = 'input.button.button-primary, input[type="submit"]'.freeze
   # The Bulk Quote page builds its quote grid slowly for big RFQs (through the VPN): 30 s was not always enough.
   GRID_TIMEOUT = 90
   # A Quote # link of the Bulk Quote grid (it opens that quote line's pop-up).
@@ -85,6 +91,12 @@ class JdsnRfqPortal < SecurePortal
 
   def quit
     @driver.quit
+  end
+
+  # Keeps the refreshed Deere cookies in the saved session (JdsnKeepAliveJob, after #start).
+  def save_session
+    @session_store.capture_storage(@driver)
+    @session_store.save(@driver)
   end
 
   # Part A for each entity: { entity => saved file }; an entity whose download failed is left out (#errors says why).
@@ -208,7 +220,51 @@ class JdsnRfqPortal < SecurePortal
     @session_store.save(@driver)
     clear_tcs_session
     open_tcs_home
+    sign_in_on_sso_page
     step("By RFQ tab") { click_text("By RFQ") }
+  end
+
+  # When Deere's main sign-in has ended, Quote Search opens on Deere's sign-in page (sso.johndeere.com) instead: signs in
+  # there with the password only, so Deere goes on to Quote Search (the "remember this device" cookie from the last SMS
+  # check usually spares a code). It types only in the username and password fields and clicks only their Next / Verify
+  # button; any other page there (an SMS code, a choice of how to verify) stops the run with NeedsOtp, so no SMS is ever
+  # requested. Saves the session once signed in.
+  def sign_in_on_sso_page
+    settle
+    return unless sso_page?
+
+    puts "[jdsn_rfq] Quote Search shows Deere's sign-in: signing in with the password"
+    3.times do
+      if (field = visible_element(SSO_USERNAME_CSS))
+        field.clear
+        field.send_keys(AppConfig.portal_username)
+        box = visible_element('input[name="rememberMe"]') || @driver.find_elements(css: 'input[name="rememberMe"]').first
+        @driver.execute_script("arguments[0].click();", box) if box && !box.selected?
+      elsif (field = visible_element(SSO_PASSWORD_CSS))
+        field.send_keys(AppConfig.portal_password)
+      else
+        verify_otp # not a username or password page: stop, never ask for a code
+      end
+      (visible_element(SSO_SUBMIT_CSS) or raise "no Next / Verify button on Deere's sign-in page (#{@driver.title})").click
+      sleep 6
+      settle
+      break unless sso_page?
+    end
+    raise "Deere's sign-in page still shows after the password (#{@driver.title})" if sso_page?
+
+    puts "[jdsn_rfq] signed in: #{@driver.title}"
+    @session_store.capture_storage(@driver)
+    @session_store.save(@driver)
+  end
+
+  def sso_page?
+    URI.parse(@driver.current_url).host.to_s == SSO_HOST
+  rescue URI::InvalidURIError
+    false
+  end
+
+  def visible_element(css)
+    @driver.find_elements(css: css).find(&:displayed?)
   end
 
   # SOP step 5: "Quote Search / Work Queue" (Main Menu, or the Collab Navigation on a Quote Search page), which opens
