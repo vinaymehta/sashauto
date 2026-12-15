@@ -7,7 +7,7 @@ module Api
   class OrdersController < ApplicationController
     include Orders::LineFigures
 
-    before_action :refuse_warehouse_manager, only: %i[part_summary parts_summary]
+    before_action :refuse_warehouse_manager, only: %i[part_summary part_ledger parts_summary]
     SEARCH_COLUMNS = %w[po_number po_line_number part_number commodity_type order_type ship_to_location
                         supplier_part_number plant_code].freeze
 
@@ -344,6 +344,13 @@ module Api
                                       next_ship_date: open.map { |l| l[:row].ship_date }.min, last_ship_date: list.map { |l| l[:row].ship_date }.max)
         end
       } }
+    end
+
+    # Qty history of a Part Number (Product summary → Info): each Qty Deere added or removed per PO line, file by file,
+    # what was dispatched against it and the balance (Orders::PartLedger), for the businesses of the view.
+    def part_ledger
+      part = OrderRows::Normalizer.part_number(params.require(:part).to_s)
+      render json: { data: Orders::PartLedger.call(part: part, businesses: businesses) }
     end
 
     # PO summary (PO Number link): each Firm / Order line of one PO in the shown order data with what was ordered,

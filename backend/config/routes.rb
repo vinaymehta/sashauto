@@ -52,6 +52,7 @@ Rails.application.routes.draw do
         get :by_part
         get :po_summary
         get :part_summary
+        get :part_ledger
         get :parts_summary
         get :fulfilment
         get :fulfilment_lines

@@ -11,6 +11,7 @@ import { Alert } from "../ui/feedback";
 import { Skeleton } from "../ui/skeleton";
 import { SortTh, type SortDirection } from "../ui/sort-header";
 import { RelatedLink } from "./related-popover";
+import { PartLedgerSection } from "./part-ledger";
 
 // Product summary of a Part Number (opened from a Part Number link): the product (description, MOQ), then for its Firm /
 // Order orders in the shown order data (`uploadId`; undefined = the current data) what was ordered, dispatched from India
@@ -129,6 +130,7 @@ export function PartSummaryPanel({ part, uploadId }: { part: string; uploadId?: 
           Firm and Order rows of the shown order data. Forecast (not ordered yet) <span className="tabular font-semibold text-ink">{formatQty(t.forecast)}</span>
           {" · "}On vendor POs <span className="tabular font-semibold text-ink">{formatQty(t.vendor_po)}</span>
         </p>
+        {uploadId === undefined && <PartLedgerSection part={s.part_number} />}
       </section>
 
       {/* Revenue from Deere (Qty × Deere Unit Price ÷ 100) and each vendor's price */}

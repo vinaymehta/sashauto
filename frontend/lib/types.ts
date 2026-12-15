@@ -914,6 +914,32 @@ export interface PartSummary {
   pos: (PartSummaryFigures & { po_number: string; types: string[]; next_ship_date: string | null; last_ship_date: string })[];
 }
 
+// Product summary → Info: each Qty Deere added to or removed from a PO line of the part, file by file, with what was
+// dispatched against it (GET /api/orders/part_ledger).
+export interface PartLedgerRow {
+  kind: "added" | "removed";
+  business: string;
+  po_number: string;
+  po_line_number: string | null;
+  ship_date: string | null;
+  firm_date: string | null;
+  price: string | null;
+  qty: string;
+  shipped: string;
+  balance: string;
+  invoices: { invoice: string; date: string | null; qty: string }[];
+  file_date: string | null;
+  file_rows: number[];
+  manual: boolean;
+}
+
+export interface PartLedger {
+  rows: PartLedgerRow[];
+  total: { qty: string; shipped: string; balance: string; ordered: string; dispatched: string; removed: string; matches: boolean };
+  latest_files: { business: string; file_date: string | null; rows: number[]; open: string }[];
+  multiple_businesses: boolean;
+}
+
 // PO summary (PO Number link): each Firm / Order line of one PO with the Product summary figures, and the PO's totals.
 // The system changed a row's Ordered / Dispatched Qty ([was, now]), with the causes (red i).
 export interface QtyChange {

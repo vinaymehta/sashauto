@@ -1,0 +1,279 @@
+module Orders
+  # The Qty history of one part (Product summary → Info): every Qty Deere added to or removed from each PO line
+  # (PO + PO Line + Part, all its ship dates together, so Qty moved to another ship date is one change), file by
+  # file, what was dispatched against it and the balance, with a check against the Product summary.
+  #
+  # Per business, each completed upload in order, a PO line's open Qty (the sum of its rows' Qty; a row listed twice
+  # counts once, with its most Qty) is compared with the previous file:
+  # - a rise is Qty added;
+  # - a drop is Deere receiving goods as far as deliveries since the last file explain it (Deere's Cumulative Receipt
+  #   Qty of the line, or SASH Inc invoices dated up to the file, the more; a line Deere no longer lists was received
+  #   as far as it was dispatched); the rest is Qty Deere removed.
+  # A manual order is added once. Dispatches (SASH India invoices and the dispatched orders list, as Dispatched counts
+  # them; SASH Inc invoices for a line with neither) go to the line's added Qty first in, first out.
+  #
+  #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp])
+  #   # => { rows: [...], total: {...}, latest_files: [...], multiple_businesses: false }
+  class PartLedger
+    include LineFigures
+
+    attr_reader :businesses
+
+    def self.call(part:, businesses:)
+      new(part, businesses).call
+    end
+
+    def initialize(part, businesses)
+      @part = part
+      @businesses = Array(businesses)
+    end
+
+    def call
+      @uploads = UploadBatch.completed.where(business: businesses).order(:business, :version_number).to_a
+      @business_of = @uploads.to_h { |u| [ u.id, u.business ] }
+      @rows = OrderRow.where(upload_batch_id: @uploads.map(&:id), part_number: @part).where.not(order_type: "Forecast")
+                      .order(:upload_batch_id, :source_row_number).to_a
+      @manual = ManualOrder.active.where(part_number: @part, business: businesses).where.not(order_type: "Forecast").to_a
+      @line_of_key = @rows.to_h { |r| [ VendorOrderPlacement.order_key(r), [ @business_of[r.upload_batch_id], r.po_number, r.po_line_number ] ] }
+      @manual.each { |m| @line_of_key[VendorOrderPlacement.order_key(m)] = [ m.business, "manual", m.id ] }
+
+      events = file_events + manual_events
+      ship(events)
+      events.sort_by! { |e| [ e[:firm_date] || Date.new(1900), e[:seq] ] }
+      { rows: events.map { |e| serialize(e) }, total: total(events), latest_files: latest_files, multiple_businesses: businesses.size > 1 }
+    end
+
+    private
+
+    def current_view?
+      true
+    end
+
+    # Added / removed Qty of the uploads' PO lines, file by file.
+    def file_events
+      by_upload = @rows.group_by(&:upload_batch_id)
+      events = []
+      @uploads.group_by(&:business).each do |business, uploads|
+        state = {}
+        uploads.each do |upload|
+          date = file_date(upload)
+          listed = (by_upload[upload.id] || []).group_by { |r| [ business, r.po_number, r.po_line_number ] }
+          (state.keys | listed.keys).each do |line|
+            now = own_rows(listed[line] || [])
+            open = now.values.sum(0.to_d) { |r| r.qty.to_d }
+            received = [ now.values.map { |r| receipt_qty(r) }.max || 0.to_d, inc_received(line, date) ].max
+            received = [ received, dispatched_total(line) ].max unless listed.key?(line)
+            st = state[line]
+            if st.nil?
+              # First file of the line: all its Qty is added; what Deere received before is not counted again.
+              state[line] = { open: open, received: received, pool: 0.to_d, rows: now }
+              events << event(:added, open, now, {}, listed[line], upload, date, line, events.size) if open.positive?
+              next
+            end
+
+            received = [ received, st[:received] ].max
+            st[:pool] += received - st[:received]
+            st[:received] = received
+            delta = open - st[:open]
+            if delta.positive?
+              events << event(:added, delta, now, st[:rows], listed[line], upload, date, line, events.size)
+            elsif delta.negative?
+              absorbed = [ -delta, st[:pool] ].min
+              st[:pool] -= absorbed
+              cut = -delta - absorbed
+              events << event(:removed, -cut, now, st[:rows], listed[line], upload, date, line, events.size) if cut.positive?
+            end
+            st[:open] = open
+            st[:rows] = now
+          end
+        end
+      end
+      events
+    end
+
+    def manual_events
+      @manual.map do |m|
+        { kind: :added, qty: m.qty.to_d, business: m.business, line: [ m.business, "manual", m.id ], po_number: m.po_number,
+          po_line_number: m.po_line_number, ship_date: m.ship_date, firm_date: m.created_at.in_time_zone(AppConfig.ageing_time_zone).to_date,
+          price: unit_price(m), file: nil, file_rows: [], manual: true, seq: 1_000_000 + m.id }
+      end
+    end
+
+    # One row per order key in a file (a row listed twice: the one with the most Qty, the first when equal).
+    def own_rows(rows)
+      rows.group_by { |r| VendorOrderPlacement.order_key(r) }.transform_values { |same| same.max_by { |r| r.qty.to_d } }
+    end
+
+    # `now` / `was`: the line's rows in this file and the previous one (#own_rows); `listed`: all its rows in this file.
+    def event(kind, qty, now, was, listed, upload, date, line, seq)
+      changes = now.filter_map do |key, r|
+        diff = r.qty.to_d - (was[key]&.qty).to_d
+        [ key, r, diff ] unless diff.zero?
+      end
+      keys = changes.map(&:first).to_set
+      changes = changes.map { |_, r, diff| [ r, diff ] }
+      main = (kind == :added ? changes.max_by(&:last) : changes.min_by(&:last))&.first || was.values.max_by { |r| r.qty.to_d }
+      { kind: kind, qty: qty, business: line[0], line: line, po_number: line[1], po_line_number: line[2],
+        ship_date: main&.ship_date, firm_date: UploadBatch.completed_day(upload.id) || date, price: main && unit_price(main),
+        file: date, file_rows: Array(listed).select { |r| keys.include?(VendorOrderPlacement.order_key(r)) }.map(&:source_row_number).sort,
+        manual: false, seq: seq }
+    end
+
+    # Deere's Cumulative Receipt Qty of a row's PO line (blank: 0).
+    def receipt_qty(row)
+      number(row.source_data&.dig("Cumulative Receipt Qty")) || 0.to_d
+    end
+
+    def unit_price(row)
+      price = number(row.source_data&.dig("Unit Price"))
+      price && price / 100
+    end
+
+    def number(value)
+      text = value.to_s.delete(",").strip
+      text.match?(/\A\d+(\.\d+)?\z/) ? BigDecimal(text) : nil
+    end
+
+    # Date of Deere's file: from its name ("13.03.2026 - DTP.xlsx", "SupplierRequirements_DTP_07-11-26_08-01.xlsx"),
+    # else the day it was uploaded.
+    def file_date(upload)
+      name = upload.original_filename.to_s
+      if (m = name.match(/(\d{2})\.(\d{2})\.(\d{4})/))
+        Date.new(m[3].to_i, m[2].to_i, m[1].to_i)
+      elsif (m = name.match(/_(\d{2})-(\d{2})-(\d{2})_/))
+        Date.new(2000 + m[3].to_i, m[2].to_i, m[1].to_i)
+      end
+    rescue Date::Error
+      nil
+    end
+
+    # [order key, kind, invoice number, invoice date, qty] of the part's active invoice allocations on our lines.
+    def allocations
+      @allocations ||= InvoiceAllocation.active.where(part_number: @part).order("invoices.invoice_date", "invoices.id", :id)
+                                        .pluck(:order_key, "invoices.kind", "invoices.invoice_number", "invoices.invoice_date", :qty)
+                                        .select { |key, *| @line_of_key.key?(key) }
+    end
+
+    # SASH Inc invoice Qty of a line dated up to `date`.
+    def inc_received(line, date)
+      return 0.to_d unless date
+
+      allocations.select { |key, kind, _, day, _| kind == "inc" && day <= date && @line_of_key[key] == line }.sum(0.to_d) { |*, qty| qty }
+    end
+
+    def dispatched_total(line)
+      dispatches[line].to_a.sum(0.to_d) { |d| d[:qty] }
+    end
+
+    # Line => dispatches in date order ({ date:, invoice:, qty: }): SASH India invoices and the dispatched orders list
+    # (#listed_qty: list lines of an uploaded SASH India invoice left out); SASH Inc invoices for a line with neither.
+    def dispatches
+      @dispatches ||= begin
+        moves = Hash.new { |h, k| h[k] = [] }
+        allocations.each do |key, kind, number, day, qty|
+          moves[@line_of_key[key]] << { date: day, invoice: number, qty: qty } if kind == "india"
+        end
+        list_moves.each { |line, move| moves[line] << move }
+        allocations.group_by { |key, *| @line_of_key[key] }.each do |line, list|
+          next if moves.key?(line)
+
+          list.each { |_, kind, number, day, qty| moves[line] << { date: day, invoice: number, qty: qty } if kind == "inc" }
+        end
+        moves.transform_values { |list| list.sort_by { |m| m[:date] || Date.new(1900) } }
+      end
+    end
+
+    # [line, move] of the Qty sent on Dispatched marks naming our order keys.
+    def list_moves
+      keys = @line_of_key.keys
+      return [] if keys.empty?
+
+      qty_of = @rows.each_with_object({}) { |r, h| h[VendorOrderPlacement.order_key(r)] = r.qty.to_d } # latest file's Qty
+      @manual.each { |m| qty_of[VendorOrderPlacement.order_key(m)] = m.qty.to_d }
+      OrderDelivery.active.where(kind: "dispatched")
+                   .where("order_key IN (:keys) OR EXISTS (SELECT 1 FROM jsonb_array_elements(invoice_lines) l WHERE l->>'order_key' IN (:keys))", keys: keys)
+                   .flat_map do |d|
+        lines = Array(d.invoice_lines)
+        if lines.empty?
+          @line_of_key.key?(d.order_key) ? [ [ @line_of_key[d.order_key], { date: d.delivered_on, invoice: d.invoice_number, qty: qty_of[d.order_key].to_d } ] ] : []
+        else
+          lines.filter_map do |l|
+            next unless @line_of_key.key?(l["order_key"]) && !india_numbers.include?(l["invoice"])
+
+            qty = l["qty"].present? ? BigDecimal(l["qty"].to_s) : qty_of[l["order_key"]].to_d
+            [ @line_of_key[l["order_key"]], { date: d.delivered_on, invoice: l["invoice"].presence || d.invoice_number, qty: qty } ]
+          end
+        end
+      end
+    end
+
+    # Each line's dispatches to its added Qty, first in first out; more than was added stays on its last added row.
+    def ship(events)
+      events.each do |e|
+        e[:shipped] = 0.to_d
+        e[:invoices] = []
+      end
+      events.group_by { |e| e[:line] }.each do |line, list|
+        added = list.select { |e| e[:kind] == :added }.sort_by { |e| e[:seq] }
+        next if added.empty?
+
+        index = 0
+        dispatches[line].to_a.each do |move|
+          left = move[:qty]
+          while left.positive?
+            e = added[index]
+            room = e[:qty] - e[:shipped]
+            take = index == added.size - 1 ? left : [ room, left ].min
+            if take.positive?
+              e[:shipped] += take
+              e[:invoices] << { invoice: move[:invoice], date: move[:date], qty: take }
+              left -= take
+            end
+            index += 1 if left.positive? && index < added.size - 1
+          end
+        end
+      end
+    end
+
+    def serialize(e)
+      { kind: e[:kind].to_s, business: e[:business], po_number: e[:po_number], po_line_number: e[:manual] ? nil : e[:po_line_number],
+        ship_date: e[:ship_date], firm_date: e[:firm_date], price: e[:price]&.to_s("F"),
+        qty: Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: Serializers.qty(e[:qty] - e[:shipped]),
+        # One entry per invoice (several moves of one invoice, e.g. its rows on the dispatched orders list, added up).
+        invoices: e[:invoices].group_by { |i| i[:invoice] }.map do |number, list|
+          { invoice: number, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }) }
+        end,
+        file_date: e[:file], file_rows: e[:file_rows], manual: e[:manual] }
+    end
+
+    # Totals of the history against the Product summary's Total ordered and Dispatched (the current order data).
+    def total(events)
+      qty = events.sum(0.to_d) { |e| e[:qty] }
+      shipped = events.sum(0.to_d) { |e| e[:shipped] }
+      app = summary_totals
+      { qty: Serializers.qty(qty), shipped: Serializers.qty(shipped), balance: Serializers.qty(qty - shipped),
+        ordered: Serializers.qty(app[:ordered]), dispatched: Serializers.qty(app[:dispatched]),
+        removed: Serializers.qty(-events.select { |e| e[:kind] == :removed }.sum(0.to_d) { |e| e[:qty] }),
+        matches: qty == app[:ordered] && shipped == app[:dispatched] }
+    end
+
+    def summary_totals
+      batches = businesses.filter_map { |b| UploadBatch.latest_completed(b) }
+      load_combined_orders(Orders::Combiner.for_batches(batches.map(&:id)))
+      lines = summary_lines(dataset(batches).where(part_number: @part).to_a).reject { |l| l[:charge] }
+      { ordered: lines.sum(0.to_d) { |l| l[:ordered] }, dispatched: lines.sum(0.to_d) { |l| l[:shipped] } }
+    end
+
+    # Each business's latest file: its date, the part's rows with Qty and their open Qty.
+    def latest_files
+      businesses.filter_map do |business|
+        upload = UploadBatch.latest_completed(business)
+        next unless upload
+
+        rows = @rows.select { |r| r.upload_batch_id == upload.id && r.qty.to_d.positive? }
+        { business: business, file_date: file_date(upload) || UploadBatch.completed_day(upload.id),
+          rows: rows.map(&:source_row_number).sort, open: Serializers.qty(rows.sum(0.to_d) { |r| r.qty.to_d }) }
+      end
+    end
+  end
+end
