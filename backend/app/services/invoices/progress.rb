@@ -44,10 +44,11 @@ module Invoices
     end
 
     # { order key => Entry } for the keys with allocations of active invoices.
-    def self.for_keys(keys)
+    # `as_of`: only invoices dated up to that day (an earlier upload's view).
+    def self.for_keys(keys, as_of: nil)
       return {} if keys.empty?
 
-      InvoiceAllocation.active.where(order_key: keys.uniq)
+      InvoiceAllocation.active.where(order_key: keys.uniq).then { |q| as_of ? q.where(invoices: { invoice_date: ..as_of }) : q }
                        .order("invoices.invoice_date", "invoices.id", :id)
                        .pluck(:order_key, "invoices.kind", "invoices.id", "invoices.invoice_number", "invoices.invoice_date", :qty, :order_qty)
                        .group_by(&:first).transform_values { |list| entry(list) }

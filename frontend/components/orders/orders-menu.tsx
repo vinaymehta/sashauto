@@ -38,6 +38,11 @@ export function Dropdown({ label, className = "", width, alignLeft = false, chil
 export function UploadPicker({ uploads, latestId, selectedId, onSelect }: {
   uploads: UploadChoice[]; latestId?: number; selectedId: number | null; onSelect: (id: number | null) => void;
 }) {
+  // Opens scrolled to the version shown, so it need not be found again in a long list.
+  const showChosen = useCallback((list: HTMLDivElement | null) => {
+    const chosen = list?.querySelector<HTMLElement>('[aria-checked="true"]');
+    if (list && chosen) list.scrollTop = chosen.offsetTop - (list.clientHeight - chosen.offsetHeight) / 2;
+  }, []);
   if (uploads.length === 0) return null;
 
   return (
@@ -45,7 +50,7 @@ export function UploadPicker({ uploads, latestId, selectedId, onSelect }: {
       {(close) => (
         <>
           <p className="px-4 pb-1 pt-3 text-2xs font-semibold uppercase tracking-wider text-ink-muted">Order data of upload</p>
-          <div className="max-h-72 overflow-y-auto pb-1">
+          <div ref={showChosen} className="relative max-h-72 overflow-y-auto pb-1">
             {uploads.map((u) => {
               const current = u.id === latestId;
               const active = (selectedId ?? latestId) === u.id;

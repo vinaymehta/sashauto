@@ -34,20 +34,25 @@ module Orders
     # The uploads' rows, plus (current view) the manual orders and the kept rows (see #kept_rows), as one
     # `order_rows` relation so the search, filters, sorting and pagination below apply to all. Each row has
     # `manual` and `kept` (true/false).
-    def dataset(batches)
+    # `kept`: with the kept rows (#kept_rows): always for the current data; for an earlier upload only where its summaries
+    # ask (Product and PO summary, the Info table), so they count what Deere had dropped by then, as the current view does.
+    def dataset(batches, kept: current_view?)
       # The business of each upload is known here (BUSINESS_SQL would look it up for every row).
       business = batches.map { |b| "WHEN #{Integer(b.id)} THEN #{OrderRow.connection.quote(b.business)}" }.join(" ")
       imported = OrderRow.where(upload_batch_id: batches.map(&:id))
                          .select(*SHARED_COLUMNS, :upload_batch_id, :source_row_number, :current, :group_row_count,
                                  "false AS manual", "false AS kept", batches.empty? ? BUSINESS_SQL : "(CASE order_rows.upload_batch_id #{business} END) AS business")
-      return OrderRow.from("(#{imported.to_sql}) AS order_rows") unless current_view?
+      return OrderRow.from("(#{imported.to_sql}) AS order_rows") unless kept
+
+      kept_part = OrderRow.where(id: kept_ids(batches))
+                          .select(*SHARED_COLUMNS, :upload_batch_id, :source_row_number, :current, :group_row_count,
+                                  "false AS manual", "true AS kept", BUSINESS_SQL)
+      # Manual orders are today's: not part of an earlier upload's view.
+      return OrderRow.from("(#{imported.to_sql} UNION ALL #{kept_part.to_sql}) AS order_rows") unless current_view?
 
       manual = manual_orders.select(*SHARED_COLUMNS, "NULL::bigint AS upload_batch_id", "NULL::integer AS source_row_number",
                                     "true AS current", "1 AS group_row_count", "true AS manual", "false AS kept", "business")
-      kept = OrderRow.where(id: kept_ids(batches))
-                     .select(*SHARED_COLUMNS, :upload_batch_id, :source_row_number, :current, :group_row_count,
-                             "false AS manual", "true AS kept", BUSINESS_SQL)
-      OrderRow.from("(#{imported.to_sql} UNION ALL #{manual.to_sql} UNION ALL #{kept.to_sql}) AS order_rows")
+      OrderRow.from("(#{imported.to_sql} UNION ALL #{manual.to_sql} UNION ALL #{kept_part.to_sql}) AS order_rows")
     end
 
     # Active manual orders of the view's businesses.
@@ -58,8 +63,29 @@ module Orders
     # Orders of the view's businesses placed with vendors, with an active status mark or on an uploaded invoice that are
     # no longer in their business's latest upload: like manual orders they stay on the Orders page. One row per order (PO + Part + Type +
     # PO Line + Ship Date), its last version.
+    # For an earlier upload: rows of its business's uploads up to it that it no longer lists.
     def kept_rows(batches)
-      OrderRow.kept(batches.map(&:id), businesses)
+      return OrderRow.kept(batches.map(&:id), businesses) if current_view?
+
+      OrderRow.kept(batches.map(&:id), batches.map(&:business).uniq, upto: batches.map(&:version_number).compact.max)
+    end
+
+    # The earlier upload shown instead of the current data (nil: the current data). Includers showing one override it.
+    def as_of_batch
+      nil
+    end
+
+    # The day that earlier upload was loaded (nil for the current data): its summaries count only the dispatches, marks
+    # and invoices up to that day and Deere's receipts of that file, so a version shows its orders as they stood then.
+    def as_of
+      return nil if current_view? || as_of_batch.nil?
+
+      @as_of ||= UploadBatch.completed_day(as_of_batch.id)
+    end
+
+    # Active status marks, up to #as_of for an earlier upload.
+    def active_marks
+      as_of ? OrderDelivery.active.where(delivered_on: ..as_of) : OrderDelivery.active
     end
 
     # Ids of the kept rows (see #kept_rows), looked up once per request: the dataset is queried several times (page,
@@ -105,7 +131,7 @@ module Orders
     def summary_lines(rows)
       deliveries = deliveries_by_key(rows)
       own_keys = rows.map { |row| own_key(row) }
-      progress = Invoices::Progress.for_keys(own_keys)
+      progress = Invoices::Progress.for_keys(own_keys, as_of: as_of)
       named = listed_marks(own_keys) # the list's mark naming each row (see #index)
       fallback = Product.where(part_number: rows.map(&:part_number).uniq).pluck(:part_number, :customer_price).to_h
       charges = Product.charge_parts(rows.map(&:part_number))
@@ -173,7 +199,7 @@ module Orders
     # Cumulative Receipt Qty by [business, PO, Part, PO Line] in Deere's latest files (one per business).
     def deere_receipts
       @deere_receipts ||= begin
-        batches = UploadBatch.latest_for("all").to_h { |b| [ b.id, b.business ] }
+        batches = (as_of ? [ as_of_batch ] : UploadBatch.latest_for("all")).to_h { |b| [ b.id, b.business ] }
         receipts = {}
         OrderRow.where(upload_batch_id: batches.keys).order(:upload_batch_id, :source_row_number)
                 .pluck(:upload_batch_id, :po_number, :part_number, :po_line_number, Arel.sql("source_data->>'Cumulative Receipt Qty'"))
@@ -244,7 +270,8 @@ module Orders
     # Own order key => status from Deere's receipts (#receipt_status) of the rows of the current order data of the
     # RECEIPT_CHECKED businesses (Orders::CurrentLines), once per request.
     def receipt_statuses
-      @receipt_statuses ||= Orders::CurrentLines.receipt_statuses
+      # Today's statuses: not an earlier upload's (#as_of).
+      @receipt_statuses ||= as_of ? {} : Orders::CurrentLines.receipt_statuses
     end
 
     # The further of two statuses (nil: none).
@@ -350,6 +377,7 @@ module Orders
     # the Type or ship date it was matched to: Deere relists a billed charge, e.g. Firm as Order) covers its Qty.
     def billed_charge?(row)
       @billed_charges ||= InvoiceAllocation.active.where(invoices: { kind: "inc" }, manual_order_id: nil)
+                                           .then { |q| as_of ? q.where(invoices: { invoice_date: ..as_of }) : q }
                                            .group(:po_number, :po_line_number, :part_number).sum(:qty)
       billed = @billed_charges[[ row.po_number, row.po_line_number, row.part_number ]].to_d
       billed.positive? && billed >= row.qty.to_d
@@ -368,8 +396,8 @@ module Orders
 
     # Order key => { "dispatched" => mark } of the Dispatched marks on these keys or naming them on their list lines.
     def listed_marks(keys)
-      marks = OrderDelivery.active.where(kind: "dispatched")
-                           .where("order_key IN (:keys) OR EXISTS (SELECT 1 FROM jsonb_array_elements(invoice_lines) l WHERE l->>'order_key' IN (:keys))", keys: keys)
+      marks = active_marks.where(kind: "dispatched")
+                          .where("order_key IN (:keys) OR EXISTS (SELECT 1 FROM jsonb_array_elements(invoice_lines) l WHERE l->>'order_key' IN (:keys))", keys: keys)
       marks.each_with_object({}) do |d, by_key|
         mark = { "dispatched" => { invoice_lines: d.invoice_lines } }
         by_key[d.order_key] ||= mark if keys.include?(d.order_key)
@@ -397,7 +425,7 @@ module Orders
 
     # Active inbound / outbound delivery marks of the listed rows: { key => { "inbound" => {...}, "outbound" => {...} } }.
     def deliveries_by_key(rows)
-      OrderDelivery.active.includes(:marked_by).where(order_key: rows.map { |row| placement_key(row) })
+      active_marks.includes(:marked_by).where(order_key: rows.map { |row| placement_key(row) })
                    .group_by(&:order_key)
                    .transform_values { |list| list.to_h { |d| [ d.kind, Serializers.order_delivery(d) ] } }
     end
@@ -419,7 +447,7 @@ module Orders
     # list that names other rows, while no list line names them: nothing of them has gone. Looked up once per request.
     def not_sent_ids
       @not_sent_ids ||= begin
-        marks = OrderDelivery.active.where(kind: "dispatched").where.not(invoice_lines: nil).pluck(:order_key, :invoice_lines)
+        marks = active_marks.where(kind: "dispatched").where.not(invoice_lines: nil).pluck(:order_key, :invoice_lines)
         listed = marks.select { |_, lines| Array(lines).any? }.map(&:first).to_set
         named = marks.flat_map { |_, lines| Array(lines).map { |l| l["order_key"] } }.to_set
         @combined_keys.select { |id, key| listed.include?(key) && !named.include?(@combined_own[id]) }.keys

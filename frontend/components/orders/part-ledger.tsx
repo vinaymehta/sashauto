@@ -14,8 +14,9 @@ const rowsText = (rows: number[]) => (rows.length ? rows.join(", ") : "not liste
 
 // Product summary → Info (closed by default): how the part's Total ordered was built. Each Qty Deere added to or
 // removed from a PO line, file by file, what was dispatched against it (first in, first out) and the balance, with a
-// Total checked against the Product summary. Loaded the first time it is opened.
-export function PartLedgerSection({ part }: { part: string }) {
+// Total checked against the Product summary. Loaded the first time it is opened. `uploadId`: an earlier version shown
+// (Deere's files up to it).
+export function PartLedgerSection({ part, uploadId }: { part: string; uploadId?: number }) {
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState(false);
 
@@ -27,13 +28,13 @@ export function PartLedgerSection({ part }: { part: string }) {
         <ChevronDownIcon size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
         Info · Qty added and removed by Deere
       </button>
-      {opened && <div className={open ? "mt-3" : "hidden"}><LedgerTable part={part} /></div>}
+      {opened && <div className={open ? "mt-3" : "hidden"}><LedgerTable part={part} uploadId={uploadId} /></div>}
     </div>
   );
 }
 
-function LedgerTable({ part }: { part: string }) {
-  const { data, error, loading } = useApi<{ data: PartLedger }>("/api/orders/part_ledger", { part });
+function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
+  const { data, error, loading } = useApi<{ data: PartLedger }>("/api/orders/part_ledger", { part, upload_id: uploadId });
   if (error) return <Alert title="Could not load the Qty history">{error.message}</Alert>;
   if (loading || !data) return <Skeleton className="h-40 w-full" />;
   const l = data.data;

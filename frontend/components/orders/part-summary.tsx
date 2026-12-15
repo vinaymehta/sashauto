@@ -130,7 +130,7 @@ export function PartSummaryPanel({ part, uploadId }: { part: string; uploadId?: 
           Firm and Order rows of the shown order data. Forecast (not ordered yet) <span className="tabular font-semibold text-ink">{formatQty(t.forecast)}</span>
           {" · "}On vendor POs <span className="tabular font-semibold text-ink">{formatQty(t.vendor_po)}</span>
         </p>
-        {uploadId === undefined && <PartLedgerSection part={s.part_number} />}
+        <PartLedgerSection part={s.part_number} uploadId={uploadId} />
       </section>
 
       {/* Revenue from Deere (Qty × Deere Unit Price ÷ 100) and each vendor's price */}

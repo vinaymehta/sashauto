@@ -84,7 +84,7 @@ module Api
       deliveries = deliveries_by_key(rows)
       # Dispatched / outbound Qty of each row from the uploaded invoices (by the row's own key).
       own_keys = rows.map { |row| own_key(row) }
-      progress = Invoices::Progress.for_keys(own_keys)
+      progress = Invoices::Progress.for_keys(own_keys, as_of: as_of)
       # The dispatched orders list's mark naming each row (by its own key): a combined order's mark is on its first row
       # then, and stays there when the combined order changes, so look it up by the row.
       named = listed_marks(own_keys)
@@ -186,7 +186,7 @@ module Api
       rows = scope.pluck("order_rows.id", "order_rows.po_number", "order_rows.group_key", "order_rows.po_line_number", "order_rows.ship_date", "order_rows.manual",
                          "order_rows.part_number", Arel.sql("order_rows.source_data->>'Unit Price'"), "order_rows.business")
       keys = rows.map { |id, _, group, line, ship, manual| manual ? VendorOrderPlacement.order_key(ManualOrder.new(id: id)) : Digest::SHA256.hexdigest([ group, line, ship.iso8601 ].join(OrderRows::Normalizer::KEY_SEPARATOR)) }
-      progress = Invoices::Progress.for_keys(keys)
+      progress = Invoices::Progress.for_keys(keys, as_of: as_of)
       delivered = Hash.new(0.to_d)
       delivered_value = Hash.new(0.to_d)
       # Delivered as the Delivered to Deere card counts it: SASH Inc invoices or Deere's receipts, the more
@@ -248,7 +248,7 @@ module Api
                                                         .map { |r, i| [ own[i], r[2] ] })
       # A row Deere lists with Qty 0 and Qty delivered on it is fulfilled (#deere_closed?).
       closed = rows.each_index.select { |i| id, _, qty, manual = rows[i]; !manual && !kept.include?(id) && qty.to_d.zero? }
-      closed_progress = Invoices::Progress.for_keys(closed.map { |i| own[i] })
+      closed_progress = Invoices::Progress.for_keys(closed.map { |i| own[i] }, as_of: as_of)
       fulfilled += closed.map { |i| own[i] }.select { |key| closed_progress[key]&.outbound&.positive? }
       # Delivered in full by Deere's receipts (LineFigures::RECEIPT_CHECKED, #receipt_statuses).
       fulfilled += own.select { |key| receipt_statuses[key] == "outbound" }
@@ -294,7 +294,7 @@ module Api
       came = came_firm_dates(rows.to_a)
       # Each row's dispatch figures from the uploaded invoices (Invoice No., Order / Shipped / Balance Qty), as on the list.
       keys = rows.map { |r| VendorOrderPlacement.order_key(r) }
-      progress = Invoices::Progress.for_keys(keys)
+      progress = Invoices::Progress.for_keys(keys, as_of: as_of)
       listed = listed_marks(keys)
       render json: {
         data: rows.each_with_index.map do |r, i|
@@ -321,7 +321,7 @@ module Api
       part = OrderRows::Normalizer.part_number(params.require(:part).to_s)
       batches = selected_batches
       load_combined_orders(Orders::Combiner.for_batches(batches.map(&:id)))
-      rows = dataset(batches).where(part_number: part).to_a
+      rows = dataset(batches, kept: true).where(part_number: part).to_a
       lines = summary_lines(rows)
       placed = ordered_by_key(rows)
       product = Product.with_attached_images.includes(vendor_products: :vendor).find_by(part_number: part)
@@ -347,10 +347,12 @@ module Api
     end
 
     # Qty history of a Part Number (Product summary → Info): each Qty Deere added or removed per PO line, file by file,
-    # what was dispatched against it and the balance (Orders::PartLedger), for the businesses of the view.
+    # what was dispatched against it and the balance (Orders::PartLedger), for the businesses of the view; `upload_id`:
+    # up to that earlier upload (the Orders page's Version).
     def part_ledger
       part = OrderRows::Normalizer.part_number(params.require(:part).to_s)
-      render json: { data: Orders::PartLedger.call(part: part, businesses: businesses) }
+      upload = UploadBatch.completed.find(params[:upload_id]) if params[:upload_id].present?
+      render json: { data: Orders::PartLedger.call(part: part, businesses: businesses, upload: upload) }
     end
 
     # PO summary (PO Number link): each Firm / Order line of one PO in the shown order data with what was ordered,
@@ -359,7 +361,7 @@ module Api
       po = params.require(:po).to_s.strip
       batches = selected_batches
       load_combined_orders(Orders::Combiner.for_batches(batches.map(&:id)))
-      rows = dataset(batches).where(po_number: po).to_a
+      rows = dataset(batches, kept: true).where(po_number: po).to_a
       lines = summary_lines(rows)
       descriptions = Product.where(part_number: rows.map(&:part_number).uniq).pluck(:part_number, :description).to_h
       forecast = rows.select { |r| r.order_type == "Forecast" }
@@ -895,6 +897,11 @@ module Api
     # The current order data (latest uploads) includes the manual orders; an earlier upload shows only its rows.
     def current_view?
       params[:upload_id].blank?
+    end
+
+    # The earlier upload shown (Orders page Version), for LineFigures#as_of; nil for the current data.
+    def as_of_batch
+      current_view? ? nil : selected_batches.first
     end
 
     # Headers of the upload in file order; the 47 manual order columns when there is no upload yet.

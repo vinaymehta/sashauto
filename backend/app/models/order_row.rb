@@ -30,12 +30,14 @@ class OrderRow < ApplicationRecord
   # Rows kept on the Orders page though no longer in the uploads `batch_ids` (the current order data) of `businesses`:
   # the last version of each order (PO + Part + PO Line + Ship Date) of an earlier upload with a status mark, a vendor
   # PO or an uploaded invoice (its shipments and history), e.g. an order Deere dropped once it was dispatched.
-  def self.kept(batch_ids, businesses)
+  # `upto`: only uploads up to that version (an earlier upload's view: what it no longer listed then).
+  def self.kept(batch_ids, businesses, upto: nil)
     ids = batch_ids.map { |id| Integer(id) }.presence || [ 0 ]
     names = businesses.map { |b| connection.quote(b) }.join(",")
+    versions = upto ? " AND b.version_number <= #{Integer(upto)}" : ""
     from(<<~SQL.squish)
       (SELECT DISTINCT ON (r.group_key, r.po_line_number, r.ship_date) r.id
-       FROM order_rows r JOIN upload_batches b ON b.id = r.upload_batch_id AND b.business IN (#{names})
+       FROM order_rows r JOIN upload_batches b ON b.id = r.upload_batch_id AND b.business IN (#{names})#{versions}
        WHERE r.upload_batch_id NOT IN (#{ids.join(',')})
          AND r.id IN (SELECT d.order_row_id FROM order_deliveries d WHERE d.removed_at IS NULL
                       UNION SELECT p.order_row_id FROM vendor_order_placements p

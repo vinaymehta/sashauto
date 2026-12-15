@@ -12,27 +12,33 @@ module Orders
   # them; SASH Inc invoices for a line with neither) go to the line's added Qty first in, first out.
   #
   #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp])
+  #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp], upload: batch) # up to an earlier version
   #   # => { rows: [...], total: {...}, latest_files: [...], multiple_businesses: false }
   class PartLedger
     include LineFigures
 
     attr_reader :businesses
 
-    def self.call(part:, businesses:)
-      new(part, businesses).call
+    # `upload`: an earlier upload shown instead of the current data (Orders page Version): its business's files up to
+    # it, checked against that upload's Product summary (no manual orders, as the Orders page shows it).
+    def self.call(part:, businesses:, upload: nil)
+      new(part, businesses, upload).call
     end
 
-    def initialize(part, businesses)
+    def initialize(part, businesses, upload = nil)
       @part = part
-      @businesses = Array(businesses)
+      @upload = upload
+      @businesses = upload ? [ upload.business ] : Array(businesses)
     end
 
     def call
-      @uploads = UploadBatch.completed.where(business: businesses).order(:business, :version_number).to_a
+      uploads = UploadBatch.completed.where(business: businesses)
+      uploads = uploads.where(version_number: ..@upload.version_number) if @upload
+      @uploads = uploads.order(:business, :version_number).to_a
       @business_of = @uploads.to_h { |u| [ u.id, u.business ] }
       @rows = OrderRow.where(upload_batch_id: @uploads.map(&:id), part_number: @part).where.not(order_type: "Forecast")
                       .order(:upload_batch_id, :source_row_number).to_a
-      @manual = ManualOrder.active.where(part_number: @part, business: businesses).where.not(order_type: "Forecast").to_a
+      @manual = @upload ? [] : ManualOrder.active.where(part_number: @part, business: businesses).where.not(order_type: "Forecast").to_a
       @line_of_key = @rows.to_h { |r| [ VendorOrderPlacement.order_key(r), [ @business_of[r.upload_batch_id], r.po_number, r.po_line_number ] ] }
       @manual.each { |m| @line_of_key[VendorOrderPlacement.order_key(m)] = [ m.business, "manual", m.id ] }
 
@@ -45,7 +51,11 @@ module Orders
     private
 
     def current_view?
-      true
+      @upload.nil?
+    end
+
+    def as_of_batch
+      @upload
     end
 
     # Added / removed Qty of the uploads' PO lines, file by file. Per line:
@@ -160,7 +170,8 @@ module Orders
 
     # [order key, kind, invoice number, invoice date, qty] of the part's active invoice allocations on our lines.
     def allocations
-      @allocations ||= InvoiceAllocation.active.where(part_number: @part).order("invoices.invoice_date", "invoices.id", :id)
+      @allocations ||= InvoiceAllocation.active.where(part_number: @part).then { |q| as_of ? q.where(invoices: { invoice_date: ..as_of }) : q }
+                                        .order("invoices.invoice_date", "invoices.id", :id)
                                         .pluck(:order_key, "invoices.kind", "invoices.invoice_number", "invoices.invoice_date", :qty)
                                         .select { |key, *| @line_of_key.key?(key) }
     end
@@ -207,9 +218,9 @@ module Orders
 
       qty_of = @rows.each_with_object({}) { |r, h| h[VendorOrderPlacement.order_key(r)] = r.qty.to_d } # latest file's Qty
       @manual.each { |m| qty_of[VendorOrderPlacement.order_key(m)] = m.qty.to_d }
-      OrderDelivery.active.where(kind: "dispatched")
-                   .where("order_key IN (:keys) OR EXISTS (SELECT 1 FROM jsonb_array_elements(invoice_lines) l WHERE l->>'order_key' IN (:keys))", keys: keys)
-                   .flat_map do |d|
+      active_marks.where(kind: "dispatched")
+                  .where("order_key IN (:keys) OR EXISTS (SELECT 1 FROM jsonb_array_elements(invoice_lines) l WHERE l->>'order_key' IN (:keys))", keys: keys)
+                  .flat_map do |d|
         lines = Array(d.invoice_lines)
         if lines.empty?
           @line_of_key.key?(d.order_key) ? [ [ @line_of_key[d.order_key], { date: d.delivered_on, invoice: d.invoice_number, qty: qty_of[d.order_key].to_d } ] ] : []
@@ -277,16 +288,16 @@ module Orders
     end
 
     def summary_totals
-      batches = businesses.filter_map { |b| UploadBatch.latest_completed(b) }
+      batches = @upload ? [ @upload ] : businesses.filter_map { |b| UploadBatch.latest_completed(b) }
       load_combined_orders(Orders::Combiner.for_batches(batches.map(&:id)))
-      lines = summary_lines(dataset(batches).where(part_number: @part).to_a).reject { |l| l[:charge] }
+      lines = summary_lines(dataset(batches, kept: true).where(part_number: @part).to_a).reject { |l| l[:charge] }
       { ordered: lines.sum(0.to_d) { |l| l[:ordered] }, dispatched: lines.sum(0.to_d) { |l| l[:shipped] } }
     end
 
     # Each business's latest file: its date, the part's rows with Qty and their open Qty.
     def latest_files
       businesses.filter_map do |business|
-        upload = UploadBatch.latest_completed(business)
+        upload = @upload || UploadBatch.latest_completed(business)
         next unless upload
 
         rows = @rows.select { |r| r.upload_batch_id == upload.id && r.qty.to_d.positive? }
