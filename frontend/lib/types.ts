@@ -935,7 +935,7 @@ export interface PartLedgerRow {
 
 export interface PartLedger {
   rows: PartLedgerRow[];
-  total: { qty: string; shipped: string; balance: string; ordered: string; dispatched: string; removed: string; matches: boolean };
+  total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; charge: boolean; matches: boolean };
   latest_files: { business: string; file_date: string | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
 }

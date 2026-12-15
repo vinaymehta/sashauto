@@ -40,7 +40,9 @@ function LedgerTable({ part }: { part: string }) {
   if (l.rows.length === 0) return <p className="text-sm text-ink-muted">No Firm or Order Qty of this part in Deere&apos;s files.</p>;
   const t = l.total;
   const th = "px-3 py-2 font-semibold whitespace-nowrap";
-  const totalTip = t.matches
+  const totalTip = t.charge
+    ? "A charge (freight), not pieces: the Product summary has no Qty to check against."
+    : t.matches
     ? "Qty and Shipped match the Product summary's Total ordered and Dispatched."
     : `Product summary: Total ordered ${formatQty(t.ordered)}, Dispatched ${formatQty(t.dispatched)}. ` +
       `Differences: Qty ${formatQty(String(Number(t.qty) - Number(t.ordered)))}, Shipped ${formatQty(String(Number(t.shipped) - Number(t.dispatched)))}.`;
@@ -75,7 +77,7 @@ function LedgerTable({ part }: { part: string }) {
               <td className="px-3 py-2 text-right tabular text-violet-700">{formatQty(t.shipped)}</td>
               <td className={`px-3 py-2 text-right tabular ${Number(t.balance) > 0 ? "text-amber-700" : "text-ink"}`}>{formatQty(t.balance)}</td>
               <td className="px-3 py-2" />
-              <td className="px-3 py-2 text-center" title={totalTip}>{t.matches ? "✅" : "❌"}</td>
+              <td className="px-3 py-2 text-center" title={totalTip}>{t.charge ? dash : t.matches ? "✅" : "❌"}</td>
               <td className="whitespace-nowrap px-3 py-2 text-ink">
                 {l.latest_files.map((f) => (
                   <span key={f.business} className="block" title={`Open in Deere's latest file: ${formatQty(f.open)}`}>

@@ -6,9 +6,8 @@ module Orders
   # Per business, each completed upload in order, a PO line's open Qty (the sum of its rows' Qty; a row listed twice
   # counts once, with its most Qty) is compared with the previous file:
   # - a rise is Qty added;
-  # - a drop is Deere receiving goods as far as deliveries since the last file explain it (Deere's Cumulative Receipt
-  #   Qty of the line, or SASH Inc invoices dated up to the file, the more; a line Deere no longer lists was received
-  #   as far as it was dispatched); the rest is Qty Deere removed.
+  # - a drop is Deere receiving goods as far as its receipts in that file (Cumulative Receipt Qty) or SASH Inc invoices
+  #   explain it, the rest is Qty Deere removed; receipts beyond the drop are Qty added (#file_events).
   # A manual order is added once. Dispatches (SASH India invoices and the dispatched orders list, as Dispatched counts
   # them; SASH Inc invoices for a line with neither) go to the line's added Qty first in, first out.
   #
@@ -49,7 +48,14 @@ module Orders
       true
     end
 
-    # Added / removed Qty of the uploads' PO lines, file by file.
+    # Added / removed Qty of the uploads' PO lines, file by file. Per line:
+    # - `deere`: what Deere has booked as received (its Cumulative Receipt Qty, never above what SASH dispatched or
+    #   invoiced for the line). Receipts Deere books in a file explain that file's drop in open Qty exactly; open Qty
+    #   that drops by less than was received was also added to (JXAR79463, 9 Dec 2026: 150 received and a new schedule
+    #   of 150 in the same file, open Qty unchanged).
+    # - a drop Deere's receipts do not explain is covered by SASH Inc invoices dated up to the file (Deere may book them
+    #   later: `used`, taken off its receipts when they come); the rest is Qty Deere removed. A line Deere no longer
+    #   lists was received as far as it was dispatched.
     def file_events
       by_upload = @rows.group_by(&:upload_batch_id)
       events = []
@@ -61,27 +67,32 @@ module Orders
           (state.keys | listed.keys).each do |line|
             now = own_rows(listed[line] || [])
             open = now.values.sum(0.to_d) { |r| r.qty.to_d }
-            received = [ now.values.map { |r| receipt_qty(r) }.max || 0.to_d, inc_received(line, date) ].max
-            received = [ received, dispatched_total(line) ].max unless listed.key?(line)
+            booked = [ now.values.map { |r| receipt_qty(r) }.max || 0.to_d, receipt_cap(line) ].min
             st = state[line]
             if st.nil?
               # First file of the line: all its Qty is added; what Deere received before is not counted again.
-              state[line] = { open: open, received: received, pool: 0.to_d, rows: now }
+              state[line] = { open: open, deere: booked, used: 0.to_d, rows: now }
               events << event(:added, open, now, {}, listed[line], upload, date, line, events.size) if open.positive?
               next
             end
 
-            received = [ received, st[:received] ].max
-            st[:pool] += received - st[:received]
-            st[:received] = received
-            delta = open - st[:open]
-            if delta.positive?
-              events << event(:added, delta, now, st[:rows], listed[line], upload, date, line, events.size)
-            elsif delta.negative?
-              absorbed = [ -delta, st[:pool] ].min
-              st[:pool] -= absorbed
-              cut = -delta - absorbed
-              events << event(:removed, -cut, now, st[:rows], listed[line], upload, date, line, events.size) if cut.positive?
+            # A line Deere no longer lists: received as far as it was dispatched, up to what was still open.
+            booked = st[:deere] + [ [ receipt_cap(line) - st[:deere], 0.to_d ].max, st[:open] ].min unless listed.key?(line)
+            got = [ booked - st[:deere], 0.to_d ].max
+            st[:deere] += got
+            confirmed = [ got, st[:used] ].min # receipts the invoices already explained
+            st[:used] -= confirmed
+            change = open - st[:open] + got - confirmed
+            if change.negative?
+              pool = [ inc_received(line, date) - st[:deere] - st[:used], 0.to_d ].max
+              absorbed = [ -change, pool ].min
+              st[:used] += absorbed
+              change += absorbed
+            end
+            if change.positive?
+              events << event(:added, change, now, st[:rows], listed[line], upload, date, line, events.size)
+            elsif change.negative?
+              events << event(:removed, change, now, st[:rows], listed[line], upload, date, line, events.size)
             end
             st[:open] = open
             st[:rows] = now
@@ -163,6 +174,12 @@ module Orders
 
     def dispatched_total(line)
       dispatches[line].to_a.sum(0.to_d) { |d| d[:qty] }
+    end
+
+    # The most Deere can have received on a line: what was dispatched or invoiced to Deere for it, all dates.
+    def receipt_cap(line)
+      @receipt_cap ||= {}
+      @receipt_cap[line] ||= [ dispatched_total(line), inc_received(line, Date.new(9999)) ].max
     end
 
     # Line => dispatches in date order ({ date:, invoice:, qty: }): SASH India invoices and the dispatched orders list
@@ -247,14 +264,16 @@ module Orders
     end
 
     # Totals of the history against the Product summary's Total ordered and Dispatched (the current order data).
+    # A charge (freight, Product.charge_parts) has no pieces in the Product summary: nothing to check against (`charge`).
     def total(events)
       qty = events.sum(0.to_d) { |e| e[:qty] }
       shipped = events.sum(0.to_d) { |e| e[:shipped] }
-      app = summary_totals
+      charge = Product.charge_parts([ @part ]).any?
+      app = charge ? { ordered: nil, dispatched: nil } : summary_totals
       { qty: Serializers.qty(qty), shipped: Serializers.qty(shipped), balance: Serializers.qty(qty - shipped),
         ordered: Serializers.qty(app[:ordered]), dispatched: Serializers.qty(app[:dispatched]),
         removed: Serializers.qty(-events.select { |e| e[:kind] == :removed }.sum(0.to_d) { |e| e[:qty] }),
-        matches: qty == app[:ordered] && shipped == app[:dispatched] }
+        charge: charge, matches: !charge && qty == app[:ordered] && shipped == app[:dispatched] }
     end
 
     def summary_totals
