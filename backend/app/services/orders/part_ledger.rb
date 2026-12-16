@@ -229,7 +229,9 @@ module Orders
             next unless @line_of_key.key?(l["order_key"]) && !india_numbers.include?(l["invoice"])
 
             qty = l["qty"].present? ? BigDecimal(l["qty"].to_s) : qty_of[l["order_key"]].to_d
-            [ @line_of_key[l["order_key"]], { date: d.delivered_on, invoice: l["invoice"].presence || d.invoice_number, qty: qty } ]
+            # The invoice's own date: the mark's is its latest invoice's, which would put the earlier ones out of order.
+            day = (Date.iso8601(l["date"].to_s) rescue nil) || d.delivered_on
+            [ @line_of_key[l["order_key"]], { date: day, invoice: l["invoice"].presence || d.invoice_number, qty: qty } ]
           end
         end
       end
