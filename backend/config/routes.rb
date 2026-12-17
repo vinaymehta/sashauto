@@ -63,9 +63,10 @@ Rails.application.routes.draw do
     end
     resources :order_deliveries, only: :destroy do
       post :import, on: :collection
+      get :dispatch_sheet, on: :collection
     end
-    # SASH India / SASH Inc invoices (Orders → Actions): preview, save, remove, download the file.
-    resources :invoices, only: %i[create destroy] do
+    # SASH India / SASH Inc invoices (Orders → Actions; the Invoices page lists them): preview, save, remove, download the file.
+    resources :invoices, only: %i[index show create destroy] do
       post :preview, on: :collection
       get :download, on: :member
     end

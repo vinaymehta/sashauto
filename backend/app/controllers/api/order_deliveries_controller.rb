@@ -48,6 +48,12 @@ module Api
       already_marked(kind)
     end
 
+    # The dispatched orders list made again from the Dispatched marks (Orders::DispatchSheet), for the Excel viewer:
+    # the rows of `invoice` (and `part`) are highlighted.
+    def dispatch_sheet
+      render json: { data: Orders::DispatchSheet.call(invoice: params[:invoice], part: params[:part]) }
+    end
+
     # SASH India's list of dispatched orders (.xlsx, Orders::DispatchImport): the matching orders are marked Dispatched
     # with their invoice numbers; the rows that could not be matched come back with the reason. Admins and employees
     # (with edit of the Orders); the Warehouse Manager does not set Dispatched.

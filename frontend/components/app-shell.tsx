@@ -28,6 +28,7 @@ const NAV: { href: string; label: string; icon: typeof DashboardIcon; match: (p:
   { href: "/orders", label: "Orders", icon: TableIcon, match: (p: string) => p.startsWith("/orders") || p.startsWith("/uploads"), section: "orders" },
   { href: "/products", label: "Products", icon: BoxIcon, match: (p: string) => p.startsWith("/products"), section: "products" },
   { href: "/purchase-orders", label: "Purchase orders", icon: FileIcon, match: (p: string) => p.startsWith("/purchase-orders"), section: "orders" },
+  { href: "/invoices", label: "Invoices", icon: FileIcon, match: (p: string) => p.startsWith("/invoices"), section: "orders" },
   { href: "/vendors", label: "Vendors", icon: TruckIcon, match: (p: string) => p.startsWith("/vendors"), section: "vendors" },
   { href: "/rfqs", label: "RFQs", icon: FileSearchIcon, match: (p: string) => p.startsWith("/rfqs"), rfq: true },
   { href: "/assistant", label: "Ask AI", icon: SparkIcon, match: (p: string) => p.startsWith("/assistant"), assistant: true },

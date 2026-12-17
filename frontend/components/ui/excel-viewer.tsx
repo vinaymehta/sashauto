@@ -19,14 +19,14 @@ function columnName(i: number): string {
 
 // In-app Excel viewer, in the same window as the PDF viewer: an upload's original sheet with Excel's column letters and
 // row numbers, opened at `highlight` (Excel row numbers), which are coloured; each has a button with its ship date and Qty
-// to go to it.
-export function ExcelViewer({ uploadId, title, highlight, onClose }: { uploadId: number; title: string; highlight: number[]; onClose: () => void }) {
-  const { data, error } = useApi<{ data: UploadSheet }>(`/api/uploads/${uploadId}/sheet`);
+// to go to it. `url`: another sheet than an upload's (no download), whose `highlight` it gives itself.
+export function ExcelViewer({ uploadId, url, title, highlight, onClose }: { uploadId?: number; url?: string; title: string; highlight?: number[]; onClose: () => void }) {
+  const { data, error } = useApi<{ data: UploadSheet }>(url ?? `/api/uploads/${uploadId}/sheet`);
   return (
-    <ViewerWindow title={title} sizeKey="excel-viewer-size" defaultWidth={1280} downloadUrl={`/api/uploads/${uploadId}/download`} onClose={onClose}>
+    <ViewerWindow title={title} sizeKey="excel-viewer-size" defaultWidth={1280} downloadUrl={url ? undefined : `/api/uploads/${uploadId}/download`} onClose={onClose}>
       {error ? <div className="p-5"><Alert title="Could not open the file">{error.message}</Alert></div>
         : !data ? <div className="space-y-2 p-5" role="status" aria-label="Opening the file">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
-        : <SheetGrid sheet={data.data} highlight={highlight} />}
+        : <SheetGrid sheet={data.data} highlight={highlight ?? data.data.highlight ?? []} />}
     </ViewerWindow>
   );
 }

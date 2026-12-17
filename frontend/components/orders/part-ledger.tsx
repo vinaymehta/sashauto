@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { PartLedger, PartLedgerRow } from "@/lib/types";
+import type { PartLedger, PartLedgerHistory, PartLedgerInvoice, PartLedgerRow } from "@/lib/types";
 import { formatDate, formatQty } from "@/lib/format";
 import { useApi } from "../use-api";
 import { ChevronDownIcon, EyeIcon } from "../icons";
@@ -12,18 +12,30 @@ import { Skeleton } from "../ui/skeleton";
 
 const dash = <span className="text-ink-faint">—</span>;
 const signed = (v: string) => (Number(v) > 0 ? `+${formatQty(v)}` : formatQty(v));
-const rowsText = (rows: number[]) => (rows.length ? rows.join(", ") : "not listed");
 
 type ViewedFile = { uploadId: number; name: string; rows: number[] };
-type Invoice = PartLedgerRow["invoices"][number];
+type Invoice = PartLedgerInvoice;
 
-// An invoice with its Qty; one uploaded with its file opens in the PDF window (a file that is not a PDF downloads).
+// India / Inc tag of an invoice: SASH India (sent from India) or SASH Inc (invoiced to Deere).
+function KindTag({ kind }: { kind: Invoice["kind"] }) {
+  return kind === "inc"
+    ? <span title="SASH Inc invoice: invoiced to Deere" className="mr-1 rounded bg-sky-100 px-1 text-2xs font-semibold text-sky-800">Inc</span>
+    : <span title="SASH India invoice: sent from India" className="mr-1 rounded bg-amber-100 px-1 text-2xs font-semibold text-amber-800">India</span>;
+}
+
+// An invoice with its India / Inc tag and Qty; one uploaded with its file opens in the PDF window (a file that is not a
+// PDF downloads), one from the dispatched orders list opens that list at its rows.
 function InvoiceLink({ i, onOpen }: { i: Invoice; onOpen: (i: Invoice) => void }) {
   const text = `${i.invoice} (${formatQty(i.qty)})`;
   const link = "font-medium text-violet-700 hover:text-violet-900 hover:underline";
-  if (i.file_id === null) return <span title="This invoice's file is not uploaded in the app.">{text}</span>;
-  if (!/\.pdf$/i.test(i.file_name ?? "")) return <a href={`/api/invoices/${i.file_id}/download`} download title={`Download ${i.file_name}`} className={link}>{text}</a>;
-  return <button type="button" onClick={() => onOpen(i)} title={`Open ${i.file_name}`} className={link}>{text}</button>;
+  const body = i.file_id === null && i.from_list
+    ? <button type="button" onClick={() => onOpen(i)} title="Open the dispatched orders list at this invoice (made from the app's data)" className={link}>{text}</button>
+    : i.file_id === null
+    ? <span title="This invoice's file is not uploaded in the app.">{text}</span>
+    : !/\.pdf$/i.test(i.file_name ?? "")
+    ? <a href={`/api/invoices/${i.file_id}/download`} download title={`Download ${i.file_name}`} className={link}>{text}</a>
+    : <button type="button" onClick={() => onOpen(i)} title={`Open ${i.file_name}`} className={link}>{text}</button>;
+  return <span className="whitespace-nowrap"><KindTag kind={i.kind} />{body}</span>;
 }
 
 // View: the Deere file's original sheet, opened at these rows (in yellow).
@@ -79,31 +91,29 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
 
   return (
     <div className="space-y-2">
+      <HistorySummary h={l.history} onInvoice={setInvoice} />
       <div className="overflow-x-auto rounded-md ring-1 ring-line">
         <table className="w-full text-sm">
           <thead className="bg-neutral-50">
             <tr className="text-left text-2xs uppercase tracking-wider text-ink-faint">
               {l.multiple_businesses && <th className={th}>Business</th>}
-              <th className={th}>PO · Line</th>
               <th className={th}>Ship date</th>
               <th className={th}>Firm date</th>
-              <th className={`${th} text-right`}>Price</th>
               <th className={`${th} text-right`}>Qty</th>
               <th className={`${th} text-right`}>Shipped</th>
               <th className={`${th} text-right`}>Balance</th>
               <th className={th}>Invoice (qty)</th>
               <th className={`${th} text-center`}>Check</th>
-              <th className={th}>Deere file</th>
-              <th className={th}>Row</th>
+              <th className={th}>Date</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100">
             {l.rows.map((r, i) => <LedgerRow key={i} r={r} business={l.multiple_businesses} onView={setViewing} onInvoice={setInvoice} />)}
             <tr className="bg-neutral-50 font-semibold">
-              <td className="px-3 py-2 text-ink" colSpan={l.multiple_businesses ? 5 : 4}>
+              <td className="px-3 py-2 text-ink" colSpan={l.multiple_businesses ? 3 : 2}>
                 Total
                 {Number(t.removed) > 0 && <span className="ml-2 text-xs font-normal text-red-700">({formatQty(t.removed)} removed by Deere)</span>}
-                {Number(t.received) > 0 && <span className="ml-2 text-xs font-normal text-emerald-700">({formatQty(t.received)} received by Deere, not in Qty)</span>}
+                {Number(t.received) > 0 && <span className="ml-2 text-xs font-normal text-emerald-700">(incl. {formatQty(t.received)} received by Deere)</span>}
               </td>
               <td className="px-3 py-2 text-right tabular text-ink">{formatQty(t.qty)}</td>
               <td className="px-3 py-2 text-right tabular text-violet-700">{formatQty(t.shipped)}</td>
@@ -118,9 +128,6 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
                   </span>
                 ))}
               </td>
-              <td className="px-3 py-2 tabular text-ink">
-                {l.latest_files.map((f) => <span key={f.business} className="block">{rowsText(f.rows)}</span>)}
-              </td>
             </tr>
           </tbody>
         </table>
@@ -129,9 +136,13 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
         Each PO line compared file by file, one line per ship date: a rise in Deere&apos;s Qty is added (✅); a drop is
         received by Deere (📦) when Deere&apos;s receipts or SASH Inc invoices explain it, moved (↔) when another ship date
         rose in the same file, else removed by Deere (❌). Dispatches go to the oldest added Qty first. Total Qty = added
-        − moved − removed (received Qty is still ordered); ✅ = Qty and Shipped match Total ordered and Dispatched above.
+        − moved − removed (it includes the Qty Deere received); ✅ = Qty and Shipped match Total ordered and Dispatched above.
       </p>
       {viewing && <ExcelViewer uploadId={viewing.uploadId} title={viewing.name} highlight={viewing.rows} onClose={() => setViewing(null)} />}
+      {invoice?.file_id == null && invoice?.from_list && (
+        <ExcelViewer url={`/api/order_deliveries/dispatch_sheet?${new URLSearchParams({ invoice: invoice.invoice, part })}`}
+                     title={`${invoice.invoice} · Dispatched orders list (made from the app's data)`} onClose={() => setInvoice(null)} />
+      )}
       {invoice?.file_id != null && (
         <PdfViewer url={`/api/invoices/${invoice.file_id}/download?inline=1`} downloadUrl={`/api/invoices/${invoice.file_id}/download`}
                    title={`${invoice.invoice} · ${invoice.file_name}`} onClose={() => setInvoice(null)} />
@@ -154,10 +165,8 @@ function LedgerRow({ r, business, onView, onInvoice }: { r: PartLedgerRow; busin
   return (
     <tr className={kind.row}>
       {business && <td className="px-3 py-2 text-ink-muted">{r.business.toUpperCase()}</td>}
-      <td className="whitespace-nowrap px-3 py-2 text-ink-muted">{r.po_number}{r.po_line_number ? ` · ${r.po_line_number}` : ""}</td>
-      <td className="whitespace-nowrap px-3 py-2">{formatDate(r.ship_date)}</td>
+      <td className="whitespace-nowrap px-3 py-2" title={`PO ${r.po_number}${r.po_line_number ? ` · line ${r.po_line_number}` : ""}`}>{formatDate(r.ship_date)}</td>
       <td className="whitespace-nowrap px-3 py-2">{formatDate(r.firm_date)}</td>
-      <td className="px-3 py-2 text-right tabular">{r.price ? Number(r.price).toLocaleString("en-US", { maximumFractionDigits: 4 }) : dash}</td>
       <td className={`px-3 py-2 text-right tabular font-semibold ${added ? "text-ink" : ""}`}>{signed(r.qty)}</td>
       <td className="px-3 py-2 text-right tabular text-violet-700">{added || r.kind === "removed" ? formatQty(r.shipped) : dash}</td>
       <td className="px-3 py-2 text-right tabular">{r.balance === null ? dash : formatQty(r.balance)}</td>
@@ -167,7 +176,6 @@ function LedgerRow({ r, business, onView, onInvoice }: { r: PartLedgerRow; busin
         {r.manual ? "Manual order" : formatDate(r.file_date)}
         <ViewButton name={r.file_name} uploadId={r.file_upload_id} rows={r.file_rows} onView={onView} />
       </td>
-      <td className="px-3 py-2 tabular text-ink-muted">{r.manual ? dash : rowsText(r.file_rows)}</td>
     </tr>
   );
 }
@@ -189,5 +197,22 @@ function RowDetail({ r, onInvoice }: { r: PartLedgerRow; onInvoice: (i: Invoice)
         <span className="block text-2xs text-ink-faint">incl. {formatQty(r.moved_in)} moved from {datesText(r.moved_dates)}</span>
       )}
     </>
+  );
+}
+
+// Above the Info table: every SASH India (sent from India) and SASH Inc (invoiced to Deere) invoice of the part.
+function HistorySummary({ h, onInvoice }: { h: PartLedgerHistory; onInvoice: (i: Invoice) => void }) {
+  const india = h.invoices.filter((i) => i.kind === "india");
+  const inc = h.invoices.filter((i) => i.kind === "inc");
+  const list = (items: Invoice[]) => items.length
+    ? items.map((i, n) => <span key={n} className="mr-3 inline-block">{formatDate(i.date)} <InvoiceLink i={i} onOpen={onInvoice} /></span>)
+    : dash;
+  return (
+    <div className="space-y-2 text-sm">
+      <div className="space-y-1 rounded-md px-3 py-2 ring-1 ring-line">
+        <p><span className="font-semibold text-ink">Sent from India: {formatQty(h.india)}</span> <span className="text-ink-muted">· {list(india)}</span></p>
+        <p><span className="font-semibold text-ink">SASH Inc invoiced to Deere: {formatQty(h.inc)}</span> <span className="text-ink-muted">· {list(inc)}</span></p>
+      </div>
+    </div>
   );
 }

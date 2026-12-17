@@ -922,6 +922,7 @@ export interface UploadSheet {
   sheet_name: string;
   header_row: number | null;
   rows: [number, (string | number | null)[]][];
+  highlight?: number[]; // rows to colour, when the sheet says (the dispatched orders list)
 }
 
 export interface PartLedgerRow {
@@ -942,7 +943,7 @@ export interface PartLedgerRow {
   receipt?: { qty: string; date: string } | null;
   by_invoices?: boolean;
   // file_id: the uploaded invoice's file, to open (null: not uploaded in the app, e.g. only on the dispatched orders list).
-  invoices: { invoice: string; date: string | null; qty: string; file_id: number | null; file_name: string | null }[];
+  invoices: PartLedgerInvoice[];
   file_date: string | null;
   file_name: string | null; // the exact file file_rows are of
   file_upload_id: number | null; // its upload, to view it (null: not stored)
@@ -950,8 +951,20 @@ export interface PartLedgerRow {
   manual: boolean;
 }
 
+// kind: "india" (SASH India invoice or the dispatched orders list: sent from India) or "inc" (SASH Inc invoice to Deere).
+// from_list: an India invoice from the dispatched orders list (opens the list made again from the app's data).
+export interface PartLedgerInvoice { invoice: string; kind: "india" | "inc"; date: string | null; qty: string; file_id: number | null; file_name: string | null; from_list: boolean }
+
+// The part's whole story (Orders::PartLedger#history): ordered − received = open = to_send + on_the_way + waiting
+// (unless more was sent than ordered: over_sent); deere_open: the open Qty in Deere's latest files, to check against.
+export interface PartLedgerHistory {
+  ordered: string; received: string; open: string; india: string; inc: string; waiting: string; on_the_way: string;
+  to_send: string; over_sent: string; removed: string; deere_open: string; invoices: PartLedgerInvoice[];
+}
+
 export interface PartLedger {
   rows: PartLedgerRow[];
+  history: PartLedgerHistory;
   total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string; charge: boolean; matches: boolean };
   latest_files: { business: string; file_date: string | null; file_name: string | null; file_upload_id: number | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
@@ -1304,4 +1317,46 @@ export interface PartAiInsightResponse {
   points: string[];
   error: string | null;
   generated_at: string | null;
+}
+
+// Invoices page: an uploaded SASH India / SASH Inc invoice (.pdf or .xlsx). `file_id`: the invoice to download its file
+// from (null: the file is not stored); unmatched_qty: Qty of its lines no order row took.
+export interface InvoiceListRow {
+  id: number;
+  kind: InvoiceKind;
+  label: string;
+  invoice_number: string;
+  invoice_date: string;
+  business: "dtp" | "gmbh" | null;
+  original_filename: string;
+  has_file: boolean;
+  file_id: number | null;
+  line_count: number;
+  total_qty: string;
+  matched_qty: string;
+  parts_count: number;
+  unmatched_qty: string;
+  uploaded_by: string | null;
+  created_at: string;
+  removed_at: string | null;
+  removed_by: string | null;
+}
+
+export interface InvoicesPage {
+  data: InvoiceListRow[];
+  meta: PageMeta & { sort: string; direction: "asc" | "desc" };
+}
+
+// One invoice opened on the Invoices page: each line (PO, Part, Qty) with the order rows its Qty went to and the Qty no
+// order took (with the reason).
+export interface InvoiceDetail extends InvoiceListRow {
+  exporter: string | null;
+  lines: {
+    index: number; po_number: string | null; po_date: string | null; part_number: string; description: string | null; qty: string;
+    price: string | null;
+    allocations: { id: number; order_row_id: number | null; manual_order_id: number | null; po_number: string; po_line_number: string;
+                   part_number: string; order_type: OrderType; ship_date: string; order_qty: string | null; qty: string }[];
+    unmatched_qty: string | null;
+    reason: string | null;
+  }[];
 }
