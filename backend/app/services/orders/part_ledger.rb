@@ -48,9 +48,7 @@ module Orders
       events = file_events + manual_events
       ship(events)
       events.sort_by! { |e| [ e[:firm_date] || Date.new(1900), e[:seq] ] }
-      files = latest_files
-      { rows: events.map { |e| serialize(e) }, total: total(events), history: history(events, files), latest_files: files,
-        multiple_businesses: businesses.size > 1 }
+      { rows: events.map { |e| serialize(e) }, total: total(events), latest_files: latest_files, multiple_businesses: businesses.size > 1 }
     end
 
     private
@@ -366,42 +364,6 @@ module Orders
         { invoice: number, kind: kind, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }),
           file_id: file&.first, file_name: file&.last, from_list: list.any? { |i| i[:from_list] } }
       end.sort_by { |i| [ i[:date] || Date.new(1900), i[:invoice].to_s ] }
-    end
-
-    # The part's whole story in one place (above the Info table): what Deere ordered (added less moved and removed), how
-    # much Deere received, and where the rest is, line by line:
-    # - sent from India (SASH India invoices and the dispatched orders list; SASH Inc invoices for a line with neither);
-    # - invoiced to Deere by SASH Inc;
-    # - `waiting`: on SASH Inc invoices but not yet booked by Deere (its file still lists it open: Deere settles it later,
-    #   so it stays open here too);
-    # - `on_the_way`: sent from India, not yet on a SASH Inc invoice nor received by Deere;
-    # - `to_send`: not sent yet. to_send + on_the_way + waiting = open (ordered − received), unless more was sent than
-    #   ordered (`over_sent`).
-    # `deere_open`: the open Qty in Deere's latest files, to check `open` against.
-    def history(events, files)
-      sums = Hash.new(0.to_d)
-      events.group_by { |e| e[:line] }.each do |line, list|
-        ordered = list.reject { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }
-        received = -list.select { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }
-        shipped = list.sum(0.to_d) { |e| e[:shipped] }
-        inc = inc_received(line, Date.new(9999))
-        delivered = [ inc, received ].max
-        sums[:ordered] += ordered
-        sums[:received] += received
-        sums[:india] += dispatches[line].to_a.select { |m| m[:kind] == "india" }.sum(0.to_d) { |m| m[:qty] }
-        sums[:inc] += inc
-        sums[:waiting] += [ inc - received, 0.to_d ].max
-        sums[:on_the_way] += [ shipped - delivered, 0.to_d ].max
-        sums[:to_send] += [ ordered - [ shipped, delivered ].max, 0.to_d ].max
-        sums[:over_sent] += [ [ shipped, delivered ].max - ordered, 0.to_d ].max
-      end
-      moves = allocations.map { |_, kind, number, day, qty| { invoice: number, kind: kind, date: day, qty: qty } } +
-              list_moves.map(&:last)
-      { ordered: sums[:ordered], received: sums[:received], open: sums[:ordered] - sums[:received], india: sums[:india],
-        inc: sums[:inc], waiting: sums[:waiting], on_the_way: sums[:on_the_way], to_send: sums[:to_send],
-        over_sent: sums[:over_sent], removed: -events.select { |e| e[:kind] == :removed }.sum(0.to_d) { |e| e[:qty] } }
-        .transform_values { |v| Serializers.qty(v) }
-        .merge(deere_open: Serializers.qty(files.sum(0.to_d) { |f| f[:open].to_d }), invoices: invoice_list(moves))
     end
 
     # [kind, invoice number] => [id, file name] of the active uploaded invoices with their file stored.

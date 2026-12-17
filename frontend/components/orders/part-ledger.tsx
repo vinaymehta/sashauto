@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { PartLedger, PartLedgerHistory, PartLedgerInvoice, PartLedgerRow } from "@/lib/types";
+import type { PartLedger, PartLedgerInvoice, PartLedgerRow } from "@/lib/types";
 import { formatDate, formatQty } from "@/lib/format";
 import { useApi } from "../use-api";
 import { ChevronDownIcon, EyeIcon } from "../icons";
@@ -91,7 +91,6 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
 
   return (
     <div className="space-y-2">
-      <HistorySummary h={l.history} onInvoice={setInvoice} />
       <div className="overflow-x-auto rounded-md ring-1 ring-line">
         <table className="w-full text-sm">
           <thead className="bg-neutral-50">
@@ -197,22 +196,5 @@ function RowDetail({ r, onInvoice }: { r: PartLedgerRow; onInvoice: (i: Invoice)
         <span className="block text-2xs text-ink-faint">incl. {formatQty(r.moved_in)} moved from {datesText(r.moved_dates)}</span>
       )}
     </>
-  );
-}
-
-// Above the Info table: every SASH India (sent from India) and SASH Inc (invoiced to Deere) invoice of the part.
-function HistorySummary({ h, onInvoice }: { h: PartLedgerHistory; onInvoice: (i: Invoice) => void }) {
-  const india = h.invoices.filter((i) => i.kind === "india");
-  const inc = h.invoices.filter((i) => i.kind === "inc");
-  const list = (items: Invoice[]) => items.length
-    ? items.map((i, n) => <span key={n} className="mr-3 inline-block">{formatDate(i.date)} <InvoiceLink i={i} onOpen={onInvoice} /></span>)
-    : dash;
-  return (
-    <div className="space-y-2 text-sm">
-      <div className="space-y-1 rounded-md px-3 py-2 ring-1 ring-line">
-        <p><span className="font-semibold text-ink">Sent from India: {formatQty(h.india)}</span> <span className="text-ink-muted">· {list(india)}</span></p>
-        <p><span className="font-semibold text-ink">SASH Inc invoiced to Deere: {formatQty(h.inc)}</span> <span className="text-ink-muted">· {list(inc)}</span></p>
-      </div>
-    </div>
   );
 }

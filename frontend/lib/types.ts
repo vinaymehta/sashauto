@@ -955,16 +955,8 @@ export interface PartLedgerRow {
 // from_list: an India invoice from the dispatched orders list (opens the list made again from the app's data).
 export interface PartLedgerInvoice { invoice: string; kind: "india" | "inc"; date: string | null; qty: string; file_id: number | null; file_name: string | null; from_list: boolean }
 
-// The part's whole story (Orders::PartLedger#history): ordered − received = open = to_send + on_the_way + waiting
-// (unless more was sent than ordered: over_sent); deere_open: the open Qty in Deere's latest files, to check against.
-export interface PartLedgerHistory {
-  ordered: string; received: string; open: string; india: string; inc: string; waiting: string; on_the_way: string;
-  to_send: string; over_sent: string; removed: string; deere_open: string; invoices: PartLedgerInvoice[];
-}
-
 export interface PartLedger {
   rows: PartLedgerRow[];
-  history: PartLedgerHistory;
   total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string; charge: boolean; matches: boolean };
   latest_files: { business: string; file_date: string | null; file_name: string | null; file_upload_id: number | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
