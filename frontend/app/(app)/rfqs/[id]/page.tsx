@@ -196,7 +196,10 @@ export default function RfqWorkingSheetPage() {
                       ) : dash}
                     </Td>
                     <Td className="py-2 align-top"><NumberInput key={`m${l.sash_moq}`} label={`MOQ of ${l.part_number}`} value={l.sash_moq} onSave={(v) => save(l, { sash_moq: v })} /></Td>
-                    <Td className="py-2 align-top"><NumberInput key={`p${l.sash_price}`} label={`Price of ${l.part_number}`} value={l.sash_price} onSave={(v) => save(l, { sash_price: v })} /></Td>
+                    <Td className="py-2 align-top">
+                      <NumberInput key={`p${l.sash_price}`} label={`Price of ${l.part_number}`} value={l.sash_price} onSave={(v) => save(l, { sash_price: v })} />
+                      {l.sash_price_source && <span className="block px-2 text-right text-xs text-ink-muted">{priceSourceText(l.sash_price_source)}</span>}
+                    </Td>
                     <Td className="py-2 align-top"><NumberInput key={`t${l.sash_tooling_cost}`} label={`Tooling cost of ${l.part_number}`} value={l.sash_tooling_cost} onSave={(v) => save(l, { sash_tooling_cost: v })} /></Td>
                   </tr>
                 ))}
@@ -218,6 +221,13 @@ function BackLink() {
       <ChevronLeftIcon size={14} />RFQs
     </Link>
   );
+}
+
+// Under SASH's Price: where it came from.
+function priceSourceText(s: NonNullable<RfqLine["sash_price_source"]>) {
+  if (s.source === "entered") return "Typed in";
+  if (s.source === "product") return "From Product table";
+  return `From invoice ${s.invoice}${s.invoice_date ? ` (${formatDate(s.invoice_date)})` : ""}`;
 }
 
 // A number SASH fills in (MOQ, Price, Tooling Cost): saved when the box is left. Rendered with key = the saved value.

@@ -448,14 +448,25 @@ module Api
         sash_pn_note: l.sash_pn_note, shop_url: l.shop_url, shop_description: l.shop_description, shop_checked_at: l.shop_checked_at,
         has_image: l.shop_image.attached?, online_price: Serializers.qty(l.online_price), price_currency: l.price_currency, price_source: l.price_source,
         price_note: l.price_note, price_entered_by: l.price_entered_by&.name, price_entered_at: l.price_entered_at,
-        value: Serializers.qty(l.value&.round(2)), sash_moq: Serializers.qty(l.sash_moq), sash_price: Serializers.qty(l.sash_price),
+        value: Serializers.qty(l.value&.round(2)), sash_moq: Serializers.qty(l.sash_moq), **sash_price_json(l),
         sash_tooling_cost: Serializers.qty(l.sash_tooling_cost) }
+    end
+
+    # SASH's Price: as typed in, else from the part's latest invoice or the Product table (Rfqs::SashPrice), with where it
+    # came from (`sash_price_source`: entered / invoice / product, nil when there is none).
+    def sash_price_json(line)
+      return { sash_price: Serializers.qty(line.sash_price), sash_price_source: { source: "entered" } } if line.sash_price
+
+      found = (@sash_prices ||= Rfqs::SashPrice.call([ line.part_number ]))[line.part_number]
+      { sash_price: found && Serializers.qty(found[:price]),
+        sash_price_source: found && found.except(:price) }
     end
 
     def detail_json(rfq)
       lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
                  .order(:quote_number)
       @line_counts = line_counts([ rfq.id ])
+      @sash_prices = Rfqs::SashPrice.call(lines.map(&:part_number))
       rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)).merge(
         line_items_file: rfq.line_items_file.attached? ? rfq.line_items_file.filename.to_s : nil,
         comment_text: JdsnRfqPortal::NO_DRAWING_COMMENT, price_sources: RfqLine::PRICE_SOURCES,

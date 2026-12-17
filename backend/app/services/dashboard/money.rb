@@ -150,25 +150,43 @@ module Dashboard
 
       Rails.cache.fetch([ "dashboard/receipt_rises/v1", business, batches.last.first, batches.size ]) do
         zone = Time.find_zone!(AppConfig.ageing_time_zone)
-        rows = OrderRow.where(upload_batch_id: batches.map(&:first))
-                       .pluck(:upload_batch_id, :po_number, :part_number, :po_line_number,
-                              Arel.sql("source_data->>'Cumulative Receipt Qty'"), Arel.sql("source_data->>'Unit Price'")).group_by(&:first)
+        receipts = batch_receipts(batches)
         last = {}
         batches.each_with_index.flat_map do |(id, at, filename), i|
+          now = receipts[id]
+          rises = i.zero? ? [] : now.filter_map do |po, part, line, qty, unit|
+            rise = qty - (last[[ po, part, line ]] || 0.to_d)
+            [ at.in_time_zone(zone).to_date, po, part, line, rise, unit, filename ] if rise.positive?
+          end
+          now.each { |po, part, line, qty, _| last[[ po, part, line ]] = [ last[[ po, part, line ]] || 0.to_d, qty ].max }
+          rises
+        end
+      end
+    end
+
+    # Each upload's Cumulative Receipt Qty per PO line ([PO, Part, PO Line, its most, the Unit Price]), cached per upload:
+    # a completed upload's rows never change, so after a new upload only its own rows are read (reading every file's
+    # rows again took several seconds). `batches`: [id, completed_at, file name].
+    def batch_receipts(batches)
+      keys = batches.to_h { |id, at, _| [ id, [ "dashboard/batch_receipts/v1", id, at.to_i ] ] }
+      found = Rails.cache.read_multi(*keys.values)
+      missing = keys.keys.reject { |id| found.key?(keys[id]) }
+      if missing.any?
+        rows = OrderRow.where(upload_batch_id: missing)
+                       .pluck(:upload_batch_id, :po_number, :part_number, :po_line_number,
+                              Arel.sql("source_data->>'Cumulative Receipt Qty'"), Arel.sql("source_data->>'Unit Price'")).group_by(&:first)
+        missing.each do |id|
           now = {}
           (rows[id] || []).each do |_, po, part, line, received, unit|
             key = [ po, part, line ]
             qty = number(received) || 0.to_d
             now[key] = [ [ now[key]&.first || 0.to_d, qty ].max, now[key]&.last || unit ]
           end
-          rises = i.zero? ? [] : now.filter_map do |(po, part, line), (qty, unit)|
-            rise = qty - (last[[ po, part, line ]] || 0.to_d)
-            [ at.in_time_zone(zone).to_date, po, part, line, rise, unit, filename ] if rise.positive?
-          end
-          now.each { |key, (qty, _)| last[key] = [ last[key] || 0.to_d, qty ].max }
-          rises
+          found[keys[id]] = now.map { |(po, part, line), (qty, unit)| [ po, part, line, qty, unit ] }
+          Rails.cache.write(keys[id], found[keys[id]], expires_in: 30.days)
         end
       end
+      keys.transform_values { |key| found[key] }
     end
 
     # { amount, orders, without_price, currency, by_date } of [ship date, value, unpriced] orders.

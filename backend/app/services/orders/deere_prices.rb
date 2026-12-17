@@ -109,22 +109,35 @@ module Orders
     end
 
     # order key => the Unit Price of the order in the first completed upload that listed it as Firm / Order (with a
-    # positive price). Uploads never change once completed, so this is cached until the next upload.
+    # positive price). Uploads never change once completed, so this is cached per set of uploads; after a new upload the
+    # cached prices of the uploads before it get only the new upload's orders added (reading every upload's rows again
+    # took over a second after each upload).
     def came
       @came ||= begin
-        completed = UploadBatch.where(status: "completed")
-        key = [ "orders/deere_prices/came/v1", completed.maximum(:id), completed.count ]
-        Rails.cache.fetch(key) do
-          sql = <<~SQL
-            SELECT DISTINCT ON (r.group_key, r.po_line_number, r.ship_date) r.group_key, r.po_line_number, r.ship_date, r.source_data->>'Unit Price'
-            FROM order_rows r JOIN upload_batches b ON b.id = r.upload_batch_id AND b.status = 'completed'
-            WHERE r.order_type IN ('Firm', 'Order') AND #{positive_sql('r')}
-            ORDER BY r.group_key, r.po_line_number, r.ship_date, b.completed_at, b.id, r.source_row_number
-          SQL
-          OrderRow.connection.select_rows(sql).to_h do |group, line, ship, unit|
-            [ Digest::SHA256.hexdigest([ group, line, ship.to_s ].join(OrderRows::Normalizer::KEY_SEPARATOR)), unit.to_s.delete(",").strip ]
-          end
+        uploads = UploadBatch.where(status: "completed").order(:completed_at, :id).pluck(:id)
+        Rails.cache.fetch(came_key(uploads)) do
+          before = uploads.size > 1 && Rails.cache.read(came_key(uploads[0..-2]))
+          before ? before.merge(first_prices(uploads.last)) { |_, old, _| old } : first_prices
         end.transform_values { |unit| BigDecimal(unit) }
+      end
+    end
+
+    def came_key(uploads)
+      [ "orders/deere_prices/came/v3", uploads.last, uploads.size ]
+    end
+
+    # order key => Unit Price text of each Firm / Order row with a positive price, the first completed upload's (`upload`:
+    # only that upload's rows).
+    def first_prices(upload = nil)
+      only = upload ? "AND r.upload_batch_id = #{Integer(upload)}" : ""
+      sql = <<~SQL
+        SELECT DISTINCT ON (r.group_key, r.po_line_number, r.ship_date) r.group_key, r.po_line_number, r.ship_date, r.source_data->>'Unit Price'
+        FROM order_rows r JOIN upload_batches b ON b.id = r.upload_batch_id AND b.status = 'completed'
+        WHERE r.order_type IN ('Firm', 'Order') AND #{positive_sql('r')} #{only}
+        ORDER BY r.group_key, r.po_line_number, r.ship_date, b.completed_at, b.id, r.source_row_number
+      SQL
+      OrderRow.connection.select_rows(sql).to_h do |group, line, ship, unit|
+        [ Digest::SHA256.hexdigest([ group, line, ship.to_s ].join(OrderRows::Normalizer::KEY_SEPARATOR)), unit.to_s.delete(",").strip ]
       end
     end
   end

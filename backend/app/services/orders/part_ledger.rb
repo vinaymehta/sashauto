@@ -117,7 +117,7 @@ module Orders
       @manual.map do |m|
         { kind: :added, qty: m.qty.to_d, business: m.business, line: [ m.business, "manual", m.id ], po_number: m.po_number,
           po_line_number: m.po_line_number, ship_date: m.ship_date, firm_date: m.created_at.in_time_zone(AppConfig.ageing_time_zone).to_date,
-          price: unit_price(m), file: nil, file_rows: [], manual: true, moved_in: 0.to_d, moved_dates: [], seq: 1_000_000 + m.id }
+          price: unit_price(m), file: nil, upload: nil, file_rows: [], manual: true, moved_in: 0.to_d, moved_dates: [], seq: 1_000_000 + m.id }
       end
     end
 
@@ -192,7 +192,7 @@ module Orders
     def line_event(kind, qty, key, row, listed, upload, date, line)
       { kind: kind, qty: qty, business: line[0], line: line, po_number: line[1], po_line_number: line[2],
         ship_date: row.ship_date, firm_date: UploadBatch.completed_day(upload.id) || date, price: unit_price(row),
-        file: date, file_rows: Array(listed).select { |r| VendorOrderPlacement.order_key(r) == key }.map(&:source_row_number).sort,
+        file: date, upload: upload, file_rows: Array(listed).select { |r| VendorOrderPlacement.order_key(r) == key }.map(&:source_row_number).sort,
         manual: false, moved_in: 0.to_d, moved_dates: [] }
     end
 
@@ -255,19 +255,19 @@ module Orders
       @receipt_cap[line] ||= [ dispatched_total(line), inc_received(line, Date.new(9999)) ].max
     end
 
-    # Line => dispatches in date order ({ date:, invoice:, qty: }): SASH India invoices and the dispatched orders list
+    # Line => dispatches in date order ({ date:, invoice:, kind:, qty: }; kind: the invoice's, the list's are India's): SASH India invoices and the dispatched orders list
     # (#listed_qty: list lines of an uploaded SASH India invoice left out); SASH Inc invoices for a line with neither.
     def dispatches
       @dispatches ||= begin
         moves = Hash.new { |h, k| h[k] = [] }
         allocations.each do |key, kind, number, day, qty|
-          moves[@line_of_key[key]] << { date: day, invoice: number, qty: qty } if kind == "india"
+          moves[@line_of_key[key]] << { date: day, invoice: number, kind: kind, qty: qty } if kind == "india"
         end
         list_moves.each { |line, move| moves[line] << move }
         allocations.group_by { |key, *| @line_of_key[key] }.each do |line, list|
           next if moves.key?(line)
 
-          list.each { |_, kind, number, day, qty| moves[line] << { date: day, invoice: number, qty: qty } if kind == "inc" }
+          list.each { |_, kind, number, day, qty| moves[line] << { date: day, invoice: number, kind: kind, qty: qty } if kind == "inc" }
         end
         moves.transform_values { |list| list.sort_by { |m| m[:date] || Date.new(1900) } }
       end
@@ -285,7 +285,7 @@ module Orders
                   .flat_map do |d|
         lines = Array(d.invoice_lines)
         if lines.empty?
-          @line_of_key.key?(d.order_key) ? [ [ @line_of_key[d.order_key], { date: d.delivered_on, invoice: d.invoice_number, qty: qty_of[d.order_key].to_d } ] ] : []
+          @line_of_key.key?(d.order_key) ? [ [ @line_of_key[d.order_key], { date: d.delivered_on, invoice: d.invoice_number, kind: "india", qty: qty_of[d.order_key].to_d } ] ] : []
         else
           lines.filter_map do |l|
             next unless @line_of_key.key?(l["order_key"]) && !india_numbers.include?(l["invoice"])
@@ -293,7 +293,7 @@ module Orders
             qty = l["qty"].present? ? BigDecimal(l["qty"].to_s) : qty_of[l["order_key"]].to_d
             # The invoice's own date: the mark's is its latest invoice's, which would put the earlier ones out of order.
             day = (Date.iso8601(l["date"].to_s) rescue nil) || d.delivered_on
-            [ @line_of_key[l["order_key"]], { date: day, invoice: l["invoice"].presence || d.invoice_number, qty: qty } ]
+            [ @line_of_key[l["order_key"]], { date: day, invoice: l["invoice"].presence || d.invoice_number, kind: "india", qty: qty } ]
           end
         end
       end
@@ -319,7 +319,7 @@ module Orders
             take = index == added.size - 1 ? left : [ room, left ].min
             if take.positive?
               e[:shipped] += take
-              e[:invoices] << { invoice: move[:invoice], date: move[:date], qty: take }
+              e[:invoices] << { invoice: move[:invoice], kind: move[:kind], date: move[:date], qty: take }
               left -= take
             end
             index += 1 if left.positive? && index < added.size - 1
@@ -334,11 +334,26 @@ module Orders
         qty: Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: balance(e) && Serializers.qty(balance(e)),
         moved_in: Serializers.qty(e[:moved_in]), moved_dates: e[:moved_dates],
         receipt: e[:receipt] && { qty: Serializers.qty(e[:receipt][:qty]), date: e[:receipt][:date] }, by_invoices: !!e[:by_invoices],
-        # One entry per invoice (several moves of one invoice, e.g. its rows on the dispatched orders list, added up).
-        invoices: e[:invoices].group_by { |i| i[:invoice] }.map do |number, list|
-          { invoice: number, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }) }
+        # One entry per invoice (several moves of one invoice, e.g. its rows on the dispatched orders list, added up), with
+        # its uploaded file to open (file_id nil: not uploaded, or uploaded without its file).
+        invoices: e[:invoices].group_by { |i| [ i[:kind], i[:invoice] ] }.map do |(kind, number), list|
+          file = invoice_files[[ kind, number ]]
+          { invoice: number, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }),
+            file_id: file&.first, file_name: file&.last }
         end,
-        file_date: e[:file], file_rows: e[:file_rows], manual: e[:manual] }
+        file_date: e[:file], **file_ref(e[:upload]), file_rows: e[:file_rows], manual: e[:manual] }
+    end
+
+    # [kind, invoice number] => [id, file name] of the active uploaded invoices with their file stored.
+    def invoice_files
+      @invoice_files ||= Invoice.active.joins(:file_attachment).pluck(:kind, :invoice_number, :id, :original_filename)
+                                .to_h { |kind, number, id, name| [ [ kind, number ], [ id, name ] ] }
+    end
+
+    # The exact file the row numbers are of (one day can have several): its name, and its upload when the file is stored,
+    # to open it in the Excel viewer at these rows.
+    def file_ref(upload)
+      { file_name: upload&.original_filename, file_upload_id: upload&.file&.attached? ? upload.id : nil }
     end
 
     # Still to dispatch of a line: added Qty less moved in and shipped; removed Qty is negative; none for moved (the Qty
@@ -379,7 +394,7 @@ module Orders
         next unless upload
 
         rows = @rows.select { |r| r.upload_batch_id == upload.id && r.qty.to_d.positive? }
-        { business: business, file_date: file_date(upload) || UploadBatch.completed_day(upload.id),
+        { business: business, file_date: file_date(upload) || UploadBatch.completed_day(upload.id), **file_ref(upload),
           rows: rows.map(&:source_row_number).sort, open: Serializers.qty(rows.sum(0.to_d) { |r| r.qty.to_d }) }
       end
     end

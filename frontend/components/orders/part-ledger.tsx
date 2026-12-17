@@ -4,13 +4,38 @@ import { useState } from "react";
 import type { PartLedger, PartLedgerRow } from "@/lib/types";
 import { formatDate, formatQty } from "@/lib/format";
 import { useApi } from "../use-api";
-import { ChevronDownIcon } from "../icons";
+import { ChevronDownIcon, EyeIcon } from "../icons";
+import { ExcelViewer } from "../ui/excel-viewer";
+import { PdfViewer } from "../ui/pdf-viewer";
 import { Alert } from "../ui/feedback";
 import { Skeleton } from "../ui/skeleton";
 
 const dash = <span className="text-ink-faint">—</span>;
 const signed = (v: string) => (Number(v) > 0 ? `+${formatQty(v)}` : formatQty(v));
 const rowsText = (rows: number[]) => (rows.length ? rows.join(", ") : "not listed");
+
+type ViewedFile = { uploadId: number; name: string; rows: number[] };
+type Invoice = PartLedgerRow["invoices"][number];
+
+// An invoice with its Qty; one uploaded with its file opens in the PDF window (a file that is not a PDF downloads).
+function InvoiceLink({ i, onOpen }: { i: Invoice; onOpen: (i: Invoice) => void }) {
+  const text = `${i.invoice} (${formatQty(i.qty)})`;
+  const link = "font-medium text-violet-700 hover:text-violet-900 hover:underline";
+  if (i.file_id === null) return <span title="This invoice's file is not uploaded in the app.">{text}</span>;
+  if (!/\.pdf$/i.test(i.file_name ?? "")) return <a href={`/api/invoices/${i.file_id}/download`} download title={`Download ${i.file_name}`} className={link}>{text}</a>;
+  return <button type="button" onClick={() => onOpen(i)} title={`Open ${i.file_name}`} className={link}>{text}</button>;
+}
+
+// View: the Deere file's original sheet, opened at these rows (in yellow).
+function ViewButton({ name, uploadId, rows, onView }: { name: string | null; uploadId: number | null; rows: number[]; onView: (file: ViewedFile) => void }) {
+  if (!name || uploadId === null) return null;
+  return (
+    <button type="button" onClick={() => onView({ uploadId, name, rows })} title={`Open ${name} at this row`}
+            className="flex items-center gap-1 text-xs font-medium text-violet-700 hover:text-violet-900 hover:underline">
+      <EyeIcon size={13} className="shrink-0" />View
+    </button>
+  );
+}
 const datesText = (dates: string[]) => dates.map(formatDate).join(", ");
 
 // Product summary → Info (closed by default): how the part's Total ordered was built. Each change Deere made to a PO
@@ -37,6 +62,8 @@ export function PartLedgerSection({ part, uploadId }: { part: string; uploadId?:
 
 function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
   const { data, error, loading } = useApi<{ data: PartLedger }>("/api/orders/part_ledger", { part, upload_id: uploadId });
+  const [viewing, setViewing] = useState<ViewedFile | null>(null);
+  const [invoice, setInvoice] = useState<Invoice | null>(null);
   if (error) return <Alert title="Could not load the Qty history">{error.message}</Alert>;
   if (loading || !data) return <Skeleton className="h-40 w-full" />;
   const l = data.data;
@@ -71,7 +98,7 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100">
-            {l.rows.map((r, i) => <LedgerRow key={i} r={r} business={l.multiple_businesses} />)}
+            {l.rows.map((r, i) => <LedgerRow key={i} r={r} business={l.multiple_businesses} onView={setViewing} onInvoice={setInvoice} />)}
             <tr className="bg-neutral-50 font-semibold">
               <td className="px-3 py-2 text-ink" colSpan={l.multiple_businesses ? 5 : 4}>
                 Total
@@ -87,6 +114,7 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
                 {l.latest_files.map((f) => (
                   <span key={f.business} className="block" title={`Open in Deere's latest file: ${formatQty(f.open)}`}>
                     {l.multiple_businesses && `${f.business.toUpperCase()} `}{formatDate(f.file_date)}
+                    <ViewButton name={f.file_name} uploadId={f.file_upload_id} rows={f.rows} onView={setViewing} />
                   </span>
                 ))}
               </td>
@@ -103,6 +131,11 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
         rose in the same file, else removed by Deere (❌). Dispatches go to the oldest added Qty first. Total Qty = added
         − moved − removed (received Qty is still ordered); ✅ = Qty and Shipped match Total ordered and Dispatched above.
       </p>
+      {viewing && <ExcelViewer uploadId={viewing.uploadId} title={viewing.name} highlight={viewing.rows} onClose={() => setViewing(null)} />}
+      {invoice?.file_id != null && (
+        <PdfViewer url={`/api/invoices/${invoice.file_id}/download?inline=1`} downloadUrl={`/api/invoices/${invoice.file_id}/download`}
+                   title={`${invoice.invoice} · ${invoice.file_name}`} onClose={() => setInvoice(null)} />
+      )}
     </div>
   );
 }
@@ -114,7 +147,7 @@ const KIND = {
   removed: { icon: "❌", row: "bg-red-50/60 text-red-800", tip: "" },
 } as const;
 
-function LedgerRow({ r, business }: { r: PartLedgerRow; business: boolean }) {
+function LedgerRow({ r, business, onView, onInvoice }: { r: PartLedgerRow; business: boolean; onView: (file: ViewedFile) => void; onInvoice: (i: Invoice) => void }) {
   const kind = KIND[r.kind];
   const added = r.kind === "added";
   const tip = r.kind === "removed" ? `Deere lowered the Qty by ${formatQty(r.qty.replace("-", ""))} with no delivery to explain it.` : kind.tip;
@@ -128,16 +161,19 @@ function LedgerRow({ r, business }: { r: PartLedgerRow; business: boolean }) {
       <td className={`px-3 py-2 text-right tabular font-semibold ${added ? "text-ink" : ""}`}>{signed(r.qty)}</td>
       <td className="px-3 py-2 text-right tabular text-violet-700">{added || r.kind === "removed" ? formatQty(r.shipped) : dash}</td>
       <td className="px-3 py-2 text-right tabular">{r.balance === null ? dash : formatQty(r.balance)}</td>
-      <td className="px-3 py-2 text-ink-muted"><RowDetail r={r} /></td>
+      <td className="px-3 py-2 text-ink-muted"><RowDetail r={r} onInvoice={onInvoice} /></td>
       <td className="px-3 py-2 text-center" title={tip}>{kind.icon}</td>
-      <td className="whitespace-nowrap px-3 py-2 text-ink-muted">{r.manual ? "Manual order" : formatDate(r.file_date)}</td>
+      <td className="whitespace-nowrap px-3 py-2 text-ink-muted">
+        {r.manual ? "Manual order" : formatDate(r.file_date)}
+        <ViewButton name={r.file_name} uploadId={r.file_upload_id} rows={r.file_rows} onView={onView} />
+      </td>
       <td className="px-3 py-2 tabular text-ink-muted">{r.manual ? dash : rowsText(r.file_rows)}</td>
     </tr>
   );
 }
 
 // Invoice (qty) column: the invoices of added Qty (and what was moved in), where moved Qty went, what explains a receipt.
-function RowDetail({ r }: { r: PartLedgerRow }) {
+function RowDetail({ r, onInvoice }: { r: PartLedgerRow; onInvoice: (i: Invoice) => void }) {
   if (r.kind === "moved") return <>Moved to {datesText(r.moved_dates)}</>;
   if (r.kind === "received") {
     const parts = [
@@ -146,10 +182,9 @@ function RowDetail({ r }: { r: PartLedgerRow }) {
     ].filter(Boolean);
     return <>Received by Deere{parts.length ? ` · ${parts.join(" + ")}` : ""}</>;
   }
-  const invoices = r.invoices.map((i) => `${i.invoice} (${formatQty(i.qty)})`).join(", ");
   return (
     <>
-      {invoices || dash}
+      {r.invoices.length ? r.invoices.map((i, n) => <span key={n}>{n > 0 && ", "}<InvoiceLink i={i} onOpen={onInvoice} /></span>) : dash}
       {Number(r.moved_in) > 0 && (
         <span className="block text-2xs text-ink-faint">incl. {formatQty(r.moved_in)} moved from {datesText(r.moved_dates)}</span>
       )}

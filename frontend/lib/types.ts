@@ -916,6 +916,14 @@ export interface PartSummary {
 
 // Product summary → Info: each Qty Deere added to or removed from a PO line of the part, file by file, with what was
 // dispatched against it (GET /api/orders/part_ledger).
+// The original sheet of an uploaded order file (GET /api/uploads/:id/sheet): [Excel row number, cells from column A].
+export interface UploadSheet {
+  filename: string;
+  sheet_name: string;
+  header_row: number | null;
+  rows: [number, (string | number | null)[]][];
+}
+
 export interface PartLedgerRow {
   kind: "added" | "moved" | "received" | "removed";
   business: string;
@@ -933,8 +941,11 @@ export interface PartLedgerRow {
   // received: Deere's last receipt on the line in that file; `by_invoices`: SASH Inc invoices explain (part of) it.
   receipt?: { qty: string; date: string } | null;
   by_invoices?: boolean;
-  invoices: { invoice: string; date: string | null; qty: string }[];
+  // file_id: the uploaded invoice's file, to open (null: not uploaded in the app, e.g. only on the dispatched orders list).
+  invoices: { invoice: string; date: string | null; qty: string; file_id: number | null; file_name: string | null }[];
   file_date: string | null;
+  file_name: string | null; // the exact file file_rows are of
+  file_upload_id: number | null; // its upload, to view it (null: not stored)
   file_rows: number[];
   manual: boolean;
 }
@@ -942,7 +953,7 @@ export interface PartLedgerRow {
 export interface PartLedger {
   rows: PartLedgerRow[];
   total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string; charge: boolean; matches: boolean };
-  latest_files: { business: string; file_date: string | null; rows: number[]; open: string }[];
+  latest_files: { business: string; file_date: string | null; file_name: string | null; file_upload_id: number | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
 }
 
@@ -1143,6 +1154,8 @@ export interface RfqLine {
   value: string | null; // EAU × online price, in the price's currency
   sash_moq: string | null;
   sash_price: string | null;
+  // Where SASH's Price came from: typed in, the part's latest invoice, or the Product table (null: no price anywhere).
+  sash_price_source: { source: "entered" | "invoice" | "product"; invoice?: string; invoice_date?: string; kind?: "inc" | "india" } | null;
   sash_tooling_cost: string | null;
 }
 

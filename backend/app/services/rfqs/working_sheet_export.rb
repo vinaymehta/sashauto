@@ -26,6 +26,7 @@ module Rfqs
     def initialize(rfq)
       @rfq = rfq
       @lines = rfq.lines.listed.includes(shop_image_attachment: :blob).order(:quote_number).to_a
+      @sash_prices = Rfqs::SashPrice.call(@lines.map(&:part_number)) # Price not typed in: from invoices / Product table
       @currencies = (@lines.filter_map(&:price_currency) - [ "USD" ]).uniq
     end
 
@@ -75,7 +76,7 @@ module Rfqs
         cells = [
           text_cell(line.part_number, 2), text_cell(line.sash_pn, 2), text_cell(line.description, 2), text_cell(nil, 2),
           text_cell(line.shop_url, 4), number_cell(line.eau, 5), number_cell(line.value, value_style),
-          number_cell(line.sash_moq, 5), number_cell(line.sash_price, 3), number_cell(line.sash_tooling_cost, 3)
+          number_cell(line.sash_moq, 5), number_cell(line.sash_price || @sash_prices.dig(line.part_number, :price), 3), number_cell(line.sash_tooling_cost, 3)
         ]
         rows << row_xml(r, cells, height: image ? ROW_HEIGHT_PT : nil)
       end
