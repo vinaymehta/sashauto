@@ -1,6 +1,6 @@
 module Api
   class UploadsController < ApplicationController
-    before_action :refuse_warehouse_manager, only: %i[create download sheet compare]
+    before_action :refuse_warehouse_manager, only: %i[create download compare]
     rate_limit to: 30, within: 1.hour, only: :create, store: RATE_LIMIT_STORE, by: -> { current_user&.id || request.remote_ip },
                with: -> { render_error "Too many uploads in a short time. Try again later.", :too_many_requests }
 
@@ -262,19 +262,6 @@ module Api
       audit("upload.downloaded", subject: batch)
       send_data batch.file.download, filename: batch.original_filename,
                 type: Uploads::Intake::XLSX_CONTENT_TYPE, disposition: "attachment"
-    end
-
-    # The original file's sheet (every row and column), for the in-app Excel viewer (Product summary → Info → View).
-    def sheet
-      batch = UploadBatch.find(params[:id])
-      return render_error("The original file of this upload is not stored.", :not_found) unless batch.file.attached?
-
-      data = batch.file.open { |file| ExcelImport::SheetView.new(file.path).call }
-      render json: { data: data.merge(filename: batch.original_filename) }
-    rescue ActiveStorage::FileNotFoundError
-      render_error("The original file of this upload is not stored.", :not_found)
-    rescue ExcelImport::InvalidWorkbook => e
-      render_error(e.message, :unprocessable_content)
     end
 
     # Re-queues every unsent email of this upload (change alerts and the ageing digest).

@@ -33,7 +33,6 @@ Rails.application.routes.draw do
         get "moq_alerts/export", action: :moq_alerts_export
         get :problems
         get :rows
-        get :sheet
         get :download
         post :retry_notification
       end

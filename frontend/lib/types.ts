@@ -914,43 +914,29 @@ export interface PartSummary {
   pos: (PartSummaryFigures & { po_number: string; types: string[]; next_ship_date: string | null; last_ship_date: string })[];
 }
 
-// The original sheet of an uploaded order file (GET /api/uploads/:id/sheet): [Excel row number, cells from column A].
-export interface UploadSheet {
-  filename: string;
-  sheet_name: string;
-  header_row: number | null;
-  rows: [number, (string | number | null)[]][];
-}
-
-// Product summary → Info: the orders that make up the part's Total ordered, one row per Qty Deere ordered, with what was
-// dispatched against each (GET /api/orders/part_ledger).
+// Product summary → Info: each Qty Deere added to or removed from a PO line of the part, file by file, with what was
+// dispatched against it (GET /api/orders/part_ledger).
 export interface PartLedgerRow {
+  kind: "added" | "removed";
   business: string;
   po_number: string;
   po_line_number: string | null;
-  ship_date: string | null; // as it came
-  ship_date_now: string | null; // where Deere moved it, else the same
+  ship_date: string | null;
   firm_date: string | null;
   price: string | null;
-  qty: string; // as it stands now
-  cut: string; // Qty Deere took off this order (already out of qty)
+  qty: string;
   shipped: string;
   balance: string;
-  // file_id: the uploaded invoice's file, to open (null: not uploaded in the app, e.g. only on the dispatched orders list).
-  invoices: { invoice: string; date: string | null; qty: string; file_id: number | null; file_name: string | null }[];
+  invoices: { invoice: string; date: string | null; qty: string }[];
   file_date: string | null;
-  file_name: string | null; // the exact file file_rows are of
-  file_upload_id: number | null; // its upload, to view it (null: not stored)
   file_rows: number[];
-  // Qty that moved to this ship date in the same file as this order, and the rows it left (blank there now).
-  came: { qty: string; rows: number[] }[];
   manual: boolean;
 }
 
 export interface PartLedger {
   rows: PartLedgerRow[];
-  total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; charge: boolean; matches: boolean };
-  latest_files: { business: string; file_date: string | null; file_name: string | null; file_upload_id: number | null; rows: number[]; open: string }[];
+  total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; charge: boolean; matches: boolean };
+  latest_files: { business: string; file_date: string | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
 }
 
