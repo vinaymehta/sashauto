@@ -11,10 +11,12 @@ import { Skeleton } from "../ui/skeleton";
 const dash = <span className="text-ink-faint">—</span>;
 const signed = (v: string) => (Number(v) > 0 ? `+${formatQty(v)}` : formatQty(v));
 const rowsText = (rows: number[]) => (rows.length ? rows.join(", ") : "not listed");
+const datesText = (dates: string[]) => dates.map(formatDate).join(", ");
 
-// Product summary → Info (closed by default): how the part's Total ordered was built. Each Qty Deere added to or
-// removed from a PO line, file by file, what was dispatched against it (first in, first out) and the balance, with a
-// Total checked against the Product summary. Loaded the first time it is opened. `uploadId`: an earlier version shown
+// Product summary → Info (closed by default): how the part's Total ordered was built. Each change Deere made to a PO
+// line's Qty, file by file and ship date by ship date (added, moved to another ship date, received by Deere, removed by
+// Deere), what was dispatched against it (first in, first out) and the balance, with a Total checked against the
+// Product summary. Loaded the first time it is opened. `uploadId`: an earlier version shown
 // (Deere's files up to it).
 export function PartLedgerSection({ part, uploadId }: { part: string; uploadId?: number }) {
   const [open, setOpen] = useState(false);
@@ -26,7 +28,7 @@ export function PartLedgerSection({ part, uploadId }: { part: string; uploadId?:
               onClick={() => { setOpen((o) => !o); setOpened(true); }}
               className="inline-flex items-center gap-1 text-xs font-medium text-violet-700 hover:text-violet-900">
         <ChevronDownIcon size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
-        Info · Qty added and removed by Deere
+        Info · Qty added, received and removed by Deere
       </button>
       {opened && <div className={open ? "mt-3" : "hidden"}><LedgerTable part={part} uploadId={uploadId} /></div>}
     </div>
@@ -72,7 +74,9 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
             {l.rows.map((r, i) => <LedgerRow key={i} r={r} business={l.multiple_businesses} />)}
             <tr className="bg-neutral-50 font-semibold">
               <td className="px-3 py-2 text-ink" colSpan={l.multiple_businesses ? 5 : 4}>
-                Total{Number(t.removed) > 0 && <span className="ml-2 text-xs font-normal text-red-700">({formatQty(t.removed)} removed by Deere)</span>}
+                Total
+                {Number(t.removed) > 0 && <span className="ml-2 text-xs font-normal text-red-700">({formatQty(t.removed)} removed by Deere)</span>}
+                {Number(t.received) > 0 && <span className="ml-2 text-xs font-normal text-emerald-700">({formatQty(t.received)} received by Deere, not in Qty)</span>}
               </td>
               <td className="px-3 py-2 text-right tabular text-ink">{formatQty(t.qty)}</td>
               <td className="px-3 py-2 text-right tabular text-violet-700">{formatQty(t.shipped)}</td>
@@ -94,34 +98,61 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
         </table>
       </div>
       <p className="text-xs text-ink-muted">
-        Each PO line compared file by file: a rise in Deere&apos;s Qty is added; a drop is goods received when Deere&apos;s receipts
-        or SASH Inc invoices explain it, else removed by Deere (❌). Dispatches go to the oldest added Qty first.
-        Total ✅ = Qty and Shipped match Total ordered and Dispatched above.
+        Each PO line compared file by file, one line per ship date: a rise in Deere&apos;s Qty is added (✅); a drop is
+        received by Deere (📦) when Deere&apos;s receipts or SASH Inc invoices explain it, moved (↔) when another ship date
+        rose in the same file, else removed by Deere (❌). Dispatches go to the oldest added Qty first. Total Qty = added
+        − moved − removed (received Qty is still ordered); ✅ = Qty and Shipped match Total ordered and Dispatched above.
       </p>
     </div>
   );
 }
 
+const KIND = {
+  added: { icon: "✅", row: "hover:bg-neutral-50", tip: "Qty added by Deere." },
+  moved: { icon: "↔", row: "bg-neutral-50/70 text-ink-muted", tip: "Moved by Deere to another ship date of the line: still ordered." },
+  received: { icon: "📦", row: "bg-emerald-50/60 text-emerald-900", tip: "Received by Deere: delivered, still counted as ordered." },
+  removed: { icon: "❌", row: "bg-red-50/60 text-red-800", tip: "" },
+} as const;
+
 function LedgerRow({ r, business }: { r: PartLedgerRow; business: boolean }) {
-  const removed = r.kind === "removed";
+  const kind = KIND[r.kind];
+  const added = r.kind === "added";
+  const tip = r.kind === "removed" ? `Deere lowered the Qty by ${formatQty(r.qty.replace("-", ""))} with no delivery to explain it.` : kind.tip;
   return (
-    <tr className={removed ? "bg-red-50/60 text-red-800" : "hover:bg-neutral-50"}>
+    <tr className={kind.row}>
       {business && <td className="px-3 py-2 text-ink-muted">{r.business.toUpperCase()}</td>}
       <td className="whitespace-nowrap px-3 py-2 text-ink-muted">{r.po_number}{r.po_line_number ? ` · ${r.po_line_number}` : ""}</td>
       <td className="whitespace-nowrap px-3 py-2">{formatDate(r.ship_date)}</td>
       <td className="whitespace-nowrap px-3 py-2">{formatDate(r.firm_date)}</td>
       <td className="px-3 py-2 text-right tabular">{r.price ? Number(r.price).toLocaleString("en-US", { maximumFractionDigits: 4 }) : dash}</td>
-      <td className={`px-3 py-2 text-right tabular font-semibold ${removed ? "" : "text-ink"}`}>{signed(r.qty)}</td>
-      <td className="px-3 py-2 text-right tabular text-violet-700">{formatQty(r.shipped)}</td>
-      <td className="px-3 py-2 text-right tabular">{formatQty(r.balance)}</td>
-      <td className="px-3 py-2 text-ink-muted">
-        {r.invoices.length ? r.invoices.map((i) => `${i.invoice} (${formatQty(i.qty)})`).join(", ") : dash}
-      </td>
-      <td className="px-3 py-2 text-center" title={removed ? `Deere lowered the Qty by ${formatQty(r.qty.replace("-", ""))} with no delivery to explain it.` : "Qty added by Deere."}>
-        {removed ? "❌" : "✅"}
-      </td>
+      <td className={`px-3 py-2 text-right tabular font-semibold ${added ? "text-ink" : ""}`}>{signed(r.qty)}</td>
+      <td className="px-3 py-2 text-right tabular text-violet-700">{added || r.kind === "removed" ? formatQty(r.shipped) : dash}</td>
+      <td className="px-3 py-2 text-right tabular">{r.balance === null ? dash : formatQty(r.balance)}</td>
+      <td className="px-3 py-2 text-ink-muted"><RowDetail r={r} /></td>
+      <td className="px-3 py-2 text-center" title={tip}>{kind.icon}</td>
       <td className="whitespace-nowrap px-3 py-2 text-ink-muted">{r.manual ? "Manual order" : formatDate(r.file_date)}</td>
       <td className="px-3 py-2 tabular text-ink-muted">{r.manual ? dash : rowsText(r.file_rows)}</td>
     </tr>
+  );
+}
+
+// Invoice (qty) column: the invoices of added Qty (and what was moved in), where moved Qty went, what explains a receipt.
+function RowDetail({ r }: { r: PartLedgerRow }) {
+  if (r.kind === "moved") return <>Moved to {datesText(r.moved_dates)}</>;
+  if (r.kind === "received") {
+    const parts = [
+      r.receipt && `Deere receipt ${formatQty(r.receipt.qty)} on ${formatDate(r.receipt.date)}`,
+      r.by_invoices && "SASH Inc invoices",
+    ].filter(Boolean);
+    return <>Received by Deere{parts.length ? ` · ${parts.join(" + ")}` : ""}</>;
+  }
+  const invoices = r.invoices.map((i) => `${i.invoice} (${formatQty(i.qty)})`).join(", ");
+  return (
+    <>
+      {invoices || dash}
+      {Number(r.moved_in) > 0 && (
+        <span className="block text-2xs text-ink-faint">incl. {formatQty(r.moved_in)} moved from {datesText(r.moved_dates)}</span>
+      )}
+    </>
   );
 }

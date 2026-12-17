@@ -917,7 +917,7 @@ export interface PartSummary {
 // Product summary → Info: each Qty Deere added to or removed from a PO line of the part, file by file, with what was
 // dispatched against it (GET /api/orders/part_ledger).
 export interface PartLedgerRow {
-  kind: "added" | "removed";
+  kind: "added" | "moved" | "received" | "removed";
   business: string;
   po_number: string;
   po_line_number: string | null;
@@ -926,7 +926,13 @@ export interface PartLedgerRow {
   price: string | null;
   qty: string;
   shipped: string;
-  balance: string;
+  balance: string | null; // none for moved and received lines
+  // added: the part moved in from `moved_dates`; moved: moved to `moved_dates`.
+  moved_in: string;
+  moved_dates: string[];
+  // received: Deere's last receipt on the line in that file; `by_invoices`: SASH Inc invoices explain (part of) it.
+  receipt?: { qty: string; date: string } | null;
+  by_invoices?: boolean;
   invoices: { invoice: string; date: string | null; qty: string }[];
   file_date: string | null;
   file_rows: number[];
@@ -935,7 +941,7 @@ export interface PartLedgerRow {
 
 export interface PartLedger {
   rows: PartLedgerRow[];
-  total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; charge: boolean; matches: boolean };
+  total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string; charge: boolean; matches: boolean };
   latest_files: { business: string; file_date: string | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
 }

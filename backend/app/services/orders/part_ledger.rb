@@ -1,15 +1,18 @@
 module Orders
-  # The Qty history of one part (Product summary → Info): every Qty Deere added to or removed from each PO line
-  # (PO + PO Line + Part, all its ship dates together, so Qty moved to another ship date is one change), file by
-  # file, what was dispatched against it and the balance, with a check against the Product summary.
+  # The Qty history of one part (Product summary → Info): every change Deere made to the Firm / Order Qty of each PO
+  # line, file by file and ship date by ship date (Qty added, moved to another ship date, received by Deere or removed
+  # by Deere), what was dispatched against it and the balance, with a check against the Product summary.
   #
   # Per business, each completed upload in order, a PO line's open Qty (the sum of its rows' Qty; a row listed twice
   # counts once, with its most Qty) is compared with the previous file:
   # - a rise is Qty added;
   # - a drop is Deere receiving goods as far as its receipts in that file (Cumulative Receipt Qty) or SASH Inc invoices
   #   explain it, the rest is Qty Deere removed; receipts beyond the drop are Qty added (#file_events).
+  # Each file's change of a line is then shown per ship date (#row_events): drops are received first (earliest ship
+  # date first), then moved to the ship dates that rose in the same file, the rest removed; rises are added.
   # A manual order is added once. Dispatches (SASH India invoices and the dispatched orders list, as Dispatched counts
-  # them; SASH Inc invoices for a line with neither) go to the line's added Qty first in, first out.
+  # them; SASH Inc invoices for a line with neither) go to the line's added Qty first in, first out (Qty moved in from
+  # another ship date was added before: it takes none).
   #
   #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp])
   #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp], upload: batch) # up to an earlier version
@@ -82,7 +85,7 @@ module Orders
             if st.nil?
               # First file of the line: all its Qty is added; what Deere received before is not counted again.
               state[line] = { open: open, deere: booked, used: 0.to_d, rows: now }
-              events << event(:added, open, now, {}, listed[line], upload, date, line, events.size) if open.positive?
+              events.concat(row_events(now, {}, listed[line], upload, date, line, 0.to_d, 0.to_d, events.size))
               next
             end
 
@@ -92,18 +95,16 @@ module Orders
             st[:deere] += got
             confirmed = [ got, st[:used] ].min # receipts the invoices already explained
             st[:used] -= confirmed
-            change = open - st[:open] + got - confirmed
+            received = got - confirmed # received in this file, not yet shown
+            change = open - st[:open] + received
+            absorbed = 0.to_d
             if change.negative?
               pool = [ inc_received(line, date) - st[:deere] - st[:used], 0.to_d ].max
               absorbed = [ -change, pool ].min
               st[:used] += absorbed
-              change += absorbed
+              received += absorbed
             end
-            if change.positive?
-              events << event(:added, change, now, st[:rows], listed[line], upload, date, line, events.size)
-            elsif change.negative?
-              events << event(:removed, change, now, st[:rows], listed[line], upload, date, line, events.size)
-            end
+            events.concat(row_events(now, st[:rows], listed[line], upload, date, line, received, absorbed, events.size))
             st[:open] = open
             st[:rows] = now
           end
@@ -116,7 +117,7 @@ module Orders
       @manual.map do |m|
         { kind: :added, qty: m.qty.to_d, business: m.business, line: [ m.business, "manual", m.id ], po_number: m.po_number,
           po_line_number: m.po_line_number, ship_date: m.ship_date, firm_date: m.created_at.in_time_zone(AppConfig.ageing_time_zone).to_date,
-          price: unit_price(m), file: nil, file_rows: [], manual: true, seq: 1_000_000 + m.id }
+          price: unit_price(m), file: nil, file_rows: [], manual: true, moved_in: 0.to_d, moved_dates: [], seq: 1_000_000 + m.id }
       end
     end
 
@@ -125,19 +126,80 @@ module Orders
       rows.group_by { |r| VendorOrderPlacement.order_key(r) }.transform_values { |same| same.max_by { |r| r.qty.to_d } }
     end
 
-    # `now` / `was`: the line's rows in this file and the previous one (#own_rows); `listed`: all its rows in this file.
-    def event(kind, qty, now, was, listed, upload, date, line, seq)
-      changes = now.filter_map do |key, r|
-        diff = r.qty.to_d - (was[key]&.qty).to_d
-        [ key, r, diff ] unless diff.zero?
+    # One file's change of a line, ship date by ship date. `now` / `was`: the line's rows in this file and the previous
+    # one (#own_rows); `listed`: all its rows in this file; `received`: the Qty Deere received in this file, `by_invoices`
+    # the part of it only SASH Inc invoices explain (#file_events).
+    # Drops (earliest ship date first) are received, then moved to the ship dates that rose, the rest removed by Deere;
+    # rises are added (`moved_in`: the part moved from a dropped ship date). Receipts beyond the drops: Deere received
+    # and added the same Qty (a received and an added line on the line's largest row).
+    def row_events(now, was, listed, upload, date, line, received, by_invoices, seq)
+      diffs = (now.keys | was.keys).filter_map do |key|
+        diff = (now[key]&.qty).to_d - (was[key]&.qty).to_d
+        [ key, now[key] || was[key], diff ] unless diff.zero?
+      end.sort_by { |_, r, _| [ r.ship_date || Date.new(1900), r.source_row_number ] }
+      drops = diffs.select { |*, d| d.negative? }
+      rises = diffs.select { |*, d| d.positive? }
+      dropped = drops.sum(0.to_d) { |*, d| -d }
+      to_receive = [ received, dropped ].min
+      to_move = [ dropped - to_receive, rises.sum(0.to_d) { |*, d| d } ].min
+      move_in = to_move
+      moved_from = []
+      out = []
+
+      drops.each do |key, row, d|
+        left = -d
+        [ [ :received, to_receive ], [ :moved, to_move ] ].each do |kind, room|
+          take = [ left, room ].min
+          next unless take.positive?
+
+          out << line_event(kind, -take, key, row, listed, upload, date, line)
+          moved_from << row.ship_date if kind == :moved
+          left -= take
+          kind == :received ? to_receive -= take : to_move -= take
+        end
+        out << line_event(:removed, -left, key, row, listed, upload, date, line) if left.positive?
       end
-      keys = changes.map(&:first).to_set
-      changes = changes.map { |_, r, diff| [ r, diff ] }
-      main = (kind == :added ? changes.max_by(&:last) : changes.min_by(&:last))&.first || was.values.max_by { |r| r.qty.to_d }
+      moved_to = []
+      rises.each do |key, row, d|
+        e = line_event(:added, d, key, row, listed, upload, date, line)
+        e[:moved_in] = [ d, move_in ].min
+        move_in -= e[:moved_in]
+        if e[:moved_in].positive?
+          e[:moved_dates] = moved_from.uniq
+          moved_to << row.ship_date
+        end
+        out << e
+      end
+      out.each { |e| e[:moved_dates] = moved_to.uniq if e[:kind] == :moved }
+
+      extra = received - [ received, dropped ].min
+      if extra.positive?
+        key, row = now.max_by { |_, r| r.qty.to_d } || was.max_by { |_, r| r.qty.to_d }
+        out << line_event(:received, -extra, key, row, listed, upload, date, line)
+        out << line_event(:added, extra, key, row, listed, upload, date, line)
+      end
+      receipt = receipt_of(now.values.presence || was.values) if received > by_invoices
+      out = out.each_with_index.sort_by { |e, i| [ e[:ship_date] || Date.new(1900), i ] }.map(&:first) # by ship date
+      out.each_with_index do |e, i|
+        if e[:kind] == :received
+          e[:receipt] = receipt
+          e[:by_invoices] = by_invoices.positive?
+        end
+        e[:seq] = seq + i
+      end
+    end
+
+    def line_event(kind, qty, key, row, listed, upload, date, line)
       { kind: kind, qty: qty, business: line[0], line: line, po_number: line[1], po_line_number: line[2],
-        ship_date: main&.ship_date, firm_date: UploadBatch.completed_day(upload.id) || date, price: main && unit_price(main),
-        file: date, file_rows: Array(listed).select { |r| keys.include?(VendorOrderPlacement.order_key(r)) }.map(&:source_row_number).sort,
-        manual: false, seq: seq }
+        ship_date: row.ship_date, firm_date: UploadBatch.completed_day(upload.id) || date, price: unit_price(row),
+        file: date, file_rows: Array(listed).select { |r| VendorOrderPlacement.order_key(r) == key }.map(&:source_row_number).sort,
+        manual: false, moved_in: 0.to_d, moved_dates: [] }
+    end
+
+    # Deere's last receipt on a line ({ qty:, date: }; nil when it lists none).
+    def receipt_of(rows)
+      row = rows.select(&:last_receipt_date).max_by(&:last_receipt_date)
+      row && { qty: row.last_receipt_qty, date: row.last_receipt_date }
     end
 
     # Deere's Cumulative Receipt Qty of a row's PO line (blank: 0).
@@ -237,7 +299,8 @@ module Orders
       end
     end
 
-    # Each line's dispatches to its added Qty, first in first out; more than was added stays on its last added row.
+    # Each line's dispatches to its added Qty, first in first out (less Qty moved in from another ship date, added
+    # before); more than was added stays on its last added row.
     def ship(events)
       events.each do |e|
         e[:shipped] = 0.to_d
@@ -252,7 +315,7 @@ module Orders
           left = move[:qty]
           while left.positive?
             e = added[index]
-            room = e[:qty] - e[:shipped]
+            room = e[:qty] - e[:moved_in] - e[:shipped]
             take = index == added.size - 1 ? left : [ room, left ].min
             if take.positive?
               e[:shipped] += take
@@ -268,7 +331,9 @@ module Orders
     def serialize(e)
       { kind: e[:kind].to_s, business: e[:business], po_number: e[:po_number], po_line_number: e[:manual] ? nil : e[:po_line_number],
         ship_date: e[:ship_date], firm_date: e[:firm_date], price: e[:price]&.to_s("F"),
-        qty: Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: Serializers.qty(e[:qty] - e[:shipped]),
+        qty: Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: balance(e) && Serializers.qty(balance(e)),
+        moved_in: Serializers.qty(e[:moved_in]), moved_dates: e[:moved_dates],
+        receipt: e[:receipt] && { qty: Serializers.qty(e[:receipt][:qty]), date: e[:receipt][:date] }, by_invoices: !!e[:by_invoices],
         # One entry per invoice (several moves of one invoice, e.g. its rows on the dispatched orders list, added up).
         invoices: e[:invoices].group_by { |i| i[:invoice] }.map do |number, list|
           { invoice: number, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }) }
@@ -276,16 +341,27 @@ module Orders
         file_date: e[:file], file_rows: e[:file_rows], manual: e[:manual] }
     end
 
+    # Still to dispatch of a line: added Qty less moved in and shipped; removed Qty is negative; none for moved (the Qty
+    # stays on the line) and received lines (delivered).
+    def balance(e)
+      case e[:kind]
+      when :added then e[:qty] - e[:moved_in] - e[:shipped]
+      when :removed then e[:qty] - e[:shipped]
+      end
+    end
+
     # Totals of the history against the Product summary's Total ordered and Dispatched (the current order data).
     # A charge (freight, Product.charge_parts) has no pieces in the Product summary: nothing to check against (`charge`).
+    # Received lines are delivered Qty, still ordered: not in Qty (`received` instead).
     def total(events)
-      qty = events.sum(0.to_d) { |e| e[:qty] }
+      qty = events.reject { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }
       shipped = events.sum(0.to_d) { |e| e[:shipped] }
       charge = Product.charge_parts([ @part ]).any?
       app = charge ? { ordered: nil, dispatched: nil } : summary_totals
       { qty: Serializers.qty(qty), shipped: Serializers.qty(shipped), balance: Serializers.qty(qty - shipped),
         ordered: Serializers.qty(app[:ordered]), dispatched: Serializers.qty(app[:dispatched]),
         removed: Serializers.qty(-events.select { |e| e[:kind] == :removed }.sum(0.to_d) { |e| e[:qty] }),
+        received: Serializers.qty(-events.select { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }),
         charge: charge, matches: !charge && qty == app[:ordered] && shipped == app[:dispatched] }
     end
 
