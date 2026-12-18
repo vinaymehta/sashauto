@@ -107,7 +107,10 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
   // One column's total: its cell's class, content and hover text.
   const totalOf = (key: string): [string, ReactNode, string?] => {
     switch (key) {
-      case "qty": return ["text-right tabular text-ink", formatQty(t.qty)];
+      case "qty": return ["text-right tabular text-ink", formatQty(t.qty),
+        `Ordered ${formatQty(t.ordered_qty)} − sent to Deere ${formatQty(t.inc)}` +
+        (Number(t.received_unsent) > 0 ? ` − received by Deere with no SASH Inc invoice ${formatQty(t.received_unsent)}` : "") +
+        ` = ${formatQty(t.qty)} still open with Deere`];
       case "shipped": return ["text-right tabular text-violet-700", formatQty(t.shipped)];
       case "balance": return [`text-right tabular ${Number(t.balance) > 0 ? "text-amber-700" : "text-ink"}`, formatQty(t.balance)];
       case "invoice": return ["text-xs font-normal text-ink-muted", (
@@ -131,7 +134,7 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
     <>
       Total
       {Number(t.removed) > 0 && <span className="ml-2 text-xs font-normal text-red-700">({formatQty(t.removed)} removed by Deere)</span>}
-      {Number(t.received) > 0 && <span className="ml-2 text-xs font-normal text-emerald-700">(incl. {formatQty(t.received)} received by Deere)</span>}
+      {Number(t.inc) > 0 && <span className="ml-2 text-xs font-normal text-indigo-700">(ordered {formatQty(t.ordered_qty)} − {formatQty(t.inc)} sent to Deere)</span>}
     </>
   );
   const totalTip = t.charge
@@ -139,7 +142,7 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
     : t.matches
     ? "Quantity and Shipped match the Product summary's Total ordered and Dispatched."
     : `Product summary: Total ordered ${formatQty(t.ordered)}, Dispatched ${formatQty(t.dispatched)}. ` +
-      `Differences: Quantity ${formatQty(String(Number(t.qty) - Number(t.ordered)))}, Shipped ${formatQty(String(Number(t.shipped) - Number(t.dispatched)))}.`;
+      `Differences: ordered Quantity ${formatQty(String(Number(t.ordered_qty) - Number(t.ordered)))}, Shipped ${formatQty(String(Number(t.shipped) - Number(t.dispatched)))}.`;
 
   return (
     <div className="space-y-2">
@@ -177,8 +180,10 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
         ordered by Deere (✅, a rise in Deere&apos;s Quantity), sent from India to SASH Inc on a SASH India
         invoice (🚚), sent to Deere on a SASH Inc invoice (📤), received by Deere (📦,
         a drop Deere&apos;s receipts or SASH Inc invoices explain), moved by Deere to another ship date (↔) or removed by
-        Deere (❌). Invoices go to the oldest order first. Total Quantity = added − moved − removed (it includes the Quantity Deere
-        received; the route rows are not counted); ✅ = Quantity and Shipped match Total ordered and Dispatched above.
+        Deere (❌). Invoices go to the oldest order first. Total Quantity = added − moved − removed − sent to Deere: what
+        Deere still has open. Sent to Deere takes the Quantity off, so received by Deere is not taken off again (it names
+        the Sent to Deere invoice it was taken off at; only a receipt no SASH Inc invoice covers is taken off there).
+        Sent from India is not counted. ✅ = added − moved − removed and Shipped match Total ordered and Dispatched above.
       </p>
       {viewing && <ExcelViewer uploadId={viewing.uploadId} title={viewing.name} highlight={viewing.rows} onClose={() => setViewing(null)} />}
       {invoice?.file_id == null && invoice?.from_list && (
@@ -201,7 +206,7 @@ const KIND: Record<PartLedgerRow["kind"], { icon: string; label: string; row: st
   added: { icon: "✅", label: "Ordered by Deere", row: "hover:bg-neutral-50", tip: "Quantity added by Deere." },
   sent_india: { icon: "🚚", label: "Sent from India to SASH Inc", row: "bg-violet-50/40 text-violet-900", tip: "Sent from India on a SASH India invoice." },
   sent_deere: { icon: "📤", label: "Sent to Deere", row: "bg-indigo-50/50 text-indigo-900", tip: "Sent to Deere on a SASH Inc invoice." },
-  received: { icon: "📦", label: "Received by Deere", row: "bg-emerald-50/60 text-emerald-900", tip: "Received by Deere: delivered, still counted as ordered." },
+  received: { icon: "📦", label: "Received by Deere", row: "bg-emerald-50/60 text-emerald-900", tip: "Received by Deere: already taken off at Sent to Deere." },
   moved: { icon: "↔", label: "Moved by Deere", row: "bg-neutral-50/70 text-ink-muted", tip: "Moved by Deere to another ship date of the line: still ordered." },
   removed: { icon: "❌", label: "Removed by Deere", row: "bg-red-50/60 text-red-800", tip: "" },
 };
@@ -219,7 +224,7 @@ function LedgerRow({ r, columns, onView, onInvoice }: { r: PartLedgerRow; column
       case "ship_date": return <td key={key} className="whitespace-nowrap px-3 py-2" title={r.po_number ? `PO ${r.po_number}${r.po_line_number ? ` · line ${r.po_line_number}` : ""}` : "Several orders on this invoice"}>{formatDate(r.ship_date)}</td>;
       case "qty": return (
         <td key={key} className={`px-3 py-2 text-right tabular ${deere ? "font-semibold" : ""} ${added ? "text-ink" : ""}`}>
-          {r.qty === null ? dash : deere ? signed(r.qty) : formatQty(r.qty)}
+          {r.kind === "received" ? <ReceivedQty r={r} /> : r.qty === null ? dash : deere || r.kind === "sent_deere" ? signed(r.qty) : formatQty(r.qty)}
           {Number(r.moved_in) > 0 && (
             <span className="block whitespace-nowrap text-2xs font-normal text-ink-faint">incl. {formatQty(r.moved_in)} moved from {datesText(r.moved_dates)}</span>
           )}
@@ -242,6 +247,28 @@ function LedgerRow({ r, columns, onView, onInvoice }: { r: PartLedgerRow; column
     }
   };
   return <tr className={kind.row}>{columns.map((c) => cell(c.key))}</tr>;
+}
+
+// Received by Deere: taken off already at Sent to Deere, so no minus here, with the SASH Inc invoices it was taken off
+// at; only the part no invoice covers (`deducted`) is taken off on this row.
+function ReceivedQty({ r }: { r: PartLedgerRow }) {
+  const refs = r.sent_refs ?? [];
+  const received = (r.qty ?? "").replace("-", "");
+  const left = Number(r.deducted ?? r.qty);
+  if (refs.length === 0) return <>{signed(r.qty)}</>;
+  return (
+    <>
+      {left < 0 ? signed(r.deducted!) : <span className="font-normal text-ink-muted">{formatQty(received)}</span>}
+      <span className="block whitespace-nowrap text-2xs font-normal text-ink-faint">
+        {left < 0 ? `of ${formatQty(received)}; ` : ""}deducted at Sent to Deere
+      </span>
+      {refs.map((s) => (
+        <span key={`${s.invoice}-${s.date}`} className="block whitespace-nowrap text-2xs font-normal text-ink-faint">
+          {s.invoice}{s.date ? ` · ${formatDate(s.date)}` : ""}{refs.length > 1 || left < 0 ? ` · ${formatQty(s.qty)}` : ""}
+        </span>
+      ))}
+    </>
+  );
 }
 
 // Status: the step, and for moved Qty where it went, for a receipt Deere's receipt or the SASH Inc invoices that

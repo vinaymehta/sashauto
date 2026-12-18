@@ -49,6 +49,7 @@ module Orders
 
       events = file_events + manual_events
       ship(events)
+      settle_receipts(events)
       rows = by_date(events + steps(events))
       { rows: rows.map { |e| serialize(e) }, total: total(events), latest_files: latest_files, multiple_businesses: businesses.size > 1 }
     end
@@ -351,7 +352,8 @@ module Orders
     # The route of the added rows as rows of their own, dated: each invoice their dispatches took (#ship): sent from India
     # (`sent_india`, SASH India invoices and the dispatched orders list) and sent to Deere (`sent_deere`, SASH Inc
     # invoices). One row per invoice: the Qty it sent that day over all the part's orders of a business (the order's
-    # ship date and PO only when it sent one); not counted in the totals' Qty (#total).
+    # ship date and PO only when it sent one). Sent to Deere takes its Qty off (negative, in the totals' Qty, #total);
+    # sent from India is not counted.
     def steps(events)
       moves = events.select { |e| e[:kind] == :added }.flat_map do |e|
         e[:invoices].map { |i| i.merge(e.slice(:business, :po_number, :po_line_number, :ship_date, :manual, :seq)) }
@@ -361,8 +363,32 @@ module Orders
         same = ->(field) { list.map { |m| m[field] }.uniq.one? ? first[field] : nil }
         { business: business, kind: kind == "inc" ? :sent_deere : :sent_india, step: kind == "inc" ? 4 : 2, seq: first[:seq],
           po_number: same.(:po_number), po_line_number: same.(:po_line_number), ship_date: same.(:ship_date), manual: list.all? { |m| m[:manual] },
-          qty: list.sum(0.to_d) { |m| m[:qty] }, firm_date: list.filter_map { |m| m[:date] }.min, invoices: list.map { |m| m.slice(:date, :invoice, :kind, :qty, :from_list) },
+          qty: list.sum(0.to_d) { |m| m[:qty] } * (kind == "inc" ? -1 : 1), firm_date: list.filter_map { |m| m[:date] }.min, invoices: list.map { |m| m.slice(:date, :invoice, :kind, :qty, :from_list) },
           price: nil, file: nil, upload: nil, file_rows: [], moved_in: 0.to_d, moved_dates: [], shipped: 0.to_d }
+      end
+    end
+
+    # Received by Deere was already taken off at Sent to Deere: each line's received rows (oldest first) take the line's
+    # SASH Inc invoices (oldest first). `sent_refs`: the invoices that cover the row ({ invoice:, date:, qty: });
+    # `deducted`: the part no invoice covers (negative), still taken off on the received row itself.
+    def settle_receipts(events)
+      pools = events.select { |e| e[:kind] == :added }.group_by { |e| e[:line] }.transform_values do |rows|
+        rows.flat_map { |e| e[:invoices].select { |i| i[:kind] == "inc" } }.sort_by { |i| i[:date] || Date.new(1900) }
+            .map { |i| { invoice: i[:invoice], date: i[:date], left: i[:qty] } }
+      end
+      events.select { |e| e[:kind] == :received }.sort_by { |e| [ e[:firm_date] || Date.new(1900), e[:seq] ] }.each do |e|
+        left = -e[:qty]
+        refs = Hash.new(0.to_d)
+        pools[e[:line]].to_a.each do |pool|
+          take = [ pool[:left], left ].min
+          next unless take.positive?
+
+          pool[:left] -= take
+          left -= take
+          refs[[ pool[:invoice], pool[:date] ]] += take
+        end
+        e[:deducted] = -left
+        e[:sent_refs] = refs.map { |(number, day), qty| { invoice: number, date: day, qty: Serializers.qty(qty) } }
       end
     end
 
@@ -378,6 +404,7 @@ module Orders
         qty: e[:qty] && Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: balance(e) && Serializers.qty(balance(e)),
         moved_in: Serializers.qty(e[:moved_in]), moved_dates: e[:moved_dates],
         receipt: e[:receipt] && { qty: Serializers.qty(e[:receipt][:qty]), date: e[:receipt][:date] }, by_invoices: !!e[:by_invoices],
+        deducted: e[:deducted] && Serializers.qty(e[:deducted]), sent_refs: e[:sent_refs] || [],
         invoices: %w[india inc].flat_map { |kind| invoice_list(e[:invoices], kind).map { |i| i.merge(kind: kind) } },
         file_date: e[:file], **file_ref(e[:upload]), file_rows: e[:file_rows], manual: e[:manual] }
     end
@@ -420,20 +447,24 @@ module Orders
 
     # Totals of the history against the Product summary's Total ordered and Dispatched (the current order data).
     # A charge (freight, Product.charge_parts) has no pieces in the Product summary: nothing to check against (`charge`).
-    # Received lines are delivered Qty, still ordered: not in Qty (`received` instead). `india` / `inc`: Qty sent from
-    # India and sent to Deere on the rows' invoices.
+    # `ordered_qty`: added − moved − removed (received Qty is delivered, still ordered), checked against Total ordered.
+    # `qty`: the Quantity column's total, ordered less what was sent to Deere (SASH Inc invoices) and what Deere received
+    # beyond them (`received_unsent`). `india` / `inc`: Qty sent from India and sent to Deere on the rows' invoices.
     def total(events)
-      qty = events.reject { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }
+      ordered = events.reject { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }
+      inc = events.sum(0.to_d) { |e| kind_qty(e[:invoices], "inc") }
+      unsent = -events.select { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:deducted] || e[:qty] }
       shipped = events.sum(0.to_d) { |e| e[:shipped] }
       charge = Product.charge_parts([ @part ]).any?
       app = charge ? { ordered: nil, dispatched: nil } : summary_totals
-      { qty: Serializers.qty(qty), shipped: Serializers.qty(shipped), balance: Serializers.qty(qty - shipped),
-        ordered: Serializers.qty(app[:ordered]), dispatched: Serializers.qty(app[:dispatched]),
+      { qty: Serializers.qty(ordered - inc - unsent), ordered_qty: Serializers.qty(ordered), shipped: Serializers.qty(shipped),
+        balance: Serializers.qty(ordered - shipped), ordered: Serializers.qty(app[:ordered]), dispatched: Serializers.qty(app[:dispatched]),
         removed: Serializers.qty(-events.select { |e| e[:kind] == :removed }.sum(0.to_d) { |e| e[:qty] }),
         received: Serializers.qty(-events.select { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }),
+        received_unsent: Serializers.qty(unsent),
         india: Serializers.qty(events.sum(0.to_d) { |e| kind_qty(e[:invoices], "india") }),
-        inc: Serializers.qty(events.sum(0.to_d) { |e| kind_qty(e[:invoices], "inc") }),
-        charge: charge, matches: !charge && qty == app[:ordered] && shipped == app[:dispatched] }
+        inc: Serializers.qty(inc),
+        charge: charge, matches: !charge && ordered == app[:ordered] && shipped == app[:dispatched] }
     end
 
     def summary_totals

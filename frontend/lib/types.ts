@@ -965,6 +965,10 @@ export interface PartLedgerRow {
   // received: Deere's last receipt on the line in that file; `by_invoices`: SASH Inc invoices explain (part of) it.
   receipt?: { qty: string; date: string } | null;
   by_invoices?: boolean;
+  // received: `sent_refs` the SASH Inc invoices (Sent to Deere rows) that already took this Qty off; `deducted` the part
+  // none covers, taken off on this row (negative; "0" when all of it was taken off at Sent to Deere).
+  deducted?: string | null;
+  sent_refs?: { invoice: string; date: string | null; qty: string }[];
   // added: every invoice its Qty went on; sent_india / sent_deere: the row's invoice.
   invoices: (PartLedgerInvoice & { kind: "india" | "inc" })[];
   file_date: string | null;
@@ -980,9 +984,12 @@ export interface PartLedgerInvoice { invoice: string; date: string | null; qty: 
 
 export interface PartLedger {
   rows: PartLedgerRow[];
+  // qty: the Quantity column's total (ordered less sent to Deere, less received_unsent: received with no SASH Inc
+  // invoice to cover it); ordered_qty: added − moved − removed, checked against the Product summary's Total ordered.
   // india / inc: Qty sent from India and sent to Deere; received: received by Deere.
   total: {
-    qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string;
+    qty: string; ordered_qty: string; received_unsent: string;
+    shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string;
     india: string; inc: string; charge: boolean; matches: boolean;
   };
   latest_files: { business: string; file_date: string | null; file_name: string | null; file_upload_id: number | null; rows: number[]; open: string }[];
