@@ -78,14 +78,17 @@ module Api
       head :no_content
     end
 
-    # An .xlsx invoice's first sheet as it is, for the in-app Excel viewer (a PDF opens in the PDF viewer).
+    # An .xlsx invoice's first sheet as Excel shows it, for the in-app Excel viewer (a PDF opens in the PDF viewer).
     def sheet
       invoice = Invoice.find(params[:id])
       unless invoice.file.attached? && File.extname(invoice.original_filename.to_s).casecmp?(".xlsx")
         return render_error("The invoice's Excel file is not stored.", :not_found)
       end
 
-      data = invoice.file.open { |file| ExcelImport::SheetView.new(file.path).call }
+      # Laid out as the page it is (merged cells, widths, borders); an uploaded file never changes, so read once.
+      data = Rails.cache.fetch([ "invoices/sheet/v1", invoice.file.blob.checksum ], expires_in: 30.days) do
+        invoice.file.open { |file| ExcelImport::SheetView.new(file.path, layout: true).call }
+      end
       render json: { data: data.merge(filename: invoice.original_filename) }
     rescue ActiveStorage::FileNotFoundError
       render_error("The invoice's Excel file is not stored.", :not_found)

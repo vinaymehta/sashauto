@@ -5,6 +5,7 @@ import type { UploadSheet } from "@/lib/types";
 import { useApi } from "../use-api";
 import { Alert } from "./feedback";
 import { Skeleton } from "./skeleton";
+import { SheetPage } from "./sheet-page";
 import { ViewerWindow } from "./viewer-window";
 
 const ROW_H = 26;
@@ -19,7 +20,7 @@ function columnName(i: number): string {
 
 // In-app Excel viewer, in the same window as the PDF viewer: an upload's original sheet with Excel's column letters and
 // row numbers, opened at `highlight` (Excel row numbers), which are coloured; each has a button with its ship date and Qty
-// to go to it. `url`: another sheet than an upload's (`downloadUrl`: its file, if any), whose `highlight` it may give itself.
+// to go to it. A sheet with its layout (an .xlsx invoice) is drawn as the page it is (SheetPage). `url`: another sheet than an upload's (`downloadUrl`: its file, if any), whose `highlight` it may give itself.
 export function ExcelViewer({ uploadId, url, downloadUrl, title, highlight, onClose }: {
   uploadId?: number; url?: string; downloadUrl?: string; title: string; highlight?: number[]; onClose: () => void;
 }) {
@@ -28,6 +29,7 @@ export function ExcelViewer({ uploadId, url, downloadUrl, title, highlight, onCl
     <ViewerWindow title={title} sizeKey="excel-viewer-size" defaultWidth={1280} downloadUrl={url ? downloadUrl : `/api/uploads/${uploadId}/download`} onClose={onClose}>
       {error ? <div className="p-5"><Alert title="Could not open the file">{error.message}</Alert></div>
         : !data ? <div className="space-y-2 p-5" role="status" aria-label="Opening the file">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
+        : data.data.layout ? <SheetPage sheet={data.data} />
         : <SheetGrid sheet={data.data} highlight={highlight ?? data.data.highlight ?? []} />}
     </ViewerWindow>
   );

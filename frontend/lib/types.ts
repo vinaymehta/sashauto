@@ -923,6 +923,26 @@ export interface UploadSheet {
   header_row: number | null;
   rows: [number, (string | number | null)[]][];
   highlight?: number[]; // rows to colour, when the sheet says (the dispatched orders list)
+  layout?: SheetLayout; // a sheet laid out as a page (an .xlsx invoice): drawn as Excel shows it
+}
+
+// How Excel shows a sheet (ExcelImport::SheetView layout): widths and heights in px, merged cells as [row1, col1, row2,
+// col2] (rows from 1, columns from 0), and each cell's style as an index into `styles` (null: a plain cell).
+export interface SheetLayout {
+  columns: number[];
+  heights: Record<string, number>;
+  default_height: number;
+  hidden_rows: number[];
+  merges: [number, number, number, number][];
+  styles: SheetCellStyle[];
+  cell_styles: Record<string, (number | null)[]>;
+}
+
+// Border sides: [width px, CSS style].
+export interface SheetCellStyle {
+  b?: boolean; i?: boolean; u?: boolean; size?: number; color?: string; fill?: string;
+  h?: "left" | "center" | "right" | "centerContinuous" | "justify"; v?: "top" | "center"; wrap?: boolean;
+  border?: Partial<Record<"l" | "r" | "t" | "b", [number, string]>>;
 }
 
 export interface PartLedgerRow {
