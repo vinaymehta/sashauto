@@ -348,16 +348,21 @@ module Orders
       rows.sort_by { |e| [ e[:firm_date] || Date.new(1900), e[:ship_date] || Date.new(1900), STEP_RANK.fetch(e[:kind], 9), e[:seq] ] }
     end
 
-    # The route of each added row as rows of their own, dated: each invoice its dispatches took (#ship): sent from India (`sent_india`, SASH India invoices and the dispatched orders list) and sent to Deere (`sent_deere`,
-    # SASH Inc invoices). Shown with the order's ship date; not counted in the totals' Qty (#total).
+    # The route of the added rows as rows of their own, dated: each invoice their dispatches took (#ship): sent from India
+    # (`sent_india`, SASH India invoices and the dispatched orders list) and sent to Deere (`sent_deere`, SASH Inc
+    # invoices). One row per invoice: the Qty it sent that day over all the part's orders of a business (the order's
+    # ship date and PO only when it sent one); not counted in the totals' Qty (#total).
     def steps(events)
-      events.select { |e| e[:kind] == :added }.flat_map do |e|
-        base = e.slice(:business, :line, :key, :po_number, :po_line_number, :ship_date, :manual, :seq)
-                .merge(price: nil, file: nil, upload: nil, file_rows: [], moved_in: 0.to_d, moved_dates: [], shipped: 0.to_d)
-        e[:invoices].group_by { |i| [ i[:kind], i[:invoice] ] }.map do |(kind, _), moves|
-          base.merge(kind: kind == "inc" ? :sent_deere : :sent_india, qty: moves.sum(0.to_d) { |m| m[:qty] },
-                     firm_date: moves.filter_map { |m| m[:date] }.min, step: kind == "inc" ? 4 : 2, invoices: moves)
-        end
+      moves = events.select { |e| e[:kind] == :added }.flat_map do |e|
+        e[:invoices].map { |i| i.merge(e.slice(:business, :po_number, :po_line_number, :ship_date, :manual, :seq)) }
+      end
+      moves.group_by { |m| [ m[:business], m[:kind], m[:invoice] ] }.map do |(business, kind, _), list|
+        first = list.min_by { |m| m[:seq] }
+        same = ->(field) { list.map { |m| m[field] }.uniq.one? ? first[field] : nil }
+        { business: business, kind: kind == "inc" ? :sent_deere : :sent_india, step: kind == "inc" ? 4 : 2, seq: first[:seq],
+          po_number: same.(:po_number), po_line_number: same.(:po_line_number), ship_date: same.(:ship_date), manual: list.all? { |m| m[:manual] },
+          qty: list.sum(0.to_d) { |m| m[:qty] }, firm_date: list.filter_map { |m| m[:date] }.min, invoices: list.map { |m| m.slice(:date, :invoice, :kind, :qty, :from_list) },
+          price: nil, file: nil, upload: nil, file_rows: [], moved_in: 0.to_d, moved_dates: [], shipped: 0.to_d }
       end
     end
 

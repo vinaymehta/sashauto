@@ -951,7 +951,7 @@ export interface SheetCellStyle {
 export interface PartLedgerRow {
   kind: "added" | "moved" | "received" | "removed" | "sent_india" | "sent_deere";
   business: string;
-  po_number: string;
+  po_number: string | null; // null: an invoice row over orders of several POs
   po_line_number: string | null;
   ship_date: string | null;
   firm_date: string | null;

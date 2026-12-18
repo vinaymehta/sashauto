@@ -216,7 +216,7 @@ function LedgerRow({ r, columns, onView, onInvoice }: { r: PartLedgerRow; column
       case "business": return <td key={key} className="px-3 py-2 text-ink-muted">{r.business.toUpperCase()}</td>;
       case "date": return <td key={key} className="whitespace-nowrap px-3 py-2">{formatDate(r.firm_date)}</td>;
       case "step": return <td key={key} className="px-3 py-2"><RowDetail r={r} label={kind.label} /></td>;
-      case "ship_date": return <td key={key} className="whitespace-nowrap px-3 py-2" title={`PO ${r.po_number}${r.po_line_number ? ` · line ${r.po_line_number}` : ""}`}>{formatDate(r.ship_date)}</td>;
+      case "ship_date": return <td key={key} className="whitespace-nowrap px-3 py-2" title={r.po_number ? `PO ${r.po_number}${r.po_line_number ? ` · line ${r.po_line_number}` : ""}` : "Several orders on this invoice"}>{formatDate(r.ship_date)}</td>;
       case "qty": return (
         <td key={key} className={`px-3 py-2 text-right tabular ${deere ? "font-semibold" : ""} ${added ? "text-ink" : ""}`}>
           {r.qty === null ? dash : deere ? signed(r.qty) : formatQty(r.qty)}
