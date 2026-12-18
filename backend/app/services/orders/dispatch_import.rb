@@ -208,7 +208,7 @@ module Orders
       same = distinct_orders(lines.where.not(order_type: "Forecast").where(qty: row[:qty]).to_a) if row[:qty]&.positive?
       same = same.select { |line| came_by?(line, row[:invoice_date]) } if same
       return same.first if same&.one?
-      return "#{same.size} orders of this PO + Part have Qty #{row[:qty].to_s('F').sub(/\.0\z/, '')} and none is on #{on}" if same&.many?
+      return "#{same.size} orders of this PO + Part have Quantity #{row[:qty].to_s('F').sub(/\.0\z/, '')} and none is on #{on}" if same&.many?
 
       :none
     end

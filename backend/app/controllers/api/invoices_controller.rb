@@ -15,11 +15,10 @@ module Api
 
     # Invoices page: the uploaded invoices of the view's businesses (or of no one business: lines of both), newest
     # Invoice Date first. `q`: invoice number, file name, or a PO / Part of its lines; `kind`: india / inc; `removed`
-    # "1": the removed ones too.
+    # "1": the removed ones too. `meta.counts`: india / inc invoices found before `kind` (the page's tabs).
     def index
       scope = Invoice.with_attached_file.includes(:uploaded_by, :removed_by).where(business: [ *businesses, nil ])
       scope = scope.active unless params[:removed] == "1"
-      scope = scope.where(kind: params[:kind]) if Invoice::KINDS.include?(params[:kind].to_s)
       if (q = params[:q].to_s.strip.first(100)).present?
         scope = scope.where(<<~SQL, t: "%#{Invoice.sanitize_sql_like(q)}%")
           invoices.invoice_number ILIKE :t OR invoices.original_filename ILIKE :t OR EXISTS (
@@ -28,9 +27,11 @@ module Api
           )
         SQL
       end
+      counts = Invoice::KINDS.index_with(0).merge(scope.reorder(nil).group(:kind).count)
+      scope = scope.where(kind: params[:kind]) if Invoice::KINDS.include?(params[:kind].to_s)
       scope, sort, direction = apply_sort(scope, SORTS, default: "invoice_date", default_direction: :desc)
       invoices, meta = paginate(scope)
-      render json: { data: invoices.map { |i| invoice_json(i) }, meta: meta.merge(sort: sort, direction: direction) }
+      render json: { data: invoices.map { |i| invoice_json(i) }, meta: meta.merge(sort: sort, direction: direction, counts: counts) }
     end
 
     # An invoice to open from its number anywhere (InvoiceNumberLink): by `id`, or by `number` (and `kind`, as a SASH

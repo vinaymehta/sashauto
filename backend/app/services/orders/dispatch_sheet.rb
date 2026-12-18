@@ -7,7 +7,7 @@ module Orders
   #   Orders::DispatchSheet.call(invoice: "EX/26-27/146", part: "AB12345")
   #   # => { filename:, sheet_name:, header_row: 1, rows: [ [ 1, [ "Business", ... ] ], [ 2, [ ... ] ] ], highlight: [ 7, 8 ] }
   class DispatchSheet
-    HEADERS = [ "Business", "Invoice Number", "Invoice Date", "SASH PART", "POnumber", "PO Line", "Type", "Ship Date", "Quantity", "From" ].freeze
+    HEADERS = [ "Business", "Invoice Number", "Invoice Date", "SASH PART", "POnumber", "PO Line", "Type", "Ship Date", "Qty", "From" ].freeze
 
     def self.call(invoice: nil, part: nil)
       new(invoice, part).call

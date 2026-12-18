@@ -19,7 +19,6 @@ import { Button } from "@/components/ui/button";
 import { ColumnsMenu } from "@/components/ui/columns-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Alert, EmptyState } from "@/components/ui/feedback";
-import { Select } from "@/components/ui/field";
 import { ListToolbar } from "@/components/ui/list-toolbar";
 import { PageHeader, Panel } from "@/components/ui/panel";
 import { PdfViewer } from "@/components/ui/pdf-viewer";
@@ -28,6 +27,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import { Skeleton, TableSkeleton } from "@/components/ui/skeleton";
 import { SortTh } from "@/components/ui/sort-header";
 import { Pagination, Table, Td, Th } from "@/components/ui/table";
+import { Tabs } from "@/components/ui/tabs";
 
 const dash = <span className="text-neutral-300">—</span>;
 
@@ -73,12 +73,14 @@ export default function InvoicesPage() {
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
   const showRemoved = list.filters.removed === "1";
+  // Tabs: SASH India invoices (the default) and SASH Inc invoices.
+  const kind: "india" | "inc" = list.filters.kind === "inc" ? "inc" : "india";
   const { data, error, loading, reload } = useApi<InvoicesPage>("/api/invoices", {
-    q, kind: list.filters.kind, removed: list.filters.removed, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage,
+    q, kind, removed: list.filters.removed, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage,
   });
   const sortProps = { sort: list.sort, direction: list.direction, onSort: list.toggleSort };
   const columns = useTableColumns("invoices", INVOICE_COLUMNS);
-  const filtered = q !== "" || !!list.filters.kind || showRemoved;
+  const filtered = q !== "" || showRemoved;
   const [uploading, setUploading] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [viewing, setViewing] = useState<InvoiceListRow | null>(null);
@@ -113,15 +115,16 @@ export default function InvoicesPage() {
                     {uploader && <Button variant="primary" onClick={() => setUploading(true)}><TruckIcon size={15} />Upload invoice</Button>}
                   </div>} />
       {uploading && <InvoiceUploadPanel onClose={() => setUploading(false)} onSaved={reload} />}
+      <div className="mb-5 flex items-center border-b border-line">
+        <Tabs active={kind} onChange={(k) => list.setFilter("kind", k)} tabs={[
+          { key: "india" as const, label: "SASH India", count: data?.meta.counts.india ?? null },
+          { key: "inc" as const, label: "SASH Inc", count: data?.meta.counts.inc ?? null },
+        ]} />
+      </div>
       <Panel flush>
         <ListToolbar summary={data ? `${formatCount(data.meta.total)} invoice${data.meta.total === 1 ? "" : "s"}` : ""}>
           <SearchInput label="Search invoices" placeholder="Search invoice no., file, PO or part" value={search}
                        onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full sm:w-72" />
-          <Select aria-label="Type" value={list.filters.kind ?? ""} onChange={(e) => list.setFilter("kind", e.target.value)} className="h-9 w-40 text-sm">
-            <option value="">All types</option>
-            <option value="india">SASH India</option>
-            <option value="inc">SASH Inc</option>
-          </Select>
           <label className="flex items-center gap-2 text-sm text-ink-muted">
             <input type="checkbox" checked={showRemoved} onChange={(e) => list.setFilter("removed", e.target.checked ? "1" : "")}
                    className="h-4 w-4 accent-[var(--color-accent)]" />
@@ -134,7 +137,7 @@ export default function InvoicesPage() {
         ) : loading && !data ? (
           <TableSkeleton rows={8} columns={8} />
         ) : data && data.data.length === 0 ? (
-          <EmptyState title={filtered ? "No invoices match" : "No invoices yet"}
+          <EmptyState title={filtered ? "No invoices match" : `No ${kind === "india" ? "SASH India" : "SASH Inc"} invoices yet`}
                       description={filtered ? "Try a different search or filter." : "Upload SASH India and SASH Inc invoices from Orders → Actions → Upload invoice."} />
         ) : data && (<>
           <Table minWidth="min-w-[1080px]" stickyHeader>

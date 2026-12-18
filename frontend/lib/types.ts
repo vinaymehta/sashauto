@@ -1363,7 +1363,7 @@ export interface InvoiceListRow {
 
 export interface InvoicesPage {
   data: InvoiceListRow[];
-  meta: PageMeta & { sort: string; direction: "asc" | "desc" };
+  meta: PageMeta & { sort: string; direction: "asc" | "desc"; counts: Record<"india" | "inc", number> }; // counts: per tab
 }
 
 // One invoice opened on the Invoices page: each line (PO, Part, Qty) with the order rows its Qty went to and the Qty no

@@ -195,7 +195,7 @@ module VendorOrders
 
     COLUMNS = [
       [ "SASH Part No.", 78, :left ], [ "Vendor Part No.", 78, :left ], [ "Item Description", 0, :left ],
-      [ "Quantity", 52, :right ], [ "UOM", 52, :center ], [ "Unit Cost", 62, :right ], [ "Line Total", 70, :right ]
+      [ "Qty", 40, :right ], [ "UOM", 52, :center ], [ "Unit Cost", 62, :right ], [ "Line Total", 70, :right ]
     ].freeze
 
     def column_widths(pdf)
