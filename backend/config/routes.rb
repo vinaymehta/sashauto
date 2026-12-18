@@ -69,6 +69,7 @@ Rails.application.routes.draw do
     resources :invoices, only: %i[index show create destroy] do
       post :preview, on: :collection
       get :download, on: :member
+      get :sheet, on: :member
     end
     resources :manual_orders, only: %i[show create update destroy] do
       get :fields, on: :collection

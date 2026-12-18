@@ -19,6 +19,7 @@ import { Select } from "@/components/ui/field";
 import { ListToolbar } from "@/components/ui/list-toolbar";
 import { PageHeader, Panel } from "@/components/ui/panel";
 import { PdfViewer } from "@/components/ui/pdf-viewer";
+import { ExcelViewer } from "@/components/ui/excel-viewer";
 import { SearchInput } from "@/components/ui/search-input";
 import { Skeleton, TableSkeleton } from "@/components/ui/skeleton";
 import { SortTh } from "@/components/ui/sort-header";
@@ -139,7 +140,11 @@ export default function InvoicesPage() {
           <Pagination meta={data.meta} onPage={list.setPage} onPerPage={list.setPerPage} noun="invoices" />
         </>)}
       </Panel>
-      {viewing?.file_id != null && (
+      {viewing?.file_id != null && !/\.pdf$/i.test(viewing.original_filename) && (
+        <ExcelViewer url={`/api/invoices/${viewing.file_id}/sheet`} downloadUrl={`/api/invoices/${viewing.file_id}/download`}
+                     title={`${viewing.invoice_number} · ${viewing.original_filename}`} onClose={() => setViewing(null)} />
+      )}
+      {viewing?.file_id != null && /\.pdf$/i.test(viewing.original_filename) && (
         <PdfViewer url={`/api/invoices/${viewing.file_id}/download?inline=1`} downloadUrl={`/api/invoices/${viewing.file_id}/download`}
                    title={`${viewing.invoice_number} · ${viewing.original_filename}`} onClose={() => setViewing(null)} />
       )}
@@ -210,10 +215,9 @@ function Row({ row, open, showRemoved, admin, onToggle, onView, onRemove }: {
   );
 }
 
-// The invoice's file: a PDF opens in the viewer, an .xlsx downloads; grey when the file is not stored.
+// The invoice's file: a PDF opens in the PDF viewer, an .xlsx in the Excel viewer; grey when the file is not stored.
 function FileCell({ row, onView }: { row: InvoiceListRow; onView: () => void }) {
   const extension = row.original_filename.split(".").pop()?.toUpperCase() ?? "";
-  const pdf = extension === "PDF";
   const tag = (
     <span className="ml-1.5 shrink-0 rounded border border-neutral-200 bg-white px-1.5 py-px text-2xs font-semibold text-ink-muted">{extension}</span>
   );
@@ -221,9 +225,6 @@ function FileCell({ row, onView }: { row: InvoiceListRow; onView: () => void }) 
   const link = "flex max-w-full items-center font-medium text-violet-700 hover:text-violet-900 hover:underline";
   if (row.file_id === null) {
     return <span className="flex max-w-full items-center text-ink-faint" title="This invoice's file is not stored in the app.">{name}{tag}</span>;
-  }
-  if (!pdf) {
-    return <a href={`/api/invoices/${row.file_id}/download`} download title={`Download ${row.original_filename}`} className={link}>{name}{tag}</a>;
   }
   return <button type="button" onClick={onView} title={`Open ${row.original_filename}`} className={link}>{name}{tag}</button>;
 }

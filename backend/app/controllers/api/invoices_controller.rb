@@ -10,7 +10,7 @@ module Api
     SORTS = { "invoice_date" => "invoices.invoice_date", "invoice_number" => "invoices.invoice_number",
               "total_qty" => "invoices.total_qty", "created_at" => "invoices.created_at" }.freeze
 
-    before_action :require_uploader, except: %i[index show download]
+    before_action :require_uploader, except: %i[index show download sheet]
     before_action :refuse_warehouse_manager, only: :destroy
 
     # Invoices page: the uploaded invoices of the view's businesses (or of no one business: lines of both), newest
@@ -76,6 +76,21 @@ module Api
       invoice.update!(removed_at: Time.current, removed_by: current_user)
       audit("invoice.removed", subject: invoice, kind: invoice.kind, invoice_number: invoice.invoice_number)
       head :no_content
+    end
+
+    # An .xlsx invoice's first sheet as it is, for the in-app Excel viewer (a PDF opens in the PDF viewer).
+    def sheet
+      invoice = Invoice.find(params[:id])
+      unless invoice.file.attached? && File.extname(invoice.original_filename.to_s).casecmp?(".xlsx")
+        return render_error("The invoice's Excel file is not stored.", :not_found)
+      end
+
+      data = invoice.file.open { |file| ExcelImport::SheetView.new(file.path).call }
+      render json: { data: data.merge(filename: invoice.original_filename) }
+    rescue ActiveStorage::FileNotFoundError
+      render_error("The invoice's Excel file is not stored.", :not_found)
+    rescue ExcelImport::InvalidWorkbook => e
+      render_error(e.message, :unprocessable_content)
     end
 
     def download

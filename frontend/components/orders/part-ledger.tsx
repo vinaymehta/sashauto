@@ -23,8 +23,8 @@ function KindTag({ kind }: { kind: Invoice["kind"] }) {
     : <span title="SASH India invoice: sent from India" className="mr-1 rounded bg-amber-100 px-1 text-2xs font-semibold text-amber-800">India</span>;
 }
 
-// An invoice with its India / Inc tag and Qty; one uploaded with its file opens in the PDF window (a file that is not a
-// PDF downloads), one from the dispatched orders list opens that list at its rows.
+// An invoice with its India / Inc tag and Qty; one uploaded with its file opens in the PDF window (an .xlsx in the Excel
+// viewer), one from the dispatched orders list opens that list at its rows.
 function InvoiceLink({ i, onOpen }: { i: Invoice; onOpen: (i: Invoice) => void }) {
   const text = `${i.invoice} (${formatQty(i.qty)})`;
   const link = "font-medium text-violet-700 hover:text-violet-900 hover:underline";
@@ -32,8 +32,6 @@ function InvoiceLink({ i, onOpen }: { i: Invoice; onOpen: (i: Invoice) => void }
     ? <button type="button" onClick={() => onOpen(i)} title="Open the dispatched orders list at this invoice (made from the app's data)" className={link}>{text}</button>
     : i.file_id === null
     ? <span title="This invoice's file is not uploaded in the app.">{text}</span>
-    : !/\.pdf$/i.test(i.file_name ?? "")
-    ? <a href={`/api/invoices/${i.file_id}/download`} download title={`Download ${i.file_name}`} className={link}>{text}</a>
     : <button type="button" onClick={() => onOpen(i)} title={`Open ${i.file_name}`} className={link}>{text}</button>;
   return <span className="whitespace-nowrap"><KindTag kind={i.kind} />{body}</span>;
 }
@@ -142,7 +140,11 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
         <ExcelViewer url={`/api/order_deliveries/dispatch_sheet?${new URLSearchParams({ invoice: invoice.invoice, part })}`}
                      title={`${invoice.invoice} · Dispatched orders list (made from the app's data)`} onClose={() => setInvoice(null)} />
       )}
-      {invoice?.file_id != null && (
+      {invoice?.file_id != null && !/\.pdf$/i.test(invoice.file_name ?? "") && (
+        <ExcelViewer url={`/api/invoices/${invoice.file_id}/sheet`} downloadUrl={`/api/invoices/${invoice.file_id}/download`}
+                     title={`${invoice.invoice} · ${invoice.file_name}`} onClose={() => setInvoice(null)} />
+      )}
+      {invoice?.file_id != null && /\.pdf$/i.test(invoice.file_name ?? "") && (
         <PdfViewer url={`/api/invoices/${invoice.file_id}/download?inline=1`} downloadUrl={`/api/invoices/${invoice.file_id}/download`}
                    title={`${invoice.invoice} · ${invoice.file_name}`} onClose={() => setInvoice(null)} />
       )}
