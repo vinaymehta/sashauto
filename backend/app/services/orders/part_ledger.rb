@@ -13,6 +13,8 @@ module Orders
   # A manual order is added once. Dispatches (SASH India invoices and the dispatched orders list, as Dispatched counts
   # them; SASH Inc invoices for a line with neither) go to the line's added Qty first in, first out (Qty moved in from
   # another ship date was added before: it takes none).
+  # Each invoice of an order's route is a row of its own too (#steps): sent from India (each SASH India invoice) and sent
+  # to Deere (each SASH Inc invoice); received by Deere stays Deere's own row (a drop in its file). Rows go by date (#by_date).
   #
   #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp])
   #   Orders::PartLedger.call(part: "AB12345", businesses: %w[dtp], upload: batch) # up to an earlier version
@@ -47,8 +49,8 @@ module Orders
 
       events = file_events + manual_events
       ship(events)
-      events.sort_by! { |e| [ e[:firm_date] || Date.new(1900), e[:seq] ] }
-      { rows: events.map { |e| serialize(e) }, total: total(events), latest_files: latest_files, multiple_businesses: businesses.size > 1 }
+      rows = by_date(events + steps(events))
+      { rows: rows.map { |e| serialize(e) }, total: total(events), latest_files: latest_files, multiple_businesses: businesses.size > 1 }
     end
 
     private
@@ -115,7 +117,7 @@ module Orders
 
     def manual_events
       @manual.map do |m|
-        { kind: :added, qty: m.qty.to_d, business: m.business, line: [ m.business, "manual", m.id ], po_number: m.po_number,
+        { kind: :added, qty: m.qty.to_d, business: m.business, line: [ m.business, "manual", m.id ], key: VendorOrderPlacement.order_key(m), po_number: m.po_number,
           po_line_number: m.po_line_number, ship_date: m.ship_date, firm_date: m.created_at.in_time_zone(AppConfig.ageing_time_zone).to_date,
           price: unit_price(m), file: nil, upload: nil, file_rows: [], manual: true, moved_in: 0.to_d, moved_dates: [], seq: 1_000_000 + m.id }
       end
@@ -190,7 +192,7 @@ module Orders
     end
 
     def line_event(kind, qty, key, row, listed, upload, date, line)
-      { kind: kind, qty: qty, business: line[0], line: line, po_number: line[1], po_line_number: line[2],
+      { kind: kind, qty: qty, business: line[0], line: line, key: key, po_number: line[1], po_line_number: line[2],
         ship_date: row.ship_date, firm_date: UploadBatch.completed_day(upload.id) || date, price: unit_price(row),
         file: date, upload: upload, file_rows: Array(listed).select { |r| VendorOrderPlacement.order_key(r) == key }.map(&:source_row_number).sort,
         manual: false, moved_in: 0.to_d, moved_dates: [] }
@@ -337,6 +339,28 @@ module Orders
       end
     end
 
+    # Route order of the rows of one day.
+    STEP_RANK = { added: 0, sent_india: 1, sent_deere: 2, received: 3, moved: 4, removed: 5 }.freeze
+
+    # The rows by date (the Date column), oldest first; on one day by ship date, then route order: ordered by Deere,
+    # sent from India, sent to Deere, received by Deere, moved or removed.
+    def by_date(rows)
+      rows.sort_by { |e| [ e[:firm_date] || Date.new(1900), e[:ship_date] || Date.new(1900), STEP_RANK.fetch(e[:kind], 9), e[:seq] ] }
+    end
+
+    # The route of each added row as rows of their own, dated: each invoice its dispatches took (#ship): sent from India (`sent_india`, SASH India invoices and the dispatched orders list) and sent to Deere (`sent_deere`,
+    # SASH Inc invoices). Shown with the order's ship date; not counted in the totals' Qty (#total).
+    def steps(events)
+      events.select { |e| e[:kind] == :added }.flat_map do |e|
+        base = e.slice(:business, :line, :key, :po_number, :po_line_number, :ship_date, :manual, :seq)
+                .merge(price: nil, file: nil, upload: nil, file_rows: [], moved_in: 0.to_d, moved_dates: [], shipped: 0.to_d)
+        e[:invoices].group_by { |i| [ i[:kind], i[:invoice] ] }.map do |(kind, _), moves|
+          base.merge(kind: kind == "inc" ? :sent_deere : :sent_india, qty: moves.sum(0.to_d) { |m| m[:qty] },
+                     firm_date: moves.filter_map { |m| m[:date] }.min, step: kind == "inc" ? 4 : 2, invoices: moves)
+        end
+      end
+    end
+
     # SASH Inc invoices of a line in date order ({ date:, invoice:, kind:, qty: }).
     def inc_moves(line)
       allocations.select { |key, kind, *| kind == "inc" && @line_of_key[key] == line }
@@ -346,24 +370,26 @@ module Orders
     def serialize(e)
       { kind: e[:kind].to_s, business: e[:business], po_number: e[:po_number], po_line_number: e[:manual] ? nil : e[:po_line_number],
         ship_date: e[:ship_date], firm_date: e[:firm_date], price: e[:price]&.to_s("F"),
-        qty: Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: balance(e) && Serializers.qty(balance(e)),
+        qty: e[:qty] && Serializers.qty(e[:qty]), shipped: Serializers.qty(e[:shipped]), balance: balance(e) && Serializers.qty(balance(e)),
         moved_in: Serializers.qty(e[:moved_in]), moved_dates: e[:moved_dates],
         receipt: e[:receipt] && { qty: Serializers.qty(e[:receipt][:qty]), date: e[:receipt][:date] }, by_invoices: !!e[:by_invoices],
-        # One entry per invoice (several moves of one invoice, e.g. its rows on the dispatched orders list, added up), with
-        # its uploaded file to open (file_id nil: not uploaded, or uploaded without its file).
-        invoices: invoice_list(e[:invoices]),
+        invoices: %w[india inc].flat_map { |kind| invoice_list(e[:invoices], kind).map { |i| i.merge(kind: kind) } },
         file_date: e[:file], **file_ref(e[:upload]), file_rows: e[:file_rows], manual: e[:manual] }
     end
 
-    # One entry per invoice (several moves of one invoice, e.g. its rows on the dispatched orders list, added up): its kind
-    # ("india" / "inc"), date, Qty and uploaded file to open (file_id nil: not uploaded, or uploaded without its file);
-    # `from_list`: an India invoice from the dispatched orders list (opens the list made again, Orders::DispatchSheet).
-    def invoice_list(moves)
-      moves.group_by { |i| [ i[:kind], i[:invoice] ] }.map do |(kind, number), list|
+    # One entry per invoice of a kind ("india" / "inc"; several moves of one invoice, e.g. its rows on the dispatched
+    # orders list, added up): its date, Qty and uploaded file to open (file_id nil: not uploaded, or uploaded without its
+    # file); `from_list`: an India invoice from the dispatched orders list (opens the list made again, Orders::DispatchSheet).
+    def invoice_list(moves, kind)
+      moves.select { |i| i[:kind] == kind }.group_by { |i| i[:invoice] }.map do |number, list|
         file = invoice_files[[ kind, number ]]
-        { invoice: number, kind: kind, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }),
+        { invoice: number, date: list.filter_map { |i| i[:date] }.min, qty: Serializers.qty(list.sum(0.to_d) { |i| i[:qty] }),
           file_id: file&.first, file_name: file&.last, from_list: list.any? { |i| i[:from_list] } }
       end.sort_by { |i| [ i[:date] || Date.new(1900), i[:invoice].to_s ] }
+    end
+
+    def kind_qty(moves, kind)
+      moves.select { |i| i[:kind] == kind }.sum(0.to_d) { |i| i[:qty] }
     end
 
     # [kind, invoice number] => [id, file name] of the active uploaded invoices with their file stored.
@@ -389,7 +415,8 @@ module Orders
 
     # Totals of the history against the Product summary's Total ordered and Dispatched (the current order data).
     # A charge (freight, Product.charge_parts) has no pieces in the Product summary: nothing to check against (`charge`).
-    # Received lines are delivered Qty, still ordered: not in Qty (`received` instead).
+    # Received lines are delivered Qty, still ordered: not in Qty (`received` instead). `india` / `inc`: Qty sent from
+    # India and sent to Deere on the rows' invoices.
     def total(events)
       qty = events.reject { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }
       shipped = events.sum(0.to_d) { |e| e[:shipped] }
@@ -399,14 +426,21 @@ module Orders
         ordered: Serializers.qty(app[:ordered]), dispatched: Serializers.qty(app[:dispatched]),
         removed: Serializers.qty(-events.select { |e| e[:kind] == :removed }.sum(0.to_d) { |e| e[:qty] }),
         received: Serializers.qty(-events.select { |e| e[:kind] == :received }.sum(0.to_d) { |e| e[:qty] }),
+        india: Serializers.qty(events.sum(0.to_d) { |e| kind_qty(e[:invoices], "india") }),
+        inc: Serializers.qty(events.sum(0.to_d) { |e| kind_qty(e[:invoices], "inc") }),
         charge: charge, matches: !charge && qty == app[:ordered] && shipped == app[:dispatched] }
     end
 
     def summary_totals
-      batches = @upload ? [ @upload ] : businesses.filter_map { |b| UploadBatch.latest_completed(b) }
+      batches = summary_batches
       load_combined_orders(Orders::Combiner.for_batches(batches.map(&:id)))
       lines = summary_lines(dataset(batches, kept: true).where(part_number: @part).to_a).reject { |l| l[:charge] }
       { ordered: lines.sum(0.to_d) { |l| l[:ordered] }, dispatched: lines.sum(0.to_d) { |l| l[:shipped] } }
+    end
+
+    # The uploads the Product summary reads: the earlier one shown, else each business's latest.
+    def summary_batches
+      @summary_batches ||= @upload ? [ @upload ] : businesses.filter_map { |b| UploadBatch.latest_completed(b) }
     end
 
     # Each business's latest file: its date, the part's rows with Qty and their open Qty.

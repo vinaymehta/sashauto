@@ -172,7 +172,7 @@ module ManualOrders
       end
       if below_moq?(@order.qty)
         warnings << { code: "below_moq",
-                      message: "Qty #{Serializers.qty(@order.qty)} is below the MOQ of #{Serializers.qty(set_moq)}#{product.pack_size > 1 ? " sets" : ""} " \
+                      message: "Quantity #{Serializers.qty(@order.qty)} is below the MOQ of #{Serializers.qty(set_moq)}#{product.pack_size > 1 ? " sets" : ""} " \
                                "for Part Number #{@order.part_number}." }
       end
       warnings

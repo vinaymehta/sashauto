@@ -3,7 +3,7 @@
 import { can } from "@/lib/permissions";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { createContext, memo, Suspense, useCallback, useContext, useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
+import { createContext, Fragment, memo, Suspense, useCallback, useContext, useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
 import { canPlaceOrder, type Dashboard, type InvoiceKind, type OrderRow, type OrdersPage, type OrdersSummary, type Role, type ShipToAlerts, type UploadChoice, type UploadDetail } from "@/lib/types";
 import { formatCount, formatDate, formatQty } from "@/lib/format";
 import { AlertIcon, ArrowUpDownIcon, CalendarIcon, CheckIcon, DownloadIcon, FileIcon, HistoryIcon, MapPinIcon, TableIcon, TruckIcon } from "@/components/icons";
@@ -16,11 +16,13 @@ import { InvoiceUploadPanel } from "@/components/orders/invoice-upload-panel";
 import { DispatchImportPanel } from "@/components/orders/dispatch-import-panel";
 import { OrderActions, UploadPicker } from "@/components/orders/orders-menu";
 import { ColumnsMenu } from "@/components/ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { ExportButton, fetchAllRows } from "@/components/ui/export-button";
 import { QtyChangeTip } from "@/components/orders/qty-change-tip";
 import { DeliveryCell } from "@/components/orders/delivery-cell";
 import { OpenOrderContext, OrderDetailsLink } from "@/components/orders/order-details-modal";
 import { RelatedLink } from "@/components/orders/related-popover";
+import { InvoiceNumberLink } from "@/components/invoices/invoice-number-link";
 import { Kpi } from "@/components/upload-summary";
 import { BUSINESS_LABEL, getBusiness } from "@/lib/business";
 import { useSession } from "@/components/session";
@@ -125,7 +127,7 @@ const typedColumns = (uploadId?: number): Record<string, Omit<Column, "key" | "l
         <OrderDetailsLink row={r} />
         {/* On every row of a combined order. */}
         {r.member_of && (
-          <span title={`Combined from ${r.member_of.count} orders (total Qty ${formatQty(r.member_of.total)}) — see Order details`}
+          <span title={`Combined from ${r.member_of.count} orders (total Quantity ${formatQty(r.member_of.total)}) — see Order details`}
                 className="inline-flex items-center whitespace-nowrap rounded border border-tint-violet-ink/25 bg-tint-violet px-2 py-0.5 text-xs font-medium text-tint-violet-ink">
             Combined · {r.member_of.count}
           </span>
@@ -159,22 +161,38 @@ const typedColumns = (uploadId?: number): Record<string, Omit<Column, "key" | "l
   last_receipt_qty: { align: "right", render: (r) => qty(r.last_receipt_qty) },
 });
 
+// SASH India / SASH Inc invoice numbers of a row, each opening the invoice in a window (by its id when the row's
+// uploaded invoices have it, else by number: e.g. one only on the dispatched orders list).
+function InvoiceLinks({ numbers, kind, row }: { numbers: string[]; kind: InvoiceKind; row: OrderRow }) {
+  const ids = new Map((row.invoice_moves ?? []).filter((m) => m.kind === kind).map((m) => [m.invoice_number, m.invoice_id]));
+  return [...new Set(numbers)].map((n, i) => (
+    <Fragment key={n}>
+      {i > 0 && ", "}
+      <InvoiceNumberLink number={n} id={ids.get(n)} kind={kind} part={row.part_number} />
+    </Fragment>
+  ));
+}
+
 // The invoices' Qty columns (Columns; not shown until chosen), from the uploaded SASH India / SASH Inc invoices. Order
 // Qty is the Qty when dispatched (Deere's later Qty is only what is still open); a row without invoices shows its Qty.
 const invoiceTitle = (r: OrderRow, kind: InvoiceKind) => (r.invoice_moves ?? []).filter((m) => m.kind === kind)
-  .map((m) => `${m.invoice_number} (${formatDate(m.invoice_date)}): Qty ${formatQty(m.qty)}`).join("\n") || undefined;
+  .map((m) => `${m.invoice_number} (${formatDate(m.invoice_date)}): Quantity ${formatQty(m.qty)}`).join("\n") || undefined;
 const INVOICE_COLUMNS: Column[] = [
   { key: "file", label: "File", sortable: false, render: (r) => <FileCell row={r} /> },
-  { key: "order_qty", label: "Order Qty", align: "right", sortable: false, render: (r) => <span className="inline-flex items-center gap-0.5">{qty(r.order_qty ?? r.qty)}<QtyChangeTip change={r.qty_change} field="ordered" /></span> },
-  { key: "shipped_qty", label: "Shipped Qty", align: "right", sortable: false,
+  { key: "order_qty", label: "Order Quantity", align: "right", sortable: false, render: (r) => <span className="inline-flex items-center gap-0.5">{qty(r.order_qty ?? r.qty)}<QtyChangeTip change={r.qty_change} field="ordered" /></span> },
+  { key: "shipped_qty", label: "Shipped Quantity", align: "right", sortable: false,
     render: (r) => <span className="inline-flex items-center gap-0.5"><span title={invoiceTitle(r, "india")}>{qty(r.shipped_qty ?? null)}</span><QtyChangeTip change={r.qty_change} field="dispatched" /></span> },
-  { key: "balance_qty", label: "Balance Qty", align: "right", sortable: false, render: (r) => qty(r.balance_qty ?? r.qty) },
-  { key: "outbound_qty", label: "Outbound Qty", align: "right", sortable: false,
+  { key: "balance_qty", label: "Balance Quantity", align: "right", sortable: false, render: (r) => qty(r.balance_qty ?? r.qty) },
+  { key: "outbound_qty", label: "Outbound Quantity", align: "right", sortable: false,
     render: (r) => <span title={invoiceTitle(r, "inc")}>{qty(r.outbound_qty ?? null)}</span> },
   { key: "sash_inc_invoice", label: "SASH Inc Invoice", sortable: false,
     render: (r) => {
       const inc = (r.invoice_moves ?? []).filter((m) => m.kind === "inc");
-      return inc.length ? <span className="block max-w-40 truncate whitespace-nowrap tabular" title={invoiceTitle(r, "inc")}>{inc[inc.length - 1]!.invoice_number}</span> : dash;
+      return inc.length ? (
+        <span className="block max-w-40 truncate whitespace-nowrap tabular" title={invoiceTitle(r, "inc")}>
+          <InvoiceLinks numbers={[inc[inc.length - 1]!.invoice_number]} kind="inc" row={r} />
+        </span>
+      ) : dash;
     } },
 ];
 
@@ -195,6 +213,9 @@ function buildColumns(columns: { key: string; label: string }[], uploadId?: numb
       key, label, align: numeric ? "right" : "left",
       render: (r) => <span className={numeric ? "block max-w-72 truncate" : WRAP} title={String(r.source_data?.[label] ?? "")}>{cell(r.source_data?.[label])}</span>,
     };
+    // Deere's "Qty" headers are shown as "Quantity" (Qty → Quantity, Previous Qty → Previous Quantity, …); `label` still
+    // names the file column to read.
+    if (/\bQty\b/.test(label)) column.header = label.replace(/\bQty\b/g, "Quantity");
     // "Price per piece" (Unit Price ÷ 100) just before the file's Unit Price.
     if (label === "Unit Price") {
       return [{ key: "price_per_piece", label: "Price per piece", header: "Price per piece", align: "right", sortable: false, render: pricePerPiece },
@@ -286,7 +307,9 @@ const OrderTr = memo(function OrderTr({ row, columns, open, today, role, onChang
         // sent in parts.
         <Td key={c} className="tabular">
           {row.dispatch_invoice
-            ? <span className="block max-w-40 truncate whitespace-nowrap" title={(row.dispatch_invoices ?? []).length > 1 ? `Sent in parts:\n${row.dispatch_invoices!.join("\n")}` : row.dispatch_invoice}>{row.dispatch_invoice}</span>
+            ? <span className="block max-w-40 truncate whitespace-nowrap" title={(row.dispatch_invoices ?? []).length > 1 ? `Sent in parts:\n${row.dispatch_invoices!.join("\n")}` : row.dispatch_invoice}>
+                <InvoiceLinks numbers={row.dispatch_invoice.split(", ")} kind="india" row={row} />
+              </span>
             : <span className="text-neutral-300">—</span>}
         </Td>
       ) : (
@@ -373,7 +396,7 @@ function OrdersView() {
     { section: "Dates", key: "ship_date", label: "Ship date", type: "date-range", options: [] },
     { section: "Dates", key: "firm_date", label: "Effective firm date", type: "date-range", options: [] },
     { ...AGE_FILTER, section: "Dates" },
-    { section: "Purchasing", key: "po", label: "Vendor PO", options: [{ value: "none", label: "No PO yet" }, { value: "generated", label: "PO generated" }, { value: "placed", label: "Order placed" }, { value: "no_qty", label: "Nothing to order (no Qty, or dispatched)" }] },
+    { section: "Purchasing", key: "po", label: "Vendor PO", options: [{ value: "none", label: "No PO yet" }, { value: "generated", label: "PO generated" }, { value: "placed", label: "Order placed" }, { value: "no_qty", label: "Nothing to order (no Quantity, or dispatched)" }] },
     { section: "Purchasing", key: "vendor", label: "Vendor", options: (facets?.vendors ?? []).map((v) => ({ value: String(v.id), label: v.name })) },
     { section: "Purchasing", key: "moq", label: "MOQ", options: [{ value: "below", label: "Below MOQ" }, { value: "reached", label: "Reached MOQ" }] },
     { section: "Purchasing", key: "combined", label: "Combined", options: [{ value: "yes", label: "Combined orders" }, { value: "no", label: "Not combined" }] },
@@ -593,7 +616,7 @@ function OrdersView() {
           <Kpi label="Open orders" value={formatCount(summary.data.open)} hint="Firm and Order, not yet delivered to Deere" icon={<TableIcon size={16} />}
                tint="violet" onClick={() => { setTab("orders"); list.clearFilters(); list.setFilter("type", "Firm,Order"); }} />
           <Kpi label="PO to generate" value={formatCount(summary.data.po_pending)}
-               hint={`Open orders with a Qty and no vendor PO yet · ${formatCount(summary.data.po_generated)} with a PO · ${formatCount(summary.data.no_qty)} with nothing to order`}
+               hint={`Open orders with a Quantity and no vendor PO yet · ${formatCount(summary.data.po_generated)} with a PO · ${formatCount(summary.data.no_qty)} with nothing to order`}
                icon={<FileIcon size={16} />} tint="amber"
                onClick={() => { setTab("orders"); list.clearFilters(); list.setFilter("type", "Firm,Order"); list.setFilter("po", "none"); }} />
           <Kpi label="Below MOQ" value={formatCount(summary.data.below_moq)} hint="Parts whose balance to order (Firm less PO issued) is below the MOQ" icon={<AlertIcon size={16} />}
@@ -729,9 +752,22 @@ function OrdersView() {
   );
 }
 
+// The columns of the Different Ship To list (Columns chooses and orders them per user).
+const SHIP_TO_COLUMNS: ColumnDef[] = [
+  { key: "business", label: "Business" },
+  { key: "po_number", label: "PO Number" },
+  { key: "po_line_number", label: "PO Line" },
+  { key: "part_number", label: "Part Number" },
+  { key: "description", label: "Part Description" },
+  { key: "order_type", label: "Type" },
+  { key: "ship_date", label: "Ship Date" },
+  { key: "qty", label: "Quantity", align: "right" },
+  { key: "ship_to", label: "Ship To" },
+];
+
 // Different Ship To: the alert email's list (rows of the latest file going to another address than the default Ship To)
-// with the part's description, and Export as .xlsx (the same list; the link carries the business, as a download
-// sends no X-Business header).
+// with the part's description (Part Number opens the Product summary), Columns / Arrange, and Export as .xlsx (the same
+// list; the link carries the business, as a download sends no X-Business header).
 function ShipToSheet({ open, onClose, data, business }: { open: boolean; onClose: () => void; data: ShipToAlerts; business: string }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<string>("ship_date");
@@ -766,6 +802,9 @@ function ShipToSheet({ open, onClose, data, business }: { open: boolean; onClose
   }, [rows, sort, direction]);
 
   const several = data.files.length > 1;
+  // Business only when the list has rows of more than one business.
+  const shipToColumns = useMemo(() => SHIP_TO_COLUMNS.filter((c) => several || c.key !== "business"), [several]);
+  const columns = useTableColumns("orders_ship_to", shipToColumns);
   const href = `/api/orders/ship_to_alerts?${new URLSearchParams({ export: "xlsx", business })}`;
   return (
     <Sheet open={open} onClose={onClose} wide icon={<MapPinIcon size={16} />} title="Different Ship To"
@@ -778,6 +817,7 @@ function ShipToSheet({ open, onClose, data, business }: { open: boolean; onClose
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="min-w-48 flex-1"><SearchInput value={query} onSearch={setQuery} label="Search the Different Ship To rows" placeholder="Search PO, part, description, Ship To" /></div>
+          <ColumnsMenu {...columns.menu} />
           <a href={href} download
              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium text-ink transition-colors hover:border-neutral-400 hover:bg-subtle">
             <DownloadIcon size={15} className="text-ink-muted" />Export
@@ -790,29 +830,28 @@ function ShipToSheet({ open, onClose, data, business }: { open: boolean; onClose
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-neutral-50 text-left text-2xs font-semibold uppercase tracking-wider text-ink-faint">
-                  {several && <SortTh label="Business" sortKey="business" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />}
-                  <SortTh label="PO Number" sortKey="po_number" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="PO Line" sortKey="po_line_number" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Part Number" sortKey="part_number" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Part Description" sortKey="description" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Type" sortKey="order_type" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Ship Date" sortKey="ship_date" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Qty" sortKey="qty" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 text-right font-semibold" />
-                  <SortTh label="Ship To" sortKey="ship_to" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
+                  {columns.shown.map((c) => columns.head(c, (
+                    <SortTh key={c.key} label={c.label} sortKey={c.key} align={c.align} sort={sort} direction={direction} onSort={toggleSort}
+                            className={`px-3 py-2 font-semibold ${c.align === "right" ? "text-right" : ""}`} />
+                  )))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {sortedRows.map((r, i) => (
                   <tr key={`${r.business}|${r.po_number}|${r.po_line_number}|${r.part_number}|${r.order_type}|${r.ship_date}|${i}`} className="hover:bg-neutral-50">
-                    {several && <td className="px-3 py-2 uppercase text-ink-muted">{r.business}</td>}
-                    <td className="px-3 py-2 tabular text-ink">{r.po_number}</td>
-                    <td className="px-3 py-2 tabular text-ink-muted">{r.po_line_number}</td>
-                    <td className="px-3 py-2 font-medium text-ink">{r.part_number}</td>
-                    <td className="max-w-56 truncate px-3 py-2 text-ink-muted" title={r.description ?? undefined}>{r.description ?? "—"}</td>
-                    <td className="px-3 py-2 text-ink">{r.order_type}</td>
-                    <td className="whitespace-nowrap px-3 py-2 text-ink">{formatDate(r.ship_date)}</td>
-                    <td className="px-3 py-2 text-right tabular text-ink">{r.qty === null ? "—" : formatQty(r.qty)}</td>
-                    <td className="min-w-56 px-3 py-2 text-ink">{r.ship_to ?? "—"}</td>
+                    {columns.shown.map((c) => {
+                      switch (c.key) {
+                        case "business": return <td key={c.key} className="px-3 py-2 uppercase text-ink-muted">{r.business}</td>;
+                        case "po_number": return <td key={c.key} className="px-3 py-2 tabular text-ink">{r.po_number}</td>;
+                        case "po_line_number": return <td key={c.key} className="px-3 py-2 tabular text-ink-muted">{r.po_line_number}</td>;
+                        case "part_number": return <td key={c.key} className="px-3 py-2 text-ink"><RelatedLink kind="part" value={r.part_number} /></td>;
+                        case "description": return <td key={c.key} className="max-w-56 truncate px-3 py-2 text-ink-muted" title={r.description ?? undefined}>{r.description ?? "—"}</td>;
+                        case "order_type": return <td key={c.key} className="px-3 py-2 text-ink">{r.order_type}</td>;
+                        case "ship_date": return <td key={c.key} className="whitespace-nowrap px-3 py-2 text-ink">{formatDate(r.ship_date)}</td>;
+                        case "qty": return <td key={c.key} className="px-3 py-2 text-right tabular text-ink">{r.qty === null ? "—" : formatQty(r.qty)}</td>;
+                        default: return <td key={c.key} className="min-w-56 px-3 py-2 text-ink">{r.ship_to ?? "—"}</td>;
+                      }
+                    })}
                   </tr>
                 ))}
               </tbody>

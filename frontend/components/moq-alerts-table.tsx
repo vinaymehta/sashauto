@@ -23,7 +23,7 @@ const MOQ_COLUMNS: ColumnDef[] = [
   { key: "part_description", label: "Part Description" },
   { key: "type", label: "Type" },
   { key: "ship_date", label: "Ship Date" },
-  { key: "qty", label: "Qty", align: "right" },
+  { key: "qty", label: "Quantity", align: "right" },
   { key: "moq", label: "MOQ", align: "right" },
 ];
 
@@ -65,7 +65,7 @@ export function MoqAlertsTable({ uploadId, manual = false }: { uploadId: number;
         <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
           <CheckIcon size={32} className="mb-3 text-neutral-300" />
           <p className="text-sm font-semibold text-neutral-900">{q ? "No MOQ alerts match" : "No MOQ alerts"}</p>
-          {!q && <p className="mt-1 max-w-xs text-xs text-neutral-400">No part has a Qty to order below its MOQ in this upload.</p>}
+          {!q && <p className="mt-1 max-w-xs text-xs text-neutral-400">No part has a Quantity to order below its MOQ in this upload.</p>}
         </div>
       ) : data ? (
         <div className={`transition-opacity duration-200 ${loading ? "opacity-50" : ""}`}>

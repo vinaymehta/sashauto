@@ -11,6 +11,19 @@ import { Skeleton } from "../ui/skeleton";
 import { SortTh, type SortDirection } from "../ui/sort-header";
 import { formatAmount } from "./price-format";
 import { VendorDetails } from "./vendor-details-panel";
+import { ColumnsMenu } from "../ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
+
+// The columns of the vendor's Parts table (Columns chooses and orders them per user); `sort`: the key the header sorts by.
+const PART_COLUMNS: ColumnDef[] = [
+  { key: "part_number", label: "Part Number", sort: "part_number" },
+  { key: "description", label: "Description", sort: "description" },
+  { key: "price", label: "Price per piece", sort: "price", align: "right" },
+  { key: "moq", label: "MOQ (pcs)", sort: "moq", align: "right" },
+  { key: "inventory", label: "Current Inventory", sort: "inventory", align: "right" },
+];
+// A cell's side padding: the first and last columns line up with the card's title.
+const edgePad = (n: number, count: number) => (n === 0 || n === count - 1 ? "px-5" : "px-3");
 
 // Vendor summary (opened from a vendor name link): the vendor's code, place of supply and part count, its parts with
 // price per piece, MOQ and Current Inventory (a Part Number opens its Product summary in the same panel), then its
@@ -20,6 +33,7 @@ export function VendorSummaryPanel({ vendorId, uploadId }: { vendorId: number; u
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<string>("part_number");
   const [direction, setDirection] = useState<SortDirection>("asc");
+  const columns = useTableColumns("vendor_summary_parts", PART_COLUMNS);
 
   const toggleSort = (key: string) => {
     if (sort === key) setDirection((d) => (d === "asc" ? "desc" : "asc"));
@@ -65,7 +79,10 @@ export function VendorSummaryPanel({ vendorId, uploadId }: { vendorId: number; u
       <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 px-5 py-3">
           <h3 className="text-sm font-semibold text-ink">Parts</h3>
-          <SearchInput label="Search parts" placeholder="Search part, SASH or vendor part" value={search} onSearch={setSearch} className="w-full sm:w-72" />
+          <div className="flex w-full flex-wrap items-center gap-1 sm:w-auto">
+            <SearchInput label="Search parts" placeholder="Search part, SASH or vendor part" value={search} onSearch={setSearch} className="w-full sm:w-72" />
+            <ColumnsMenu {...columns.menu} />
+          </div>
         </div>
         {parts.error ? <div className="p-4"><Alert title="Could not load the parts">{parts.error.message}</Alert></div> : parts.loading && !parts.data ? (
           <Skeleton className="m-4 h-40" />
@@ -76,21 +93,25 @@ export function VendorSummaryPanel({ vendorId, uploadId }: { vendorId: number; u
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-2xs font-semibold uppercase tracking-wider text-ink-faint">
-                  <SortTh label="Part Number" sortKey="part_number" sort={sort} direction={direction} onSort={toggleSort} className="px-5 py-2 font-semibold" />
-                  <SortTh label="Description" sortKey="description" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Price per piece" sortKey="price" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 text-right font-semibold" />
-                  <SortTh label="MOQ (pcs)" sortKey="moq" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2 text-right font-semibold" />
-                  <SortTh label="Current Inventory" sortKey="inventory" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-5 py-2 text-right font-semibold" />
+                  {columns.shown.map((c, n) => columns.head(c, (
+                    <SortTh key={c.key} label={c.label} sortKey={c.sort!} align={c.align} sort={sort} direction={direction} onSort={toggleSort}
+                            className={`${edgePad(n, columns.shown.length)} py-2 font-semibold ${c.align === "right" ? "text-right" : ""}`} />
+                  )))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {sortedItems.map((item) => (
                   <tr key={item.id} className="hover:bg-neutral-50">
-                    <td className="px-5 py-2"><RelatedLink kind="part" value={item.part_number} uploadId={uploadId} /></td>
-                    <td className="max-w-64 truncate px-3 py-2 text-ink-muted" title={item.description ?? undefined}>{item.description ?? dash}</td>
-                    <td className="px-3 py-2 text-right tabular font-medium text-ink">{formatAmount(item.price_amount, item.price_currency) ?? (item.price_text || dash)}</td>
-                    <td className="px-3 py-2 text-right tabular">{item.moq !== null ? formatQty(item.moq) : dash}</td>
-                    <td className="px-5 py-2 text-right tabular">{item.available_qty !== null ? formatQty(item.available_qty) : dash}</td>
+                    {columns.shown.map((c, n) => {
+                      const pad = `${edgePad(n, columns.shown.length)} py-2`;
+                      switch (c.key) {
+                        case "part_number": return <td key={c.key} className={pad}><RelatedLink kind="part" value={item.part_number} uploadId={uploadId} /></td>;
+                        case "description": return <td key={c.key} className={`max-w-64 truncate ${pad} text-ink-muted`} title={item.description ?? undefined}>{item.description ?? dash}</td>;
+                        case "price": return <td key={c.key} className={`${pad} text-right tabular font-medium text-ink`}>{formatAmount(item.price_amount, item.price_currency) ?? (item.price_text || dash)}</td>;
+                        case "moq": return <td key={c.key} className={`${pad} text-right tabular`}>{item.moq !== null ? formatQty(item.moq) : dash}</td>;
+                        default: return <td key={c.key} className={`${pad} text-right tabular`}>{item.available_qty !== null ? formatQty(item.available_qty) : dash}</td>;
+                      }
+                    })}
                   </tr>
                 ))}
               </tbody>

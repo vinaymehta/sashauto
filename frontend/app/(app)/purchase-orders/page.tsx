@@ -36,8 +36,35 @@ const PO_COLUMNS: ColumnDef[] = [
   { key: "vendor", label: "Vendor" },
   { key: "order", label: "Order" },
   { key: "order_date", label: "Order date" },
-  { key: "qty", label: "Qty", align: "right" },
+  { key: "qty", label: "Quantity", align: "right" },
   { key: "received", label: "Received" },
+];
+
+// The columns of a vendor PO's receipts (Columns chooses and orders them per user); Remove (admins) is last. The vendor
+// invoice is the vendor's own, not a SASH invoice: plain text.
+const RECEIPT_COLUMNS: ColumnDef[] = [
+  { key: "received_on", label: "Date received" },
+  { key: "invoice_number", label: "Vendor invoice" },
+  { key: "qty", label: "Quantity", align: "right" },
+];
+
+// The columns of an upload's skipped rows (Columns chooses and orders them per user).
+const SKIPPED_COLUMNS: ColumnDef[] = [
+  { key: "row", label: "Row" },
+  { key: "po_number", label: "Deere PO" },
+  { key: "part_number", label: "Part" },
+  { key: "vendor", label: "Vendor" },
+  { key: "vendor_po", label: "Vendor PO" },
+  { key: "reason", label: "Reason" },
+];
+
+// The columns of the rows uploaded again with other values (Columns chooses and orders them per user); the tick is first.
+const CONFLICT_COLUMNS: ColumnDef[] = [
+  { key: "row", label: "Row" },
+  { key: "order", label: "Order / invoice · part" },
+  { key: "vendor", label: "Vendor" },
+  { key: "current", label: "Current" },
+  { key: "new", label: "In this file" },
 ];
 
 const dash = <span className="text-neutral-300">—</span>;
@@ -228,24 +255,28 @@ function Receipts({ row, editor, admin, onClose, onChanged }: { row: PurchaseOrd
     }
   }
   const input = "h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-sm";
+  const columns = useTableColumns("vendor_po_receipts", RECEIPT_COLUMNS);
   return (
     <Sheet open onClose={onClose} title={`Received · ${row.number}`} icon={<CheckIcon size={18} />}
            description={<>{row.vendor_name} · {row.part_number} · ordered {formatQty(row.qty)} pcs, received {formatQty(row.received_qty)}</>}>
-      {row.receipts.length === 0 ? <p className="mb-4 text-sm text-ink-muted">Nothing received yet.</p> : (
+      {row.receipts.length === 0 ? <p className="mb-4 text-sm text-ink-muted">Nothing received yet.</p> : (<>
+        <div className="mb-2 flex justify-end gap-1"><ColumnsMenu {...columns.menu} /></div>
         <div className="mb-5 overflow-hidden rounded-lg border border-line">
           <Table dense minWidth="min-w-0">
-            <thead><tr><Th>Date received</Th><Th>Vendor invoice</Th><Th align="right">Qty</Th>{admin && <Th />}</tr></thead>
+            <thead><tr>{columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}{admin && <Th />}</tr></thead>
             <tbody>
               {row.receipts.map((r) => (
                 <tr key={r.id}>
-                  <Td>{formatDate(r.received_on)}</Td><Td>{r.invoice_number}</Td><Td align="right">{formatQty(r.qty)}</Td>
+                  {columns.shown.map((c) => c.key === "received_on" ? <Td key={c.key}>{formatDate(r.received_on)}</Td>
+                    : c.key === "invoice_number" ? <Td key={c.key}>{r.invoice_number}</Td>
+                    : <Td key={c.key} align="right">{formatQty(r.qty)}</Td>)}
                   {admin && <Td align="right"><button type="button" onClick={() => remove(r.id)} className="text-xs font-medium text-dec hover:underline">Remove</button></Td>}
                 </tr>
               ))}
             </tbody>
           </Table>
         </div>
-      )}
+      </>)}
       {editor && (
         <div className="space-y-3 rounded-lg border border-line p-4">
           <h3 className="text-sm font-semibold text-ink">Add receipt</h3>
@@ -255,7 +286,7 @@ function Receipts({ row, editor, admin, onClose, onChanged }: { row: PurchaseOrd
               <input type="date" value={form.received_on} onChange={(e) => setForm({ ...form, received_on: e.target.value })} className={input} /></label>
             <label className="space-y-1 text-sm"><span className="block font-medium">Vendor invoice no.</span>
               <input value={form.invoice_number} onChange={(e) => setForm({ ...form, invoice_number: e.target.value })} className={input} placeholder="e.g. FE/26-27/00988" /></label>
-            <label className="space-y-1 text-sm"><span className="block font-medium">Qty (pcs)</span>
+            <label className="space-y-1 text-sm"><span className="block font-medium">Quantity (pcs)</span>
               <input type="number" min="0" step="any" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} className={`${input} tabular`} /></label>
           </div>
           <div className="flex justify-end"><Button variant="primary" onClick={add} disabled={busy}>{busy ? "Saving…" : "Add receipt"}</Button></div>
@@ -297,10 +328,11 @@ function UploadMenu({ business, onDone }: { business: string; onDone: (result: V
 }
 
 // The result of an upload: how many vendor POs were recorded, the rows skipped by reason, and (on demand) every skipped
-// row with its reason.
+// row with its reason (Columns chooses and orders their columns; a part opens its Product summary).
 function ImportResult({ result, onClose, onReview }: { result: VendorPoImportInfo; onClose: () => void; onReview: () => void }) {
   const open = result.conflicts.filter((c) => c.status === "open").length;
   const [shown, setShown] = useState(false);
+  const columns = useTableColumns("vendor_po_skipped", SKIPPED_COLUMNS);
   const reasons = Object.entries(result.skipped.reduce<Record<string, number>>((acc, s) => {
     const r = s.reason;
     const kind = r.startsWith("vendor ") ? "Vendor not in Vendors" : r.startsWith("the order is already fully ordered") ? "Already fully ordered"
@@ -340,18 +372,25 @@ function ImportResult({ result, onClose, onReview }: { result: VendorPoImportInf
             {shown ? "Hide skipped rows" : "Show skipped rows"}
             <ChevronDownIcon size={13} className={shown ? "rotate-180" : ""} />
           </button>
+          {shown && <ColumnsMenu {...columns.menu} />}
         </div>
         {shown && (
           <div className="max-h-80 overflow-auto border-t border-line">
             <Table dense minWidth="min-w-[820px]" stickyHeader>
-              <thead><tr><Th>Row</Th><Th>Deere PO</Th><Th>Part</Th><Th>Vendor</Th><Th>Vendor PO</Th><Th>Reason</Th></tr></thead>
+              <thead><tr>{columns.shown.map((c) => columns.head(c, <Th key={c.key}>{c.label}</Th>))}</tr></thead>
               <tbody>
                 {result.skipped.map((s) => (
                   <tr key={`${s.row}-${s.vendor_po}`}>
-                    <Td className="tabular text-ink-muted">{s.row}</Td><Td>{s.po_number || dash}</Td><Td className="font-medium">{s.part_number || dash}</Td>
-                    <Td className="max-w-44 truncate" title={s.vendor}>{s.vendor || dash}</Td>
-                    <Td className="max-w-44 truncate" title={s.vendor_po}>{s.vendor_po || dash}</Td>
-                    <Td className="whitespace-normal! text-ink-muted">{s.reason}</Td>
+                    {columns.shown.map((c) => {
+                      switch (c.key) {
+                        case "row": return <Td key={c.key} className="tabular text-ink-muted">{s.row}</Td>;
+                        case "po_number": return <Td key={c.key}>{s.po_number || dash}</Td>;
+                        case "part_number": return <Td key={c.key}>{s.part_number ? <RelatedLink kind="part" value={s.part_number} /> : dash}</Td>;
+                        case "vendor": return <Td key={c.key} className="max-w-44 truncate" title={s.vendor}>{s.vendor || dash}</Td>;
+                        case "vendor_po": return <Td key={c.key} className="max-w-44 truncate" title={s.vendor_po}>{s.vendor_po || dash}</Td>;
+                        default: return <Td key={c.key} className="whitespace-normal! text-ink-muted">{s.reason}</Td>;
+                      }
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -365,12 +404,14 @@ function ImportResult({ result, onClose, onReview }: { result: VendorPoImportInf
 
 // The rows of an upload that were uploaded before with other values (a vendor PO's number or Qty, an invoice's Qty
 // received for a part): tick the ones to override with the file's values; Keep current leaves the rest as they were.
+// Columns chooses and orders the columns; a part opens its Product summary.
 function ConflictsModal({ upload, onClose, onDone }: { upload: VendorPoImportInfo; onClose: () => void; onDone: (r: VendorPoImportInfo) => void }) {
   const notify = useToast();
   const open = upload.conflicts.filter((c) => c.status === "open");
   const [picked, setPicked] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const received = upload.kind === "received";
+  const columns = useTableColumns("vendor_po_conflicts", CONFLICT_COLUMNS);
   async function apply(override: boolean) {
     setBusy(true);
     try {
@@ -393,12 +434,13 @@ function ConflictsModal({ upload, onClose, onDone }: { upload: VendorPoImportInf
              <Button variant="ghost" onClick={() => apply(false)} disabled={busy}>Keep current values</Button>
              <Button variant="primary" onClick={() => apply(true)} disabled={busy || picked.length === 0}>{busy ? "Saving…" : `Override ${formatCount(picked.length)} selected`}</Button>
            </>}>
+      <div className="mb-2 flex justify-end gap-1"><ColumnsMenu {...columns.menu} /></div>
       <div className="overflow-hidden rounded-lg border border-line">
         <Table dense minWidth="min-w-[760px]">
           <thead>
             <tr>
               <Th className="w-10"><input type="checkbox" checked={all} onChange={() => setPicked(all ? [] : open.map((c) => c.id))} aria-label="Select all" className="h-4 w-4 accent-accent" /></Th>
-              <Th>Row</Th><Th>{received ? "Invoice · part" : "Order"}</Th><Th>Vendor</Th><Th>Current</Th><Th>In this file</Th>
+              {columns.shown.map((c) => columns.head(c, <Th key={c.key}>{c.key === "order" ? (received ? "Invoice · part" : "Order") : c.label}</Th>))}
             </tr>
           </thead>
           <tbody>
@@ -407,20 +449,31 @@ function ConflictsModal({ upload, onClose, onDone }: { upload: VendorPoImportInf
               return (
                 <tr key={c.id} className="cursor-pointer hover:bg-subtle/60" onClick={() => setPicked((p) => p.includes(c.id) ? p.filter((x) => x !== c.id) : [...p, c.id])}>
                   <Td><input type="checkbox" checked={picked.includes(c.id)} readOnly className="h-4 w-4 accent-accent" aria-label={`Override row ${c.row}`} /></Td>
-                  <Td className="tabular text-ink-muted">{c.row}</Td>
-                  <Td className="py-2">
-                    <span className="block font-medium">{received ? `Invoice ${c.invoice_number}` : c.part_number}</span>
-                    <span className="block text-xs text-ink-muted">{received ? c.part_number : `PO ${c.po_number}${c.ship_date ? ` · ship ${formatDate(c.ship_date)}` : ""}`}</span>
-                  </Td>
-                  <Td className="max-w-44 truncate" title={c.vendor}>{c.vendor}</Td>
-                  <Td className="py-2">
-                    {!received && <span className="block truncate" title={c.old.number}>{c.old.number}</span>}
-                    <span className="block text-xs text-ink-muted">{formatQty(c.old.qty)} pcs{c.old.received_on ? ` · ${formatDate(c.old.received_on)}` : ""}</span>
-                  </Td>
-                  <Td className="py-2">
-                    {!received && <span className={`block truncate ${changed(c.old.number, c.new.number)}`} title={c.new.number}>{c.new.number}</span>}
-                    <span className={`block text-xs ${changed(c.old.qty, c.new.qty) || "text-ink-muted"}`}>{formatQty(c.new.qty)} pcs{c.new.received_on ? ` · ${formatDate(c.new.received_on)}` : ""}</span>
-                  </Td>
+                  {columns.shown.map((col) => {
+                    switch (col.key) {
+                      case "row": return <Td key={col.key} className="tabular text-ink-muted">{c.row}</Td>;
+                      // The vendor invoice (Purchase received) is the vendor's own: text; the part opens its Product summary.
+                      case "order": return (
+                        <Td key={col.key} className="py-2">
+                          <span className="block font-medium">{received ? `Invoice ${c.invoice_number}` : <RelatedLink kind="part" value={c.part_number} />}</span>
+                          <span className="block text-xs text-ink-muted">{received ? <RelatedLink kind="part" value={c.part_number} /> : `PO ${c.po_number}${c.ship_date ? ` · ship ${formatDate(c.ship_date)}` : ""}`}</span>
+                        </Td>
+                      );
+                      case "vendor": return <Td key={col.key} className="max-w-44 truncate" title={c.vendor}>{c.vendor}</Td>;
+                      case "current": return (
+                        <Td key={col.key} className="py-2">
+                          {!received && <span className="block truncate" title={c.old.number}>{c.old.number}</span>}
+                          <span className="block text-xs text-ink-muted">{formatQty(c.old.qty)} pcs{c.old.received_on ? ` · ${formatDate(c.old.received_on)}` : ""}</span>
+                        </Td>
+                      );
+                      default: return (
+                        <Td key={col.key} className="py-2">
+                          {!received && <span className={`block truncate ${changed(c.old.number, c.new.number)}`} title={c.new.number}>{c.new.number}</span>}
+                          <span className={`block text-xs ${changed(c.old.qty, c.new.qty) || "text-ink-muted"}`}>{formatQty(c.new.qty)} pcs{c.new.received_on ? ` · ${formatDate(c.new.received_on)}` : ""}</span>
+                        </Td>
+                      );
+                    }
+                  })}
                 </tr>
               );
             })}

@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { OrderSummaryPage } from "@/lib/types";
 import { formatCount, formatDate, formatDifference, formatQty } from "@/lib/format";
 import { useApi, useDebounced } from "../use-api";
 import { useBusiness, BusinessPicker } from "../business-switch";
 import { CheckIcon, DownloadIcon } from "../icons";
 import { Dropdown } from "../orders/orders-menu";
+import { RelatedLink } from "../orders/related-popover";
 import { Button } from "../ui/button";
+import { ColumnsMenu } from "../ui/columns-menu";
 import { DatePicker } from "../ui/date-picker";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 
 import { Alert, EmptyState } from "../ui/feedback";
 import { ListToolbar } from "../ui/list-toolbar";
@@ -41,7 +44,14 @@ const COLS = {
 // The day columns share the width left of the part columns so about 3½ days show at a time (the half one hints at more
 // to scroll to): each a tenth and a half of what is left (window less sidebar, margins and part columns), at least 96px.
 const DAY_WIDTH = "min-w-[max(84px,calc((100vw_-_760px)_/_10.5))]";
-const DAY_COLS = { firm: DAY_WIDTH, addition: DAY_WIDTH, forecast: DAY_WIDTH };
+
+// A day's three columns (Columns chooses and orders them per user; the same for every day). The part columns (S No,
+// Part Number, Description, MOQ) are the Excel's frozen panes: fixed widths and sticky offsets, so they always show.
+const DAY_COLUMNS: ColumnDef[] = [
+  { key: "firm", label: "Firm" },
+  { key: "addition", label: "Addition" },
+  { key: "forecast", label: "Forecast" },
+];
 
 // A quantity as the Excel's "0" number format shows it: a whole number, no separators.
 const plain = (value: string | null | undefined) => (value === null || value === undefined || value === "" ? "" : String(Number(value)));
@@ -60,7 +70,7 @@ const RECENT_DAYS = 30;
 // Addition (Firm less the previous day's Firm) and Forecast quantity. From / To limit the days; Export downloads the
 // same as an .xlsx file. In "All" it asks to choose a business. Every part at once (no pages); From starts RECENT_DAYS
 // back (cleared, every day shows). The same on Products → Order summary and Orders → Order summary.
-// `canEdit`: the product panel a part opens (click its row) allows editing.
+// `canEdit`: the product panel a part opens (click its row) allows editing; the Part Number itself opens its Product summary.
 
 // The day `days` ago (local), as yyyy-mm-dd.
 function daysAgo(days: number) {
@@ -99,6 +109,7 @@ export function OrderSummaryPanel({ canEdit = false }: { canEdit?: boolean }) {
   const exportQuery = new URLSearchParams(Object.entries({ business, ...query }).filter((e): e is [string, string] => !!e[1]));
   const ranged = from !== "" || to !== "" || comparing;
   const clearAll = () => { setSearch(""); setFrom(""); setTo(""); setDates([]); };
+  const columns = useTableColumns("order_summary", DAY_COLUMNS);
 
   return (
     <Panel flush>
@@ -170,6 +181,7 @@ export function OrderSummaryPanel({ canEdit = false }: { canEdit?: boolean }) {
               Export
             </a>
           )}
+          <ColumnsMenu {...columns.menu} />
         </ListToolbar>
         {data?.latest && data.data.length > 0 && <LatestDay latest={data.latest} />}
         {comparing && data && data.days.length > 1 && (
@@ -200,7 +212,7 @@ export function OrderSummaryPanel({ canEdit = false }: { canEdit?: boolean }) {
                     <th className={`${COLS.description.sticky} top-0 z-30 border-t ${GRID} ${ORANGE}`} />
                     <th className={`${COLS.moq.sticky} top-0 z-30 border-t ${GRID} ${PART_EDGE} ${ORANGE}`} />
                     {data.days.map((day) => (
-                      <th key={day.date} colSpan={3} title={`${day.filename}${day.version ? ` · ${day.version}` : ""}`}
+                      <th key={day.date} colSpan={columns.shown.length} title={`${day.filename}${day.version ? ` · ${day.version}` : ""}`}
                           className={`sticky top-0 z-20 border-t ${GRID} ${DAY_EDGE} ${BLUE} px-2 text-center font-bold tracking-wide`}>
                         {excelDate(day.date)}
                       </th>
@@ -213,7 +225,7 @@ export function OrderSummaryPanel({ canEdit = false }: { canEdit?: boolean }) {
                     <th className={`${COLS.moq.sticky} ${COLS.moq.width} top-7 z-30 ${GRID} ${PART_EDGE} ${ORANGE} px-2 text-center font-bold`}>MOQ</th>
                     {data.days.map((day, i) => (
                       // Comparing dates: each Addition is the change since the next chosen date (to its right).
-                      <DayHeadings key={day.date} addition={comparing ? (data.days[i + 1] ? `vs ${excelDate(data.days[i + 1].date).slice(0, 5)}` : "vs day before") : "Addition"} />
+                      <DayHeadings key={day.date} columns={columns.shown} head={columns.head} addition={comparing ? (data.days[i + 1] ? `vs ${excelDate(data.days[i + 1].date).slice(0, 5)}` : "vs day before") : "Addition"} />
                     ))}
                   </tr>
                 </thead>
@@ -223,12 +235,14 @@ export function OrderSummaryPanel({ canEdit = false }: { canEdit?: boolean }) {
                         title={row.product_id ? `Open ${row.part_number}` : undefined}
                         className={`group h-7 ${row.product_id ? "cursor-pointer" : ""} ${row.product_id === productId ? "[&>td]:!bg-tint-violet" : ""}`}>
                       <td className={`${COLS.serial.sticky} ${COLS.serial.width} z-[5] border-l ${GRID} ${ORANGE} ${HOVER} px-2 text-center text-neutral-600`}>{row.serial}</td>
-                      <td className={`${COLS.part.sticky} ${COLS.part.width} z-[5] ${GRID} ${ORANGE} ${HOVER} truncate px-2 font-semibold ${row.product_id ? "text-accent underline decoration-accent/30 underline-offset-2" : ""}`} title={row.part_number}>{row.part_number}</td>
+                      <td className={`${COLS.part.sticky} ${COLS.part.width} z-[5] ${GRID} ${ORANGE} ${HOVER} truncate px-2 font-semibold`} title={row.part_number}>
+                        <RelatedLink kind="part" value={row.part_number} />
+                      </td>
                       <td className={`${COLS.description.sticky} ${COLS.description.width} z-[5] ${GRID} ${ORANGE} ${HOVER} truncate px-2`}
                           title={row.description ?? undefined}>{row.description ?? ""}</td>
                       <td className={`${COLS.moq.sticky} ${COLS.moq.width} z-[5] ${GRID} ${PART_EDGE} ${ORANGE} ${HOVER} px-2 text-center`}>{plain(row.moq)}</td>
                       {row.values.map(([firm, addition, forecast], i) => (
-                        <DayCells key={data.days[i]?.date ?? i} firm={firm} addition={addition} forecast={forecast} />
+                        <DayCells key={data.days[i]?.date ?? i} columns={columns.shown} firm={firm} addition={addition} forecast={forecast} />
                       ))}
                     </tr>
                   ))}
@@ -243,23 +257,34 @@ export function OrderSummaryPanel({ canEdit = false }: { canEdit?: boolean }) {
   );
 }
 
-// Second header row of a day, under its date.
-function DayHeadings({ addition = "Addition" }: { addition?: string }) {
+// Second header row of a day, under its date: the chosen day columns (`head`: the drag handle while Arrange is on). The
+// first has the darker left rule.
+function DayHeadings({ columns, head, addition = "Addition" }: {
+  columns: ColumnDef[]; head: (column: ColumnDef, header: ReactNode) => ReactNode; addition?: string;
+}) {
   return (
     <>
-      <th className={`sticky top-7 z-20 ${DAY_COLS.firm} ${GRID} ${DAY_EDGE} ${BLUE} px-2 text-center font-bold`}>Firm</th>
-      <th className={`sticky top-7 z-20 ${DAY_COLS.addition} ${GRID} ${BLUE} px-2 text-center font-bold`}>{addition}</th>
-      <th className={`sticky top-7 z-20 ${DAY_COLS.forecast} ${GRID} ${BLUE} px-2 text-center font-bold`}>Forecast</th>
+      {columns.map((c, i) => head(c, (
+        <th key={c.key} className={`sticky top-7 z-20 ${DAY_WIDTH} ${GRID} ${i === 0 ? DAY_EDGE : ""} ${BLUE} px-2 text-center font-bold`}>
+          {c.key === "addition" ? addition : c.label}
+        </th>
+      )))}
     </>
   );
 }
 
-function DayCells({ firm, addition, forecast }: { firm: string; addition: string; forecast: string }) {
+// A part's quantities of one day, in the chosen day columns.
+function DayCells({ columns, firm, addition, forecast }: { columns: ColumnDef[]; firm: string; addition: string; forecast: string }) {
   return (
     <>
-      <td className={`${GRID} ${DAY_EDGE} bg-white ${HOVER} px-2 text-center font-semibold tabular ${zeroFade(firm)}`}>{plain(firm)}</td>
-      <td className={`${GRID} ${additionFill(addition)} px-2 text-center tabular ${Number(addition) === 0 ? "text-neutral-400" : ""}`}>{plain(addition)}</td>
-      <td className={`${GRID} bg-white ${HOVER} px-2 text-center tabular ${zeroFade(forecast)}`}>{plain(forecast)}</td>
+      {columns.map((c, i) => {
+        const edge = i === 0 ? DAY_EDGE : "";
+        switch (c.key) {
+          case "firm": return <td key={c.key} className={`${GRID} ${edge} bg-white ${HOVER} px-2 text-center font-semibold tabular ${zeroFade(firm)}`}>{plain(firm)}</td>;
+          case "addition": return <td key={c.key} className={`${GRID} ${edge} ${additionFill(addition)} px-2 text-center tabular ${Number(addition) === 0 ? "text-neutral-400" : ""}`}>{plain(addition)}</td>;
+          default: return <td key={c.key} className={`${GRID} ${edge} bg-white ${HOVER} px-2 text-center tabular ${zeroFade(forecast)}`}>{plain(forecast)}</td>;
+        }
+      })}
     </>
   );
 }

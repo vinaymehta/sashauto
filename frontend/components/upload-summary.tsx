@@ -112,7 +112,7 @@ export function VersionKpis({ upload, onOpen }: { upload: UploadDetail; onOpen?:
              onClick={open({ tab: "changes", direction: "decrease" })} />,
         <Kpi key="added" label="Rows added" value={formatCount(s.new_row_count)} hint="new ship dates" tone={s.new_row_count ? "up" : undefined} icon={<PlusIcon size={16} />} tint="inc"
              onClick={open({ tab: "changes", direction: "added" })} />,
-        <Kpi key="rescheduled" label="Rescheduled" value={formatCount(s.rescheduled_count ?? 0)} hint="same Qty, date moved" icon={<CalendarIcon size={16} />} tint="violet"
+        <Kpi key="rescheduled" label="Rescheduled" value={formatCount(s.rescheduled_count ?? 0)} hint="same Quantity, date moved" icon={<CalendarIcon size={16} />} tint="violet"
              onClick={open({ tab: "changes", direction: "rescheduled" })} />,
       ];
 

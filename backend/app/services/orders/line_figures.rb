@@ -324,7 +324,7 @@ module Orders
         else
           unbooked = l[:unbooked].to_d.positive? ? " − delivered but not yet booked as received by Deere (#{Serializers.qty(l[:unbooked])})" : ""
           "Ordered = delivered to Deere (#{Serializers.qty(l[:delivered])}) + still open at Deere (#{Serializers.qty(l[:open])})#{unbooked}; " \
-            "the Order Qty at dispatch was #{Serializers.qty(l[:order_qty_was])}."
+            "the Quantity at dispatch was #{Serializers.qty(l[:order_qty_was])}."
         end
       end
       causes << "Dispatched is capped at Ordered; #{Serializers.qty(-moved)} moved to the next open row of this PO line." if moved.negative?

@@ -20,6 +20,8 @@ import { Button } from "./ui/button";
 import { Alert, Spinner } from "./ui/feedback";
 import { Panel } from "./ui/panel";
 import { Pagination, Table, Td, Th } from "./ui/table";
+import { ColumnsMenu } from "./ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "./use-table-columns";
 
 export function UploadResult({ upload, onChanged }: { upload: UploadDetail; onChanged?: () => void }) {
   if (upload.status === "pending" || upload.status === "processing") {
@@ -47,8 +49,16 @@ export function UploadResult({ upload, onChanged }: { upload: UploadDetail; onCh
 // Key the API uses for problems that are not tied to one column (duplicate rows, empty file).
 const NO_COLUMN = "_none";
 
+// The columns of the Problems to fix table (Columns chooses and orders them per user).
+const PROBLEM_COLUMNS: ColumnDef[] = [
+  { key: "rows", label: "Excel row" },
+  { key: "column", label: "Column" },
+  { key: "message", label: "Problem" },
+];
+
 function FailedUpload({ upload }: { upload: UploadDetail }) {
   const list = useListQuery();
+  const columns = useTableColumns("upload_problems", PROBLEM_COLUMNS);
   const filters: FilterGroup[] = [{
     key: "column",
     label: "Column",
@@ -70,9 +80,12 @@ function FailedUpload({ upload }: { upload: UploadDetail }) {
         <Panel
           title="Problems to fix"
           description={`Correct these in the workbook and upload it again.${upload.problem_count >= 500 ? " The first 500 problems are listed." : ""}`}
-          actions={filters[0]!.options.length > 1
-            ? <FilterMenu groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
-            : undefined}
+          actions={
+            <div className="flex flex-wrap items-center gap-1">
+              {filters[0]!.options.length > 1 && <FilterMenu groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />}
+              <ColumnsMenu {...columns.menu} />
+            </div>
+          }
           flush
         >
           <FilterChips groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
@@ -85,17 +98,15 @@ function FailedUpload({ upload }: { upload: UploadDetail }) {
               <Table>
                 <thead>
                   <tr>
-                    <Th>Excel row</Th>
-                    <Th>Column</Th>
-                    <Th>Problem</Th>
+                    {columns.shown.map((c) => columns.head(c, <Th key={c.key}>{c.label}</Th>))}
                   </tr>
                 </thead>
                 <tbody>
                   {data.data.map((e, i) => (
                     <tr key={`${data.meta.from}-${i}`}>
-                      <Td className="tabular align-top">{e.rows.length ? e.rows.join(", ") : "—"}</Td>
-                      <Td className="align-top text-ink-muted">{e.column ?? "—"}</Td>
-                      <Td className="whitespace-normal">{e.message}</Td>
+                      {columns.shown.map((c) => c.key === "rows" ? <Td key={c.key} className="tabular align-top">{e.rows.length ? e.rows.join(", ") : "—"}</Td>
+                        : c.key === "column" ? <Td key={c.key} className="align-top text-ink-muted">{e.column ?? "—"}</Td>
+                        : <Td key={c.key} className="whitespace-normal">{e.message}</Td>)}
                     </tr>
                   ))}
                 </tbody>

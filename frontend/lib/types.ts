@@ -945,8 +945,11 @@ export interface SheetCellStyle {
   border?: Partial<Record<"l" | "r" | "t" | "b", [number, string]>>;
 }
 
+// One row of the Info table, in date order (firm_date: the day it happened). Deere's changes: added (an order), moved,
+// received by Deere, removed. The route of each order, as rows of their own with its ship date: sent_india (a SASH India
+// invoice: sent from India to SASH Inc), sent_deere (a SASH Inc invoice: sent to Deere).
 export interface PartLedgerRow {
-  kind: "added" | "moved" | "received" | "removed";
+  kind: "added" | "moved" | "received" | "removed" | "sent_india" | "sent_deere";
   business: string;
   po_number: string;
   po_line_number: string | null;
@@ -955,15 +958,15 @@ export interface PartLedgerRow {
   price: string | null;
   qty: string;
   shipped: string;
-  balance: string | null; // none for moved and received lines
+  balance: string | null; // added and removed only
   // added: the part moved in from `moved_dates`; moved: moved to `moved_dates`.
   moved_in: string;
   moved_dates: string[];
   // received: Deere's last receipt on the line in that file; `by_invoices`: SASH Inc invoices explain (part of) it.
   receipt?: { qty: string; date: string } | null;
   by_invoices?: boolean;
-  // file_id: the uploaded invoice's file, to open (null: not uploaded in the app, e.g. only on the dispatched orders list).
-  invoices: PartLedgerInvoice[];
+  // added: every invoice its Qty went on; sent_india / sent_deere: the row's invoice.
+  invoices: (PartLedgerInvoice & { kind: "india" | "inc" })[];
   file_date: string | null;
   file_name: string | null; // the exact file file_rows are of
   file_upload_id: number | null; // its upload, to view it (null: not stored)
@@ -971,13 +974,17 @@ export interface PartLedgerRow {
   manual: boolean;
 }
 
-// kind: "india" (SASH India invoice or the dispatched orders list: sent from India) or "inc" (SASH Inc invoice to Deere).
+// file_id: the uploaded invoice's file, to open (null: not uploaded in the app, e.g. only on the dispatched orders list).
 // from_list: an India invoice from the dispatched orders list (opens the list made again from the app's data).
-export interface PartLedgerInvoice { invoice: string; kind: "india" | "inc"; date: string | null; qty: string; file_id: number | null; file_name: string | null; from_list: boolean }
+export interface PartLedgerInvoice { invoice: string; date: string | null; qty: string; file_id: number | null; file_name: string | null; from_list: boolean }
 
 export interface PartLedger {
   rows: PartLedgerRow[];
-  total: { qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string; charge: boolean; matches: boolean };
+  // india / inc: Qty sent from India and sent to Deere; received: received by Deere.
+  total: {
+    qty: string; shipped: string; balance: string; ordered: string | null; dispatched: string | null; removed: string; received: string;
+    india: string; inc: string; charge: boolean; matches: boolean;
+  };
   latest_files: { business: string; file_date: string | null; file_name: string | null; file_upload_id: number | null; rows: number[]; open: string }[];
   multiple_businesses: boolean;
 }

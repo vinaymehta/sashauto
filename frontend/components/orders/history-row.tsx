@@ -15,6 +15,7 @@ import { Alert } from "../ui/feedback";
 import { Skeleton } from "../ui/skeleton";
 import { Sheet } from "../ui/sheet";
 import { InvoiceMoves, OrderDetailsBody } from "./order-details-modal";
+import { RelatedLink } from "./related-popover";
 import { VendorOrderSection } from "./vendor-order-section";
 import { OrderUploads } from "./po-manage";
 import { FileIcon, PencilIcon, TrashIcon, TruckIcon } from "../icons";
@@ -71,7 +72,7 @@ export function OrderDetailPanel({ row, onClose, onEdit, onDeleted, onPlaced }: 
       wide
       onClose={onClose}
       title="Order details"
-      description={<>PO <span className="font-medium text-ink">{row.po_number}</span> · {row.part_number} · {row.order_type}{row.manual && <> · <Badge>Manual</Badge></>}</>}
+      description={<>PO <span className="font-medium text-ink">{row.po_number}</span> · <RelatedLink kind="part" value={row.part_number} /> · {row.order_type}{row.manual && <> · <Badge>Manual</Badge></>}</>}
       icon={<PartThumbnail imageUrl={row.image_url} images={row.images} alt={row.part_number} size="md" fallbackIcon={<FileIcon size={18} />} />}
     >
       {(admin || me?.role === "warehouse_manager") && (
@@ -155,8 +156,8 @@ function DeliveryMarks({ row, admin, onChanged }: { row: OrderRow; admin: boolea
 export function PlaceOrderPanel({ row, onClose, onPlaced }: { row: OrderRow; onClose: () => void; onPlaced?: () => void }) {
   return (
     <Sheet open onClose={onClose} title="Place order" icon={<TruckIcon size={18} />}
-           description={<>PO <span className="font-medium text-ink">{row.po_number}</span> · {row.part_number} · {row.order_type} · ship {formatDate(row.ship_date)}
-             {row.qty !== null && <> · Qty {formatQty(row.qty)}</>}</>}>
+           description={<>PO <span className="font-medium text-ink">{row.po_number}</span> · <RelatedLink kind="part" value={row.part_number} /> · {row.order_type} · ship {formatDate(row.ship_date)}
+             {row.qty !== null && <> · Quantity {formatQty(row.qty)}</>}</>}>
       <VendorOrderSection key={row.id} orderId={row.id} manual={!!row.manual} onPlaced={onPlaced} />
     </Sheet>
   );

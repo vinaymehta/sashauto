@@ -12,15 +12,37 @@ import { SortTh, type SortDirection } from "../ui/sort-header";
 import { StatusPill } from "./delivery-cell";
 import { RelatedLink } from "./related-popover";
 import { PoManageSection } from "./po-manage";
+import { ColumnsMenu } from "../ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
+
+// The columns of the Order lines table (Columns chooses and orders them per user); `sort`: the key the header sorts by.
+const LINE_COLUMNS: ColumnDef[] = [
+  { key: "line", label: "Line", sort: "po_line_number" },
+  { key: "part_number", label: "Part Number", sort: "part_number" },
+  { key: "type", label: "Type", sort: "order_type" },
+  { key: "ship_date", label: "Ship date", sort: "ship_date" },
+  { key: "status", label: "Status", sort: "status" },
+  { key: "ordered", label: "Ordered", sort: "ordered", align: "right" },
+  { key: "pending", label: "Pending", sort: "pending", align: "right" },
+  { key: "dispatched", label: "Dispatched", sort: "dispatched", align: "right" },
+  { key: "delivered", label: "Delivered", sort: "delivered", align: "right" },
+  { key: "revenue", label: "Revenue", sort: "revenue", align: "right" },
+  { key: "file", label: "File", sort: "file" },
+];
+// The Qty columns sit closer together.
+const NARROW = new Set(["ordered", "pending", "dispatched", "delivered"]);
+// A cell's side padding: the first and last columns line up with the card's title.
+const edgePad = (key: string, n: number, count: number) => (n === 0 || n === count - 1 ? "px-5" : NARROW.has(key) ? "px-2" : "px-3");
 
 // PO summary (opened from a PO Number link): for the PO's Firm / Order lines in the shown order data (`uploadId`;
 // undefined = the current data) what was ordered, dispatched from India, was delivered to Deere and is
 // still to dispatch, with the revenue (Deere prices), then each line with its status. A Part Number opens its Product
 // summary in the same panel.
 export function PoSummaryPanel({ po, uploadId }: { po: string; uploadId?: number }) {
-  const { data, error, loading, reload } = useApi<{ data: PoSummary }>("/api/orders/po_summary", { po, upload_id: uploadId });
+  const { data, error, reload } = useApi<{ data: PoSummary }>("/api/orders/po_summary", { po, upload_id: uploadId });
   const [lineSort, setLineSort] = useState<string>("po_line_number");
   const [lineDir, setLineDir] = useState<SortDirection>("asc");
+  const columns = useTableColumns("po_summary_lines", LINE_COLUMNS);
 
   const toggleSort = (key: string) => {
     if (lineSort === key) setLineDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -104,7 +126,10 @@ export function PoSummaryPanel({ po, uploadId }: { po: string; uploadId?: number
       <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
         <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-3">
           <h3 className="text-sm font-semibold text-ink">Order lines</h3>
-          <span className="text-xs text-ink-muted">{formatCount(s.lines.length)} line{s.lines.length === 1 ? "" : "s"} · Firm and Order</span>
+          <span className="flex items-center gap-1 text-xs text-ink-muted">
+            {formatCount(s.lines.length)} line{s.lines.length === 1 ? "" : "s"} · Firm and Order
+            {s.lines.length > 0 && <ColumnsMenu {...columns.menu} />}
+          </span>
         </div>
         {s.lines.length === 0 ? (
           <p className="px-5 py-4 text-sm text-ink-muted">No Firm or Order rows of this PO in the shown order data.</p>
@@ -113,39 +138,36 @@ export function PoSummaryPanel({ po, uploadId }: { po: string; uploadId?: number
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-2xs font-semibold uppercase tracking-wider text-ink-faint">
-                  <SortTh label="Line" sortKey="po_line_number" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-5 py-2 font-semibold" />
-                  <SortTh label="Part Number" sortKey="part_number" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Type" sortKey="order_type" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Ship date" sortKey="ship_date" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Status" sortKey="status" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-3 py-2 font-semibold" />
-                  <SortTh label="Ordered" sortKey="ordered" align="right" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-2 py-2 text-right font-semibold" />
-                  <SortTh label="Pending" sortKey="pending" align="right" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-2 py-2 text-right font-semibold" />
-                  <SortTh label="Dispatched" sortKey="dispatched" align="right" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-2 py-2 text-right font-semibold" />
-                  <SortTh label="Delivered" sortKey="delivered" align="right" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-2 py-2 text-right font-semibold" />
-                  <SortTh label="Revenue" sortKey="revenue" align="right" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-3 py-2 text-right font-semibold" />
-                  {/* File: the last column. */}
-                  <SortTh label="File" sortKey="file" sort={lineSort} direction={lineDir} onSort={toggleSort} className="px-5 py-2 font-semibold" />
+                  {columns.shown.map((c, n) => columns.head(c, (
+                    <SortTh key={c.key} label={c.label} sortKey={c.sort!} align={c.align} sort={lineSort} direction={lineDir} onSort={toggleSort}
+                            className={`${edgePad(c.key, n, columns.shown.length)} py-2 font-semibold ${c.align === "right" ? "text-right" : ""}`} />
+                  )))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {sortedLines.map((l) => (
                   <tr key={`${l.po_line_number}|${l.part_number}|${l.ship_date}|${l.order_type}`} className="hover:bg-neutral-50">
-                    <td className="px-5 py-2 tabular text-ink-muted">{l.po_line_number}</td>
-                    <td className="px-3 py-2">
-                      <RelatedLink kind="part" value={l.part_number} uploadId={uploadId} />
-                      {l.description && <span className="block max-w-48 truncate text-xs text-ink-muted" title={l.description}>{l.description}</span>}
-                    </td>
-                    <td className="px-3 py-2 text-ink">{l.order_type}</td>
-                    <td className="whitespace-nowrap px-3 py-2 text-ink">{formatDate(l.ship_date)}</td>
-                    <td className="px-3 py-2"><StatusPill kind={l.status} /></td>
-                    <td className="px-2 py-2 text-right tabular text-ink">{formatQty(l.ordered)}<QtyChangeTip change={l.qty_change} field="ordered" /></td>
-                    <td className={`px-2 py-2 text-right tabular font-semibold ${Number(l.pending) > 0 ? "text-amber-700" : "text-ink-faint"}`}>{formatQty(l.pending)}</td>
-                    <td className="px-2 py-2 text-right tabular text-violet-700">{formatQty(l.dispatched)}<QtyChangeTip change={l.qty_change} field="dispatched" /></td>
-                    <td className="px-2 py-2 text-right tabular text-green-700">{formatQty(l.delivered)}</td>
-                    <td className="px-3 py-2 text-right tabular text-ink">{l.unpriced ? <span className="text-ink-faint">—</span> : money(l.revenue_ordered)}</td>
-                    <td className="whitespace-nowrap px-5 py-2">
-                      <FileCell line={l} />
-                    </td>
+                    {columns.shown.map((c, n) => {
+                      const pad = `${edgePad(c.key, n, columns.shown.length)} py-2`;
+                      switch (c.key) {
+                        case "line": return <td key={c.key} className={`${pad} tabular text-ink-muted`}>{l.po_line_number}</td>;
+                        case "part_number": return (
+                          <td key={c.key} className={pad}>
+                            <RelatedLink kind="part" value={l.part_number} uploadId={uploadId} />
+                            {l.description && <span className="block max-w-48 truncate text-xs text-ink-muted" title={l.description}>{l.description}</span>}
+                          </td>
+                        );
+                        case "type": return <td key={c.key} className={`${pad} text-ink`}>{l.order_type}</td>;
+                        case "ship_date": return <td key={c.key} className={`whitespace-nowrap ${pad} text-ink`}>{formatDate(l.ship_date)}</td>;
+                        case "status": return <td key={c.key} className={pad}><StatusPill kind={l.status} /></td>;
+                        case "ordered": return <td key={c.key} className={`${pad} text-right tabular text-ink`}>{formatQty(l.ordered)}<QtyChangeTip change={l.qty_change} field="ordered" /></td>;
+                        case "pending": return <td key={c.key} className={`${pad} text-right tabular font-semibold ${Number(l.pending) > 0 ? "text-amber-700" : "text-ink-faint"}`}>{formatQty(l.pending)}</td>;
+                        case "dispatched": return <td key={c.key} className={`${pad} text-right tabular text-violet-700`}>{formatQty(l.dispatched)}<QtyChangeTip change={l.qty_change} field="dispatched" /></td>;
+                        case "delivered": return <td key={c.key} className={`${pad} text-right tabular text-green-700`}>{formatQty(l.delivered)}</td>;
+                        case "revenue": return <td key={c.key} className={`${pad} text-right tabular text-ink`}>{l.unpriced ? <span className="text-ink-faint">—</span> : money(l.revenue_ordered)}</td>;
+                        default: return <td key={c.key} className={`whitespace-nowrap ${pad}`}><FileCell line={l} /></td>;
+                      }
+                    })}
                   </tr>
                 ))}
               </tbody>

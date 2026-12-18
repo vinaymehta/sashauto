@@ -52,7 +52,7 @@ export function VendorOrderSection({ orderId, manual = false, onPlaced }: { orde
           {state && (
             <span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
             <span className="text-xs text-ink-muted">
-              Order Qty <span className="tabular font-semibold text-ink">{state.order.qty !== null ? formatQty(state.order.qty) : "—"}</span>
+              Quantity <span className="tabular font-semibold text-ink">{state.order.qty !== null ? formatQty(state.order.qty) : "—"}</span>
               {state.order.combined ? <> (combined from {state.order.combined} orders)</> : null}
               {Number(state.order.dispatched) > 0 && <>{" · "}Dispatched <span className="tabular font-semibold text-ink">{formatQty(state.order.dispatched)}</span>
                 {" · "}To order <span className="tabular font-semibold text-ink">{formatQty(state.order.to_order)}</span></>}
@@ -78,7 +78,7 @@ export function VendorOrderSection({ orderId, manual = false, onPlaced }: { orde
             ) : state.placements.length === 0 ? (
               <p className="px-5 py-6 text-sm text-ink-muted">
                 {state.order.qty === null || Number(state.order.qty) <= 0
-                  ? "This order has no Qty to place with vendors."
+                  ? "This order has no Quantity to place with vendors."
                   : Number(state.order.to_order) <= 0
                     ? "SASH India has already dispatched this order, so there is nothing to place with vendors."
                     : state.vendors.length === 0 ? "No vendor is linked to this part." : "No PO generated yet."}
@@ -196,7 +196,7 @@ function AllocationForm({ state, path, onPlaced }: { state: VendorOrderState; pa
                 </span>
               </span>
               <span className="flex items-center gap-1.5">
-                <input type="text" inputMode="decimal" value={a?.qty ?? ""} disabled={!checked} placeholder="Qty" aria-label={`Quantity for ${v.vendor_name}`}
+                <input type="text" inputMode="decimal" value={a?.qty ?? ""} disabled={!checked} placeholder="Quantity" aria-label={`Quantity for ${v.vendor_name}`}
                        aria-invalid={bad || undefined}
                        onChange={(e) => setAlloc((current) => ({ ...current, [v.vendor_id]: { ...current[v.vendor_id]!, qty: e.target.value } }))}
                        className={`tabular h-8 w-24 rounded-md border bg-white px-2.5 text-right text-sm text-ink transition-colors focus:outline-none disabled:bg-neutral-50 disabled:text-ink-faint ${
@@ -232,7 +232,7 @@ function AllocationForm({ state, path, onPlaced }: { state: VendorOrderState; pa
             {state.pack_size > 1 && <span className="ml-1 text-xs">({fromMilli(orderQty * state.pack_size)} pcs)</span>}
           </span>
           <span className={`tabular text-xs font-semibold ${remaining === 0 ? "text-inc" : remaining > 0 ? "text-age-yellow-ink" : "text-dec"}`}>
-            {remaining === 0 ? "Fully allocated" : remaining > 0 ? `${fromMilli(remaining)} stays open for a later PO` : `${fromMilli(-remaining)} over the Qty to order`}
+            {remaining === 0 ? "Fully allocated" : remaining > 0 ? `${fromMilli(remaining)} stays open for a later PO` : `${fromMilli(-remaining)} over the Quantity to order`}
           </span>
         </div>
         {belowMoq.length > 0 && (

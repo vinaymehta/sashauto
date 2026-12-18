@@ -2,15 +2,19 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { RfqDetail, RfqLine } from "@/lib/types";
 import { AlertIcon, ChevronLeftIcon, DownloadIcon, ImageOffIcon, PencilIcon, RefreshIcon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import { useApi } from "@/components/use-api";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
+import { InvoiceNumberLink } from "@/components/invoices/invoice-number-link";
+import { RelatedLink } from "@/components/orders/related-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
 import { Alert } from "@/components/ui/feedback";
 import { PageHeader, Panel } from "@/components/ui/panel";
 import { Sheet } from "@/components/ui/sheet";
@@ -20,6 +24,21 @@ import { Table, Td, Th } from "@/components/ui/table";
 type SheetData = { data: RfqDetail; commodities: { letter: string; name: string }[] };
 const CURRENCIES = ["USD", "EUR", "CAD", "GBP", "AUD", "BRL", "INR", "MXN", "ZAR"];
 const dash = <span className="text-ink-faint">—</span>;
+// The columns of the working sheet (Columns chooses and orders them per user), with their widths; Description takes
+// what is left.
+const SHEET_COLUMNS: (ColumnDef & { width?: string })[] = [
+  { key: "image", label: "Image", width: "w-24" },
+  { key: "deere_pn", label: "Deere PN", width: "w-32" },
+  { key: "sash_pn", label: "SASH PN", width: "w-44" },
+  { key: "description", label: "Description" },
+  { key: "shop", label: "Deere shop", width: "w-28" },
+  { key: "eau", label: "EAU", align: "right", width: "w-20" },
+  { key: "online_price", label: "Online price", width: "w-32" },
+  { key: "value", label: "Value", align: "right", width: "w-28" },
+  { key: "moq", label: "MOQ", align: "right", width: "w-24" },
+  { key: "price", label: "Price", align: "right", width: "w-24" },
+  { key: "tooling", label: "Tooling cost", align: "right", width: "w-28" },
+];
 const SOURCE_SHORT: Record<NonNullable<RfqLine["price_source"]>, string> = {
   deere_shop: "shop.deere.com", rdo: "RDO Equipment", aftermarket: "US aftermarket", other_country: "Other country",
 };
@@ -28,7 +47,8 @@ const SOURCE_SHORT: Record<NonNullable<RfqLine["price_source"]>, string> = {
 // photo and link, EAU, Value (EAU × online price) and SASH's MOQ / Price / Tooling Cost. The SASH PN comes from Products
 // or the rule (letters reversed + commodity letter + digits reversed); a part no letter fits waits for one to be chosen.
 // The online price is entered with where it came from, in the SOP's order; Download gives "RFQ <n> Working Sheet.xlsx".
-// Internal only: Deere PN and SASH PN side by side.
+// Internal only: Deere PN and SASH PN side by side. The Deere PN opens its Product summary, an invoice the Price came
+// from opens in a window; Columns chooses and orders the columns.
 export default function RfqWorkingSheetPage() {
   const { id } = useParams<{ id: string }>();
   const notify = useToast();
@@ -38,6 +58,7 @@ export default function RfqWorkingSheetPage() {
   const [numbering, setNumbering] = useState<RfqLine | null>(null);
   const [looking, setLooking] = useState(false);
   const [pricingUp, setPricingUp] = useState(false);
+  const columns = useTableColumns("rfq_working_sheet", SHEET_COLUMNS);
 
   async function save(line: RfqLine, body: object, done?: string) {
     try {
@@ -119,6 +140,9 @@ export default function RfqWorkingSheetPage() {
         </p>
       )}
       <Panel flush>
+        {rfq && rfq.lines.length > 0 && (
+          <div className="flex justify-end gap-1 border-b border-line px-4 py-2 sm:px-6"><ColumnsMenu {...columns.menu} /></div>
+        )}
         {loading && !rfq ? <TableSkeleton rows={6} columns={10} />
           : rfq && rfq.lines.length === 0 ? (
             <div className="p-6 text-sm text-ink-muted">
@@ -128,81 +152,96 @@ export default function RfqWorkingSheetPage() {
             // Description takes what is left (at least ~14rem); narrower screens scroll the table inside its card.
             <Table fixed dense minWidth="min-w-[1260px]">
               <colgroup>
-                <col className="w-24" /><col className="w-32" /><col className="w-44" /><col /><col className="w-28" /><col className="w-20" />
-                <col className="w-32" /><col className="w-28" /><col className="w-24" /><col className="w-24" /><col className="w-28" />
+                {columns.shown.map((c) => <col key={c.key} className={c.width} />)}
               </colgroup>
               <thead>
                 <tr>
-                  <Th>Image</Th><Th>Deere PN</Th><Th>SASH PN</Th><Th>Description</Th><Th>Deere shop</Th><Th align="right">EAU</Th>
-                  <Th>Online price</Th><Th align="right">Value</Th><Th align="right">MOQ</Th><Th align="right">Price</Th><Th align="right">Tooling cost</Th>
+                  {columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}
                 </tr>
               </thead>
               <tbody>
-                {rfq.lines.map((l) => (
-                  <tr key={l.id} className="text-sm hover:bg-neutral-50">
-                    <Td className="py-2 align-top">
-                      {l.has_image
-                        // eslint-disable-next-line @next/next/no-img-element -- served by the API (RFQ users only), not a static asset
-                        ? <img src={`/api/rfqs/${id}/lines/${l.id}/image`} alt={`${l.part_number} from the Deere shop`} className="h-14 w-14 rounded border border-line bg-white object-contain" />
-                        : <span className="flex h-14 w-14 items-center justify-center rounded border border-dashed border-line text-ink-faint" title={l.shop_checked_at ? "The Deere shop has no photo" : "Not looked up yet"}><ImageOffIcon size={18} /></span>}
-                    </Td>
-                    <Td className="py-3 align-top">
-                      <span className="block font-semibold text-ink">{l.part_number ?? dash}</span>
-                      <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
-                    </Td>
-                    <Td className="whitespace-normal! py-3 align-top">
-                      <button type="button" onClick={() => setNumbering(l)} className="group block w-full text-left" title="Commodity letter / type the SASH PN">
-                        {l.sash_pn ? (
-                          <span className="flex items-center gap-1.5">
-                            <span className="font-semibold text-ink">{l.sash_pn}</span>
-                            <PencilIcon size={12} className="text-ink-faint opacity-0 group-hover:opacity-100" />
+                {rfq.lines.map((l) => {
+                  const cells: Record<string, ReactNode> = {
+                    image: (
+                      <Td key="image" className="py-2 align-top">
+                        {l.has_image
+                          // eslint-disable-next-line @next/next/no-img-element -- served by the API (RFQ users only), not a static asset
+                          ? <img src={`/api/rfqs/${id}/lines/${l.id}/image`} alt={`${l.part_number} from the Deere shop`} className="h-14 w-14 rounded border border-line bg-white object-contain" />
+                          : <span className="flex h-14 w-14 items-center justify-center rounded border border-dashed border-line text-ink-faint" title={l.shop_checked_at ? "The Deere shop has no photo" : "Not looked up yet"}><ImageOffIcon size={18} /></span>}
+                      </Td>
+                    ),
+                    deere_pn: (
+                      <Td key="deere_pn" className="py-3 align-top">
+                        <span className="block font-semibold text-ink">{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
+                        <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
+                      </Td>
+                    ),
+                    sash_pn: (
+                      <Td key="sash_pn" className="whitespace-normal! py-3 align-top">
+                        <button type="button" onClick={() => setNumbering(l)} className="group block w-full text-left" title="Commodity letter / type the SASH PN">
+                          {l.sash_pn ? (
+                            <span className="flex items-center gap-1.5">
+                              <span className="font-semibold text-ink">{l.sash_pn}</span>
+                              <PencilIcon size={12} className="text-ink-faint opacity-0 group-hover:opacity-100" />
+                            </span>
+                          ) : <span className="font-semibold text-dec">Choose letter…</span>}
+                          <span className="mt-0.5 block">
+                            {l.sash_pn_source === "product" && <Badge tone="up">From Products</Badge>}
+                            {l.sash_pn_source === "rule" && <Badge>Rule · {l.commodity_letter}{l.commodity_manual ? " (chosen)" : ""}</Badge>}
+                            {l.sash_pn_source === "manual" && <Badge tone="warn">Typed by hand</Badge>}
                           </span>
-                        ) : <span className="font-semibold text-dec">Choose letter…</span>}
-                        <span className="mt-0.5 block">
-                          {l.sash_pn_source === "product" && <Badge tone="up">From Products</Badge>}
-                          {l.sash_pn_source === "rule" && <Badge>Rule · {l.commodity_letter}{l.commodity_manual ? " (chosen)" : ""}</Badge>}
-                          {l.sash_pn_source === "manual" && <Badge tone="warn">Typed by hand</Badge>}
-                        </span>
-                        {l.sash_pn_note && <span className={`mt-1 block text-xs ${l.sash_pn ? "text-ink-muted" : "text-dec"}`}>{l.sash_pn_note}</span>}
-                      </button>
-                    </Td>
-                    <Td className="whitespace-normal! py-3 align-top">
-                      <span className="block break-words text-ink">{l.description ?? dash}</span>
-                      {l.shop_description && l.shop_description.toUpperCase() !== (l.description ?? "").toUpperCase() && (
-                        <span className="block text-xs text-ink-muted">Deere shop: {l.shop_description}</span>
-                      )}
-                    </Td>
-                    <Td className="whitespace-normal! py-3 align-top">
-                      {l.shop_url
-                        ? <a href={l.shop_url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:underline">Open part page</a>
-                        : <span className="text-xs text-ink-faint">{l.shop_checked_at ? "Not on the Deere shop" : "Not looked up yet"}</span>}
-                    </Td>
-                    <Td align="right" className="tabular py-3 align-top">{l.eau ? formatQty(l.eau) : dash}</Td>
-                    <Td className="whitespace-normal! py-3 align-top">
-                      <button type="button" onClick={() => setPricing(l)} className="block text-left">
-                        {l.online_price ? (<>
-                          <span className="tabular block font-medium text-ink">{formatQty(l.online_price)} {l.price_currency}</span>
-                          <span className="block text-xs text-ink-muted">{l.price_source ? SOURCE_SHORT[l.price_source] : "—"}</span>
-                          {l.price_note && <span className="block max-w-56 text-xs text-ink-muted">{l.price_note}</span>}
-                        </>) : <span className="font-medium text-accent hover:underline">Add price</span>}
-                      </button>
-                    </Td>
-                    <Td align="right" className="py-3 align-top">
-                      {l.value ? (
-                        <span className="tabular inline-flex items-center gap-1 font-medium" title={l.price_source !== "deere_shop" ? `Price from ${l.price_source ? rfq.price_sources[l.price_source] : "—"}${l.price_note ? `: ${l.price_note}` : ""}` : undefined}>
-                          {l.price_source && l.price_source !== "deere_shop" && <AlertIcon size={12} className="text-tint-amber-ink" />}
-                          {formatQty(l.value)}{l.price_currency && l.price_currency !== "USD" ? ` ${l.price_currency}` : ""}
-                        </span>
-                      ) : dash}
-                    </Td>
-                    <Td className="py-2 align-top"><NumberInput key={`m${l.sash_moq}`} label={`MOQ of ${l.part_number}`} value={l.sash_moq} onSave={(v) => save(l, { sash_moq: v })} /></Td>
-                    <Td className="py-2 align-top">
-                      <NumberInput key={`p${l.sash_price}`} label={`Price of ${l.part_number}`} value={l.sash_price} onSave={(v) => save(l, { sash_price: v })} />
-                      {l.sash_price_source && <span className="block px-2 text-right text-xs text-ink-muted">{priceSourceText(l.sash_price_source)}</span>}
-                    </Td>
-                    <Td className="py-2 align-top"><NumberInput key={`t${l.sash_tooling_cost}`} label={`Tooling cost of ${l.part_number}`} value={l.sash_tooling_cost} onSave={(v) => save(l, { sash_tooling_cost: v })} /></Td>
-                  </tr>
-                ))}
+                          {l.sash_pn_note && <span className={`mt-1 block text-xs ${l.sash_pn ? "text-ink-muted" : "text-dec"}`}>{l.sash_pn_note}</span>}
+                        </button>
+                      </Td>
+                    ),
+                    description: (
+                      <Td key="description" className="whitespace-normal! py-3 align-top">
+                        <span className="block break-words text-ink">{l.description ?? dash}</span>
+                        {l.shop_description && l.shop_description.toUpperCase() !== (l.description ?? "").toUpperCase() && (
+                          <span className="block text-xs text-ink-muted">Deere shop: {l.shop_description}</span>
+                        )}
+                      </Td>
+                    ),
+                    shop: (
+                      <Td key="shop" className="whitespace-normal! py-3 align-top">
+                        {l.shop_url
+                          ? <a href={l.shop_url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:underline">Open part page</a>
+                          : <span className="text-xs text-ink-faint">{l.shop_checked_at ? "Not on the Deere shop" : "Not looked up yet"}</span>}
+                      </Td>
+                    ),
+                    eau: <Td key="eau" align="right" className="tabular py-3 align-top">{l.eau ? formatQty(l.eau) : dash}</Td>,
+                    online_price: (
+                      <Td key="online_price" className="whitespace-normal! py-3 align-top">
+                        <button type="button" onClick={() => setPricing(l)} className="block text-left">
+                          {l.online_price ? (<>
+                            <span className="tabular block font-medium text-ink">{formatQty(l.online_price)} {l.price_currency}</span>
+                            <span className="block text-xs text-ink-muted">{l.price_source ? SOURCE_SHORT[l.price_source] : "—"}</span>
+                            {l.price_note && <span className="block max-w-56 text-xs text-ink-muted">{l.price_note}</span>}
+                          </>) : <span className="font-medium text-accent hover:underline">Add price</span>}
+                        </button>
+                      </Td>
+                    ),
+                    value: (
+                      <Td key="value" align="right" className="py-3 align-top">
+                        {l.value ? (
+                          <span className="tabular inline-flex items-center gap-1 font-medium" title={l.price_source !== "deere_shop" ? `Price from ${l.price_source ? rfq.price_sources[l.price_source] : "—"}${l.price_note ? `: ${l.price_note}` : ""}` : undefined}>
+                            {l.price_source && l.price_source !== "deere_shop" && <AlertIcon size={12} className="text-tint-amber-ink" />}
+                            {formatQty(l.value)}{l.price_currency && l.price_currency !== "USD" ? ` ${l.price_currency}` : ""}
+                          </span>
+                        ) : dash}
+                      </Td>
+                    ),
+                    moq: <Td key="moq" className="py-2 align-top"><NumberInput key={`m${l.sash_moq}`} label={`MOQ of ${l.part_number}`} value={l.sash_moq} onSave={(v) => save(l, { sash_moq: v })} /></Td>,
+                    price: (
+                      <Td key="price" className="py-2 align-top">
+                        <NumberInput key={`p${l.sash_price}`} label={`Price of ${l.part_number}`} value={l.sash_price} onSave={(v) => save(l, { sash_price: v })} />
+                        {l.sash_price_source && <span className="block px-2 text-right text-xs text-ink-muted">{priceSource(l.sash_price_source, l.part_number)}</span>}
+                      </Td>
+                    ),
+                    tooling: <Td key="tooling" className="py-2 align-top"><NumberInput key={`t${l.sash_tooling_cost}`} label={`Tooling cost of ${l.part_number}`} value={l.sash_tooling_cost} onSave={(v) => save(l, { sash_tooling_cost: v })} /></Td>,
+                  };
+                  return <tr key={l.id} className="text-sm hover:bg-neutral-50">{columns.shown.map((c) => cells[c.key])}</tr>;
+                })}
               </tbody>
             </Table>
           ) : null}
@@ -223,11 +262,12 @@ function BackLink() {
   );
 }
 
-// Under SASH's Price: where it came from.
-function priceSourceText(s: NonNullable<RfqLine["sash_price_source"]>) {
+// Under SASH's Price: where it came from; the SASH invoice opens in a window (at the part's rows of a dispatched list).
+function priceSource(s: NonNullable<RfqLine["sash_price_source"]>, part: string | null): ReactNode {
   if (s.source === "entered") return "Typed in";
   if (s.source === "product") return "From Product table";
-  return `From invoice ${s.invoice}${s.invoice_date ? ` (${formatDate(s.invoice_date)})` : ""}`;
+  if (!s.invoice) return "From invoice";
+  return <>From invoice <InvoiceNumberLink number={s.invoice} kind={s.kind} part={part ?? undefined} />{s.invoice_date ? ` (${formatDate(s.invoice_date)})` : ""}</>;
 }
 
 // A number SASH fills in (MOQ, Price, Tooling Cost): saved when the box is left. Rendered with key = the saved value.

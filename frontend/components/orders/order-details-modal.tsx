@@ -12,7 +12,9 @@ import { useToast } from "../toast";
 import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { RelatedLink } from "./related-popover";
-import { Sheet } from "../ui/sheet";
+import { InvoiceNumberLink } from "../invoices/invoice-number-link";
+import { ColumnsMenu } from "../ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 import { PartThumbnail } from "../products/part-thumbnail";
 
 type Source = OrderRow["source_data"];
@@ -47,38 +49,71 @@ export function OrderDetailsLink({ row }: { row: OrderRow }) {
 const AGE_DOT = { green: "bg-age-green-ink", yellow: "bg-age-yellow-ink", red: "bg-age-red-ink" } as const;
 const AGE_DOT_TITLE = AGE_TITLE;
 
-const COLUMNS: { label: string; value: (r: OrderRow, description: string | null) => ReactNode; align?: "right" | "center" }[] = [
-  { label: "Deere Part Number", value: (r) => r.part_number },
-  { label: "Order Type", value: (r) => r.order_type },
-  { label: "Due Date", value: (r) => (r.due_date ? formatDate(r.due_date) : null) },
-  { label: "Firm Date", value: (r) => (r.came_firm_date ? formatDate(r.came_firm_date) : null) },
-  { label: "Effective Firm Date", value: (r) => (r.firm_date ? formatDate(r.firm_date) : null) },
-  { label: "Ship Date", value: (r) => formatDate(r.ship_date) },
-  { label: "Quantity", value: (r) => (r.qty === null ? null : formatQty(r.qty)), align: "right" },
+// A column of the Schedule: its key (Columns saves the user's choice by it), label and value.
+type ScheduleColumn = ColumnDef & { value: (r: OrderRow, description: string | null) => ReactNode };
+
+// Labels of the columns from Deere's file are its own headers (Part Number, Type, Qty, Unit Price, EC Level, …).
+// Part Number (Product summary), Invoice No. (the invoices) and MOQ are drawn by scheduleCell.
+const COLUMNS: ScheduleColumn[] = [
+  { key: "part_number", label: "Part Number", value: (r) => r.part_number },
+  { key: "type", label: "Type", value: (r) => r.order_type },
+  { key: "due_date", label: "Due Date", value: (r) => (r.due_date ? formatDate(r.due_date) : null) },
+  { key: "firm_date", label: "Firm Date", value: (r) => (r.came_firm_date ? formatDate(r.came_firm_date) : null) },
+  { key: "effective_firm_date", label: "Effective Firm Date", value: (r) => (r.firm_date ? formatDate(r.firm_date) : null) },
+  { key: "ship_date", label: "Ship Date", value: (r) => formatDate(r.ship_date) },
+  { key: "qty", label: "Quantity", value: (r) => (r.qty === null ? null : formatQty(r.qty)), align: "right" },
   // Dispatch on uploaded SASH India invoices: their numbers, the Order Qty, Qty shipped and Balance (Order less Shipped).
-  { label: "Invoice No.", value: (r) => [...new Set((r.invoice_moves ?? []).filter((m) => m.kind === "india").map((m) => m.invoice_number))].join(", ") || r.dispatch_invoice || null },
-  { label: "Order Qty", value: (r) => (r.shipped_qty && r.order_qty ? formatQty(r.order_qty) : null), align: "right" },
-  { label: "Shipped Qty", value: (r) => (r.shipped_qty ? formatQty(r.shipped_qty) : null), align: "right" },
-  { label: "Balance Qty", value: (r) => (r.shipped_qty && r.balance_qty ? formatQty(r.balance_qty) : null), align: "right" },
+  { key: "invoice_no", label: "Invoice No.", value: (r) => indiaInvoices(r).map((i) => i.number).join(", ") || null },
+  { key: "shipped_qty", label: "Shipped Quantity", value: (r) => (r.shipped_qty ? formatQty(r.shipped_qty) : null), align: "right" },
+  { key: "balance_qty", label: "Balance Quantity", value: (r) => (r.shipped_qty && r.balance_qty ? formatQty(r.balance_qty) : null), align: "right" },
   // ✓ / ✗: the row's Qty (a combined row's total) reaches the part's MOQ or not (MoqMark).
-  { label: "MOQ", value: () => null, align: "center" },
-  { label: "UOM", value: () => null },
-  { label: "Price", value: (r) => price(src(r.source_data, "Unit Price")), align: "right" },
-  { label: "Unit of Price", value: () => null },
-  { label: "Currency", value: () => null },
-  { label: "Description", value: (_, description) => description },
-  { label: "Supplier Part Number", value: (r) => r.supplier_part_number },
-  { label: "Last Receipt Date", value: (r) => (r.last_receipt_date ? formatDate(r.last_receipt_date) : null) },
-  { label: "Last Receipt Quantity", value: (r) => (r.last_receipt_qty === null ? null : formatQty(r.last_receipt_qty)), align: "right" },
-  { label: "Shipment ID", value: () => null },
-  { label: "Packing List Number", value: (r) => r.last_packing_list_number },
-  { label: "Engineering Change Level", value: (r) => src(r.source_data, "EC Level") },
-  { label: "International Harmonized Commodity Code", value: () => null },
-  { label: "Manufacturer", value: () => null },
-  { label: "Container Code", value: () => null },
-  { label: "Qty per Container", value: () => null },
-  { label: "Dock Code", value: (r) => r.dock_number },
+  { key: "moq", label: "MOQ", value: () => null, align: "center" },
+  { key: "uom", label: "UOM", value: () => null },
+  { key: "unit_price", label: "Unit Price", value: (r) => price(src(r.source_data, "Unit Price")), align: "right" },
+  { key: "unit_of_price", label: "Unit of Price", value: () => null },
+  { key: "currency", label: "Currency", value: () => null },
+  { key: "description", label: "Description", value: (_, description) => description },
+  { key: "supplier_part_number", label: "Supplier Part Number", value: (r) => r.supplier_part_number },
+  { key: "last_receipt_date", label: "Last Receipt Date", value: (r) => (r.last_receipt_date ? formatDate(r.last_receipt_date) : null) },
+  { key: "last_receipt_qty", label: "Last Receipt Quantity", value: (r) => (r.last_receipt_qty === null ? null : formatQty(r.last_receipt_qty)), align: "right" },
+  { key: "shipment_id", label: "Shipment ID", value: () => null },
+  { key: "last_packing_list_number", label: "Last Packing List Number", value: (r) => r.last_packing_list_number },
+  { key: "ec_level", label: "EC Level", value: (r) => src(r.source_data, "EC Level") },
+  { key: "commodity_code", label: "International Harmonized Commodity Code", value: () => null },
+  { key: "manufacturer", label: "Manufacturer", value: () => null },
+  { key: "container_code", label: "Container Code", value: () => null },
+  { key: "qty_per_container", label: "Quantity per Container", value: () => null },
+  { key: "dock_number", label: "Dock Number", value: (r) => r.dock_number },
 ];
+
+// The SASH India invoices of a Schedule row: the uploaded ones (with their id), else the numbers of its Dispatched mark
+// or the dispatched orders list (looked up by number when clicked).
+function indiaInvoices(r: OrderRow): { number: string; id?: number }[] {
+  const uploaded = new Map((r.invoice_moves ?? []).filter((m) => m.kind === "india").map((m) => [m.invoice_number, m.invoice_id]));
+  if (uploaded.size) return [...uploaded].map(([number, id]) => ({ number, id }));
+  return [...new Set((r.dispatch_invoice ?? "").split(",").map((n) => n.trim()).filter(Boolean))].map((number) => ({ number }));
+}
+
+// A Schedule cell's content by its column: Part Number opens the Product summary, each Invoice No. opens the invoice
+// in a window, MOQ is ✓ / ✗ (for `moqQty`: the row's Qty, a combined row's total); the rest their value or "—".
+function scheduleCell(c: ScheduleColumn, r: OrderRow, description: string | null, moqQty: string | null): ReactNode {
+  const none = <span className="text-neutral-300">—</span>;
+  switch (c.key) {
+    case "part_number": return <RelatedLink kind="part" value={r.part_number} />;
+    case "moq": return <MoqMark qty={moqQty} />;
+    case "invoice_no": {
+      const invoices = indiaInvoices(r);
+      if (invoices.length === 0) return none;
+      return invoices.map((i, n) => (
+        <Fragment key={i.number}>
+          {n > 0 && ", "}
+          <InvoiceNumberLink number={i.number} id={i.id} kind="india" part={r.part_number} />
+        </Fragment>
+      ));
+    }
+    default: return c.value(r, description) ?? none;
+  }
+}
 
 // Order details content, in the app's card and table style: the order's facts (only fields the file has), its
 // Ship To address, and every row of the same PO Number + Part Number + Type (`rows`, the clicked row highlighted).
@@ -97,8 +132,9 @@ export function OrderDetailsBody({ row, rows, description, combined = [], onChan
     ["Unit", row.unit?.trim() || null],
     ["MOQ", group?.moq ? `${formatQty(group.moq)}${group.pack_size > 1 ? ` sets (${formatQty(group.moq_pcs ?? String(Number(group.moq) * group.pack_size))} pcs)` : ""}` : null],
   ] as [string, string | null][]).filter(([, value]) => value);
-  // Every column of the supplier-portal order view, also when the file has no value for it.
-  const columns = COLUMNS;
+  // Every column of the supplier-portal order view, also when the file has no value for it (Columns / Arrange choose
+  // and order them per user).
+  const columns = useTableColumns("order_schedule", COLUMNS);
   const today = new Date();
 
   return (
@@ -158,23 +194,24 @@ export function OrderDetailsBody({ row, rows, description, combined = [], onChan
       <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-white shadow-card">
         <div className="flex items-center justify-between gap-2 border-b border-neutral-100 px-5 py-3">
           <h3 className="text-sm font-semibold text-ink">Schedule</h3>
-          <span className="text-xs text-ink-muted">{rows.length} row{rows.length === 1 ? "" : "s"}</span>
+          <span className="ml-auto text-xs text-ink-muted">{rows.length} row{rows.length === 1 ? "" : "s"}</span>
+          <ColumnsMenu {...columns.menu} />
         </div>
         <div className="overflow-x-auto">
           <table className="min-w-full border-collapse text-sm">
             <thead>
               <tr>
                 <th aria-label="Age" className="h-10 w-8 border-b border-neutral-200 bg-neutral-50 pl-5" />
-                {columns.map((c) => (
-                  <th key={c.label} className={`h-10 whitespace-nowrap border-b border-neutral-200 bg-neutral-50 px-3 text-xs font-bold uppercase tracking-wider text-neutral-800 last:pr-5 ${
+                {columns.shown.map((c) => columns.head(c, (
+                  <th key={c.key} className={`h-10 whitespace-nowrap border-b border-neutral-200 bg-neutral-50 px-3 text-xs font-bold uppercase tracking-wider text-neutral-800 last:pr-5 ${
                     c.align === "right" ? "text-right" : c.align === "center" ? "text-center" : "text-left"}`}>
                     {c.label}
                   </th>
-                ))}
+                )))}
               </tr>
             </thead>
             <MoqContext.Provider value={group?.moq ?? null}>
-              <ScheduleRows row={row} rows={rows} description={description} groups={combined} today={today} onChanged={onChanged} />
+              <ScheduleRows row={row} rows={rows} columns={columns.shown} description={description} groups={combined} today={today} onChanged={onChanged} />
             </MoqContext.Provider>
           </table>
         </div>
@@ -184,9 +221,9 @@ export function OrderDetailsBody({ row, rows, description, combined = [], onChan
 }
 
 // Schedule rows. The orders of a combined order are listed under one tinted row (combined Qty, first to last Ship
-// Date) that opens and closes on click; all start closed.
-function ScheduleRows({ row, rows, description, groups, today, onChanged }: {
-  row: OrderRow; rows: OrderRow[]; description: string | null; groups: ScheduleGroup[]; today: Date; onChanged?: () => void;
+// Date) that opens and closes on click; all start closed. `columns`: the shown columns, in the user's order.
+function ScheduleRows({ row, rows, columns, description, groups, today, onChanged }: {
+  row: OrderRow; rows: OrderRow[]; columns: ScheduleColumn[]; description: string | null; groups: ScheduleGroup[]; today: Date; onChanged?: () => void;
 }) {
   const [open, setOpen] = useState<Set<number>>(() => new Set());
   const groupOf = new Map(groups.flatMap((g) => g.member_ids.map((id) => [id, g] as const)));
@@ -204,19 +241,19 @@ function ScheduleRows({ row, rows, description, groups, today, onChanged }: {
     <tbody>
       {rows.map((r) => {
         const g = groupOf.get(r.id);
-        if (!g) return <ScheduleTr key={r.id} r={r} current={r.id === row.id} description={description} today={today} takenOut={takenOut.has(r.id)} />;
+        if (!g) return <ScheduleTr key={r.id} r={r} columns={columns} current={r.id === row.id} description={description} today={today} takenOut={takenOut.has(r.id)} />;
         if (r.id !== g.anchor_id) return null; // listed under its combined order
         const members = g.member_ids.map((id) => byId.get(id)).filter((m): m is OrderRow => m !== undefined);
         const expanded = open.has(g.anchor_id);
         return (
           <Fragment key={r.id}>
-            <CombinedTr group={g} members={members} expanded={expanded} description={description} onToggle={() => toggle(g.anchor_id)} />
+            <CombinedTr group={g} members={members} columns={columns} expanded={expanded} description={description} onToggle={() => toggle(g.anchor_id)} />
             {expanded && members.map((m) => (
-              <ScheduleTr key={m.id} r={m} current={m.id === row.id} description={description} today={today} member
+              <ScheduleTr key={m.id} r={m} columns={columns} current={m.id === row.id} description={description} today={today} member
                           manual={g.manual_ids.includes(m.id)} removable={!g.placed && m.id !== g.anchor_id} anchorId={g.anchor_id}
                           onChanged={onChanged} />
             ))}
-            {expanded && <CombinedActions group={g} rows={byId} onChanged={onChanged} />}
+            {expanded && <CombinedActions group={g} rows={byId} span={columns.length + 1} onChanged={onChanged} />}
           </Fragment>
         );
       })}
@@ -226,9 +263,9 @@ function ScheduleRows({ row, rows, description, groups, today, onChanged }: {
 
 // One order of the Schedule. `member`: listed under a combined order; `manual`: added to it by an admin. An admin
 // can take any order but the first out of a combined order (`removable`, before the PO is generated); `takenOut`:
-// an order taken out of one.
-function ScheduleTr({ r, current, description, today, member = false, manual = false, removable = false, takenOut = false, anchorId, onChanged }: {
-  r: OrderRow; current: boolean; description: string | null; today: Date; member?: boolean; manual?: boolean;
+// an order taken out of one. Their tags and the take-out button follow the first shown column.
+function ScheduleTr({ r, columns, current, description, today, member = false, manual = false, removable = false, takenOut = false, anchorId, onChanged }: {
+  r: OrderRow; columns: ScheduleColumn[]; current: boolean; description: string | null; today: Date; member?: boolean; manual?: boolean;
   removable?: boolean; takenOut?: boolean; anchorId?: number; onChanged?: () => void;
 }) {
   const notify = useToast();
@@ -255,12 +292,16 @@ function ScheduleTr({ r, current, description, today, member = false, manual = f
         <span title={age ? AGE_DOT_TITLE[age] : "Under 30 days since Effective Firm Date, or no Effective Firm Date"}
               className={`block h-2.5 w-2.5 rounded-full ${age ? AGE_DOT[age] : "bg-neutral-200"}`} />
       </td>
-      {COLUMNS.map((c, i) => (
-        <td key={c.label} className={`h-11 whitespace-nowrap border-b border-neutral-100 px-3 text-ink last:pr-5 ${
+      {columns.map((c, i) => {
+        // Every order with a Qty shows its own Effective Firm Date, inside a combined order too (another line with the
+        // same PO Line and Ship Date but no Qty would otherwise show theirs).
+        const value = c.key === "effective_firm_date" && r.qty === null ? <span className="text-neutral-300">—</span> : scheduleCell(c, r, description, r.qty);
+        return (
+        <td key={c.key} className={`h-11 whitespace-nowrap border-b border-neutral-100 px-3 text-ink last:pr-5 ${
           c.align === "right" ? "tabular text-right" : c.align === "center" ? "text-center" : ""} ${current ? "font-semibold" : ""}`}>
           {i === 0 ? (
             <span className="inline-flex items-center gap-1.5">
-              {c.value(r, description)}
+              {value}
               {manual && <span className="rounded border border-tint-violet-ink/25 bg-white px-1.5 py-px text-xs font-medium text-tint-violet-ink">Added manually</span>}
               {takenOut && <span className="rounded border border-line bg-white px-1.5 py-px text-xs font-medium text-ink-muted">Taken out</span>}
               {removable && admin && (
@@ -271,22 +312,18 @@ function ScheduleTr({ r, current, description, today, member = false, manual = f
                 </button>
               )}
             </span>
-          ) : c.label === "MOQ" ? (
-            <MoqMark qty={r.qty} />
-          ) : c.label === "Effective Firm Date" && r.qty === null ? (
-            // Every order with a Qty shows its own Effective Firm Date, inside a combined order too (another line with the same
-            // PO Line and Ship Date but no Qty would otherwise show theirs).
-            <span className="text-neutral-300">—</span>
-          ) : c.value(r, description) ?? <span className="text-neutral-300">—</span>}
+          ) : value}
         </td>
-      ))}
+        );
+      })}
     </tr>
   );
 }
 
-// The tinted row of a combined order: the first order's values with the combined Qty and the Ship Date range.
-function CombinedTr({ group, members, expanded, description, onToggle }: {
-  group: ScheduleGroup; members: OrderRow[]; expanded: boolean; description: string | null; onToggle: () => void;
+// The tinted row of a combined order: the first order's values with the combined Qty and the Ship Date range; its tags
+// follow the first shown column. Links in it (part, invoices) do not open or close it.
+function CombinedTr({ group, members, columns, expanded, description, onToggle }: {
+  group: ScheduleGroup; members: OrderRow[]; columns: ScheduleColumn[]; expanded: boolean; description: string | null; onToggle: () => void;
 }) {
   const anchor = members.find((m) => m.id === group.anchor_id) ?? members[0]!;
   // The combined order's own Firm Date (the day it reached the MOQ), not its first order's.
@@ -298,29 +335,31 @@ function CombinedTr({ group, members, expanded, description, onToggle }: {
       <td className="h-11 border-b border-tint-violet-ink/15 pl-5 text-tint-violet-ink">
         {expanded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
       </td>
-      {COLUMNS.map((c, i) => (
-        <td key={c.label} className={`h-11 whitespace-nowrap border-b border-tint-violet-ink/15 px-3 text-ink last:pr-5 ${
+      {columns.map((c, i) => {
+        const value = c.key === "ship_date" && first && last ? (first === last ? formatDate(first) : `${formatDate(first)} – ${formatDate(last)}`)
+          // The invoice window is on <body>, but React clicks in it still reach this row.
+          : c.key === "invoice_no" ? <span onClick={(e) => e.stopPropagation()}>{scheduleCell(c, merged, description, group.total)}</span>
+          : scheduleCell(c, merged, description, group.total);
+        return (
+        <td key={c.key} className={`h-11 whitespace-nowrap border-b border-tint-violet-ink/15 px-3 text-ink last:pr-5 ${
           c.align === "right" ? "tabular text-right" : c.align === "center" ? "text-center" : ""}`}>
           {i === 0 ? (
             <span className="inline-flex items-center gap-1.5">
-              <RelatedLink kind="part" value={anchor.part_number} />
+              {value}
               <span className="rounded border border-tint-violet-ink/25 bg-white px-1.5 py-px text-xs font-medium text-tint-violet-ink">Combined · {members.length}</span>
               {group.below_moq && <span className="rounded bg-age-yellow px-1.5 py-px text-xs font-medium text-age-yellow-ink">Below MOQ {formatQty(group.moq)}</span>}
             </span>
-          ) : c.label === "MOQ" ? (
-            <MoqMark qty={group.total} />
-          ) : c.label === "Ship Date" && first && last ? (
-            first === last ? formatDate(first) : `${formatDate(first)} – ${formatDate(last)}`
-          ) : c.value(merged, description) ?? <span className="text-neutral-300">—</span>}
+          ) : value}
         </td>
-      ))}
+        );
+      })}
     </tr>
   );
 }
 
 // Under an open combined order: its total against the MOQ and, for an admin once it reached the MOQ, adding later
-// orders of the same PO + Part + Type by hand (not after its PO is generated).
-function CombinedActions({ group, rows, onChanged }: { group: ScheduleGroup; rows: Map<number, OrderRow>; onChanged?: () => void }) {
+// orders of the same PO + Part + Type by hand (not after its PO is generated). `span`: the Schedule's column count.
+function CombinedActions({ group, rows, span, onChanged }: { group: ScheduleGroup; rows: Map<number, OrderRow>; span: number; onChanged?: () => void }) {
   const notify = useToast();
   const admin = can(useSession().user, "orders", "edit"); // Orders edit permission
   const [adding, setAdding] = useState(false);
@@ -345,7 +384,7 @@ function CombinedActions({ group, rows, onChanged }: { group: ScheduleGroup; row
 
   return (
     <tr className="bg-tint-violet/25">
-      <td colSpan={COLUMNS.length + 1} className="border-b border-tint-violet-ink/15 px-5 py-2.5 text-xs text-ink-muted shadow-[inset_3px_0_0_var(--color-tint-violet-ink)]">
+      <td colSpan={span} className="border-b border-tint-violet-ink/15 px-5 py-2.5 text-xs text-ink-muted shadow-[inset_3px_0_0_var(--color-tint-violet-ink)]">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <span>
             Total <span className="tabular font-semibold text-ink">{formatQty(group.total)}</span> · MOQ{" "}
@@ -365,7 +404,7 @@ function CombinedActions({ group, rows, onChanged }: { group: ScheduleGroup; row
                   <label className="flex cursor-pointer items-center gap-2 text-sm text-ink">
                     <input type="checkbox" checked={chosen.includes(c.id)} className="h-4 w-4 accent-[var(--color-accent)]"
                            onChange={() => setChosen((ids) => (ids.includes(c.id) ? ids.filter((id) => id !== c.id) : [...ids, c.id]))} />
-                    PO Line {c.po_line_number} · ship {formatDate(c.ship_date)} · Qty <span className="tabular font-semibold">{c.qty === null ? "—" : formatQty(c.qty)}</span>
+                    PO Line {c.po_line_number} · ship {formatDate(c.ship_date)} · Quantity <span className="tabular font-semibold">{c.qty === null ? "—" : formatQty(c.qty)}</span>
                   </label>
                 </li>
               ))}
@@ -394,18 +433,28 @@ function MoqMark({ qty }: { qty: string | null }) {
   );
 }
 
+// The columns of the Dispatches and deliveries tables (Columns chooses and orders them per user; the actions stay last).
+const MOVE_COLUMNS: ColumnDef[] = [
+  { key: "invoice_no", label: "Invoice No." },
+  { key: "order_row", label: "Order row" },
+  { key: "order_qty", label: "Order Quantity", align: "right" },
+  { key: "qty", label: "Shipped / Delivered Quantity", align: "right" },
+  { key: "balance_qty", label: "Balance Quantity", align: "right" },
+  { key: "uploaded", label: "Uploaded" },
+];
+
 // Every dispatch (SASH India invoice) and outbound (SASH Inc invoice) of the order's rows, oldest first: "13 dispatched
 // on EX/26-27/235 (29 Oct 2026)", the row it went to, its Order Qty, the file and who uploaded it when. The opened row's
 // own moves are marked, with its Order / Shipped / Balance / Outbound Qty on top (from the Orders list). An admin can
 // remove an invoice (from every order it went to; a SASH India invoice after the SASH Inc invoices that delivered it).
+// The invoice number and Preview open the invoice in a window (PDF or Excel viewer); Columns / Arrange choose its columns.
 export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: InvoiceAllocationInfo[]; onChanged?: () => void }) {
   const notify = useToast();
   const admin = useSession().user?.role === "admin";
   const [removing, setRemoving] = useState<InvoiceAllocationInfo | null>(null);
-  // Invoice shown in the Preview window (the file as uploaded).
-  const [previewing, setPreviewing] = useState<InvoiceAllocationInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const columns = useTableColumns("order_invoice_moves", MOVE_COLUMNS);
   if (moves.length === 0 && !row.shipped_qty) return null;
 
   const own = (m: InvoiceAllocationInfo) => (row.manual ? m.manual_order_id === row.id
@@ -435,7 +484,7 @@ export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: 
   const balance = Math.max(order - shipped, 0);
   const pct = (n: number) => (order > 0 ? Math.min((n / order) * 100, 100) : 0);
   const tiles: { label: string; value: number; tone: string; dot: string }[] = [
-    { label: "Order Qty", value: order, tone: "text-ink", dot: "bg-neutral-400" },
+    { label: "Order Quantity", value: order, tone: "text-ink", dot: "bg-neutral-400" },
     { label: "Pending to dispatch", value: balance, tone: balance > 0 ? "text-amber-700" : "text-ink-faint", dot: "bg-neutral-300" },
     { label: "Dispatched", value: shipped, tone: "text-violet-700", dot: "bg-violet-500" },
     { label: "Delivered to Deere", value: delivered, tone: "text-green-700", dot: "bg-green-600" },
@@ -452,6 +501,7 @@ export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: 
           <h3 className="text-sm font-semibold text-ink">Dispatches and deliveries</h3>
           <p className="text-xs text-ink-muted">PO Line {row.po_line_number} · Ship {formatDate(row.ship_date)}</p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
         {order > 0 && shipped > 0 && (
           <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${delivered >= order ? "bg-green-50 text-green-700 ring-green-200"
             : shipped >= order ? "bg-violet-50 text-violet-700 ring-violet-200" : "bg-amber-50 text-amber-800 ring-amber-200"}`}>
@@ -459,6 +509,8 @@ export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: 
               : shipped >= order ? "Dispatched in full" : `${Math.round(pct(shipped))}% dispatched`}
           </span>
         )}
+        {moves.length > 0 && <ColumnsMenu {...columns.menu} />}
+        </div>
       </div>
 
       {/* This row at a glance: the four figures and one bar (delivered | dispatched, not delivered yet | still to dispatch). */}
@@ -506,12 +558,11 @@ export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: 
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-2xs font-semibold uppercase tracking-wider text-ink-faint">
-                  <th className="px-5 py-1.5 font-semibold">Invoice No.</th>
-                  <th className="px-3 py-1.5 font-semibold">Order row</th>
-                  <th className="px-3 py-1.5 text-right font-semibold">Order Qty</th>
-                  <th className="px-3 py-1.5 text-right font-semibold">{g.kind === "india" ? "Shipped Qty" : "Delivered Qty"}</th>
-                  <th className="px-3 py-1.5 text-right font-semibold">Balance Qty</th>
-                  <th className="px-3 py-1.5 font-semibold">Uploaded</th>
+                  {columns.shown.map((c, i) => columns.head(c, (
+                    <th key={c.key} className={`${i === 0 ? "px-5" : "px-3"} py-1.5 font-semibold ${c.align === "right" ? "text-right" : ""}`}>
+                      {c.key === "qty" ? (g.kind === "india" ? "Shipped Quantity" : "Delivered Quantity") : c.label}
+                    </th>
+                  )))}
                   <th className="w-40 px-5 py-1.5" aria-label="Actions" />
                 </tr>
               </thead>
@@ -520,33 +571,47 @@ export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: 
                   const mine = own(m);
                   return (
                     <tr key={m.id} className={mine ? "bg-accent/5" : ""}>
-                      <td className="px-5 py-2 align-top">
-                        <span className="block font-semibold text-ink">{m.invoice_number}</span>
-                        <span className="block text-xs text-ink-muted">{formatDate(m.invoice_date)}</span>
-                      </td>
-                      <td className="px-3 py-2 align-top">
-                        <span className="flex flex-wrap items-center gap-1.5 text-ink">
-                          Line {m.po_line_number} · Ship {formatDate(m.ship_date)}
-                          {mine && <span className="rounded border border-accent/30 bg-white px-1.5 py-px text-2xs font-semibold text-accent" title="The order you opened">Current</span>}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 text-right align-top tabular text-ink">{m.order_qty ? formatQty(m.order_qty) : "—"}</td>
-                      <td className="px-3 py-2 text-right align-top tabular font-semibold text-ink">{formatQty(m.qty)}</td>
-                      <td className={`px-3 py-2 text-right align-top tabular font-semibold ${(balanceAfter.get(m.id) ?? 0) > 0 ? "text-amber-700" : "text-ink-faint"}`}>
-                        {balanceAfter.get(m.id) === null || balanceAfter.get(m.id) === undefined ? "—" : formatQty(String(balanceAfter.get(m.id)))}
-                      </td>
-                      <td className="px-3 py-2 align-top">
-                        <span className="block text-ink">{m.uploaded_by ?? "—"}</span>
-                        <span className="block text-xs text-ink-muted">{formatDateTime(m.uploaded_at)}</span>
-                      </td>
+                      {columns.shown.map((c, i) => {
+                        const pad = i === 0 ? "px-5" : "px-3";
+                        const balance = balanceAfter.get(m.id);
+                        switch (c.key) {
+                          case "invoice_no": return (
+                            <td key={c.key} className={`${pad} py-2 align-top`}>
+                              <span className="block font-semibold"><InvoiceNumberLink number={m.invoice_number} id={m.invoice_id} kind={m.kind} /></span>
+                              <span className="block text-xs text-ink-muted">{formatDate(m.invoice_date)}</span>
+                            </td>
+                          );
+                          case "order_row": return (
+                            <td key={c.key} className={`${pad} py-2 align-top`}>
+                              <span className="flex flex-wrap items-center gap-1.5 text-ink">
+                                Line {m.po_line_number} · Ship {formatDate(m.ship_date)}
+                                {mine && <span className="rounded border border-accent/30 bg-white px-1.5 py-px text-2xs font-semibold text-accent" title="The order you opened">Current</span>}
+                              </span>
+                            </td>
+                          );
+                          case "order_qty": return <td key={c.key} className={`${pad} py-2 text-right align-top tabular text-ink`}>{m.order_qty ? formatQty(m.order_qty) : "—"}</td>;
+                          case "qty": return <td key={c.key} className={`${pad} py-2 text-right align-top tabular font-semibold text-ink`}>{formatQty(m.qty)}</td>;
+                          case "balance_qty": return (
+                            <td key={c.key} className={`${pad} py-2 text-right align-top tabular font-semibold ${(balance ?? 0) > 0 ? "text-amber-700" : "text-ink-faint"}`}>
+                              {balance === null || balance === undefined ? "—" : formatQty(String(balance))}
+                            </td>
+                          );
+                          default: return (
+                            <td key={c.key} className={`${pad} py-2 align-top`}>
+                              <span className="block text-ink">{m.uploaded_by ?? "—"}</span>
+                              <span className="block text-xs text-ink-muted">{formatDateTime(m.uploaded_at)}</span>
+                            </td>
+                          );
+                        }
+                      })}
                       <td className="px-5 py-2 text-right align-top">
                         <span className="inline-flex items-center gap-1">
-                          {/* Preview: the original invoice as uploaded, in a window here. */}
+                          {/* Preview: the original invoice as uploaded, in the same window as its number (PDF or Excel viewer). */}
                           {m.has_file && (
-                            <button type="button" onClick={() => setPreviewing(m)} title={`Preview ${m.filename}`}
-                                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-line hover:bg-subtle hover:text-ink">
+                            <InvoiceNumberLink number={m.invoice_number} id={m.invoice_id} kind={m.kind}
+                                               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-line hover:bg-subtle hover:text-ink disabled:opacity-60">
                               <EyeIcon size={13} />Preview
-                            </button>
+                            </InvoiceNumberLink>
                           )}
                           {m.has_file && (
                             <a href={`/api/invoices/${m.invoice_id}/download`} download title={`Download ${m.filename}`}
@@ -570,29 +635,10 @@ export function InvoiceMoves({ row, moves, onChanged }: { row: OrderRow; moves: 
           </div>
         );
       })}
-      {previewing && (
-        <Sheet open wide onClose={() => setPreviewing(null)} title={`${previewing.label} ${previewing.invoice_number}`}
-               description={`${formatDate(previewing.invoice_date)} · ${previewing.filename} · uploaded by ${previewing.uploaded_by ?? "—"}`}
-               footer={<>
-                 <a href={`/api/invoices/${previewing.invoice_id}/download`} download
-                    className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-ink-muted ring-1 ring-line hover:bg-subtle hover:text-ink">
-                   <DownloadIcon size={14} />Download
-                 </a>
-                 <Button variant="primary" onClick={() => setPreviewing(null)}>Close</Button>
-               </>}>
-          {/\.pdf$/i.test(previewing.filename) ? (
-            // The browser's PDF toolbar and side panel are hidden: only the invoice, fitted to the width.
-            <iframe src={`/api/invoices/${previewing.invoice_id}/download?inline=1#toolbar=0&navpanes=0&view=FitH`}
-                    title={`${previewing.invoice_number} (${previewing.filename})`} className="h-[calc(100vh-13rem)] w-full bg-white" />
-          ) : (
-            <p className="text-sm text-ink-muted">This invoice was uploaded as an Excel file, which the browser cannot show here. Download it to open it.</p>
-          )}
-        </Sheet>
-      )}
       {removing && (
         <ConfirmDialog title={`Remove ${removing.label} ${removing.invoice_number}?`} confirmLabel="Remove" busyLabel="Removing…" busy={busy} error={error}
                        onConfirm={remove} onCancel={() => setRemoving(null)}>
-          Its Qty is taken back from every order it went to ({removing.kind === "india" ? "no longer dispatched" : "no longer outbound"}). The invoice
+          Its Quantity is taken back from every order it went to ({removing.kind === "india" ? "no longer dispatched" : "no longer outbound"}). The invoice
           stays in the records as removed; upload it again if needed.
         </ConfirmDialog>
       )}

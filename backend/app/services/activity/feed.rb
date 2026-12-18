@@ -61,7 +61,7 @@ module Activity
         if batch.previous_upload_batch_id.nil?
           [ item.("baseline", "#{file}: first upload saved", "The next files will be compared with it · #{by}") ]
         else
-          parts = { "Qty up" => batch.increase_count, "down" => batch.decrease_count, "added" => batch.new_row_count,
+          parts = { "Quantity up" => batch.increase_count, "down" => batch.decrease_count, "added" => batch.new_row_count,
                     "removed" => batch.missing_row_count, "date#{'s' unless batch.rescheduled_count.to_i == 1} moved" => batch.rescheduled_count,
                     "address" => batch.address_change_count }.transform_values(&:to_i).select { |_, n| n.positive? }
           changes = parts.values.sum

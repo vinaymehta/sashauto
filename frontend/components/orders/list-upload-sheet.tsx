@@ -18,7 +18,7 @@ const KINDS = {
   },
   received: {
     title: "Upload purchase received", example: "purchase_received" as const, path: "/api/purchase_orders/import_received", noun: "receipt row",
-    text: "The Purchase Received file: Vendor Invoice Date, Vendor Invoice No., Part, vendor, Quantity. Each row's Qty goes to the vendor POs of that part and vendor.",
+    text: "The Purchase Received file: Vendor Invoice Date, Vendor Invoice No., Part, vendor, Quantity. Each row's Quantity goes to the vendor POs of that part and vendor.",
   },
 };
 

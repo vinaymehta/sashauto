@@ -14,7 +14,7 @@ module Activity
     def items
       start = Time.current.beginning_of_day
       [
-        [ "changes", "DTP order file: 45 changes", "8 Qty up · 28 down · 3 added · 2 removed · 4 dates moved · 2 MOQ alerts · by Admin User", "/orders" ],
+        [ "changes", "DTP order file: 45 changes", "8 Quantity up · 28 down · 3 added · 2 removed · 4 dates moved · 2 MOQ alerts · by Admin User", "/orders" ],
         [ "no_changes", "GMBH order file: no changes", "Same as the previous file · by Admin User", "/orders" ],
         [ "no_changes", "DTP order file: no order changes", "8 MOQ alerts · by Admin User", "/orders" ],
         [ "baseline", "GMBH order file: first upload saved", "The next files will be compared with it · by Admin User", "/orders" ],

@@ -13,6 +13,22 @@ import { Button } from "../ui/button";
 import { Alert } from "../ui/feedback";
 import { Sheet } from "../ui/sheet";
 import { Table, Td, Th } from "../ui/table";
+import { ColumnsMenu } from "../ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
+import { RelatedLink } from "./related-popover";
+
+// The columns of the preview's lines table (Columns chooses and orders them per user). Before, After and the last one
+// are headed by the invoice's kind (Shipped / Outbound, Balance / Not delivered yet).
+const LINE_COLUMNS: ColumnDef[] = [
+  { key: "po_number", label: "PO Number" },
+  { key: "part_number", label: "Part Number" },
+  { key: "po_line", label: "PO Line · Ship Date" },
+  { key: "order_qty", label: "Order Quantity", align: "right" },
+  { key: "before", label: "Shipped / Outbound before", align: "right" },
+  { key: "qty", label: "Quantity", align: "right" },
+  { key: "after", label: "Shipped / Outbound after", align: "right" },
+  { key: "left", label: "Balance / Not delivered yet", align: "right" },
+];
 
 // What each kind of invoice does, for the panel's texts once the file is read.
 const KIND_TEXT: Record<InvoiceKind, { from: string; moves: string; before: string; after: string }> = {
@@ -40,6 +56,11 @@ export function InvoiceUploadPanel({ onClose, onSaved, po, part, only }: { onClo
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState<"reading" | "saving" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const columns = useTableColumns("invoice_upload_preview", LINE_COLUMNS);
+  const header: Record<string, string | undefined> = { before: text?.before, after: text?.after, left: kind === "india" ? "Balance" : "Not delivered yet" };
+  // An unmatched line's row: the reason over the columns before Qty (or after it, when Qty comes first) and its Qty.
+  const shownKeys = columns.shown.map((c) => c.key);
+  const qtyAt = shownKeys.indexOf("qty");
 
   const form = (chosen: File) => {
     const body = new FormData();
@@ -77,7 +98,7 @@ export function InvoiceUploadPanel({ onClose, onSaved, po, part, only }: { onClo
       const { data } = await api.post<{ data: InvoicePreview }>("/api/invoices", form(file));
       setPreview(data);
       setSaved(true);
-      notify(`Invoice ${data.invoice_number} saved: Qty ${formatQty(data.matched_qty)} ${kind === "india" ? "dispatched" : "outbound"}` +
+      notify(`Invoice ${data.invoice_number} saved: Quantity ${formatQty(data.matched_qty)} ${kind === "india" ? "dispatched" : "outbound"}` +
              `${Number(data.unmatched_qty) > 0 ? `, ${formatQty(data.unmatched_qty)} unmatched` : ""}.`,
              Number(data.unmatched_qty) > 0 ? "error" : "success");
       onSaved();
@@ -90,8 +111,8 @@ export function InvoiceUploadPanel({ onClose, onSaved, po, part, only }: { onClo
 
   return (
     <Sheet open wide onClose={onClose} title={preview ? `Upload ${preview.label}` : only === "inc" ? "Upload Deere invoice" : only === "india" ? "Upload SASH India invoice" : "Upload invoice"} icon={<TruckIcon size={18} />}
-           description={text ? `Export invoice from ${text.from}: its Qty becomes ${text.moves}, oldest Ship Date first.`
-             : "A SASH India invoice moves its Qty to dispatched, a SASH Inc invoice moves dispatched Qty to outbound: the file says which."}
+           description={text ? `Export invoice from ${text.from}: its Quantity becomes ${text.moves}, oldest Ship Date first.`
+             : "A SASH India invoice moves its Quantity to dispatched, a SASH Inc invoice moves dispatched Quantity to outbound: the file says which."}
            footer={<>
              <Button variant="ghost" onClick={onClose} disabled={busy !== null}>Close</Button>
              <Button onClick={() => input.current?.click()} disabled={busy !== null}>
@@ -104,15 +125,15 @@ export function InvoiceUploadPanel({ onClose, onSaved, po, part, only }: { onClo
              )}
            </>}>
       <input ref={input} type="file" accept=".pdf,.xlsx" hidden onChange={(e) => read(e.target.files?.[0])} />
-      {po && <p className="mb-4 rounded-md bg-tint-violet/60 px-3 py-2 text-sm text-ink">For <b>PO {po}{part ? ` · ${part}` : ""}</b> only: an invoice that also has lines of {part ? "other parts or POs" : "other POs"} is refused, so no other order gets its Qty.</p>}
+      {po && <p className="mb-4 rounded-md bg-tint-violet/60 px-3 py-2 text-sm text-ink">For <b>PO {po}{part ? ` · ${part}` : ""}</b> only: an invoice that also has lines of {part ? "other parts or POs" : "other POs"} is refused, so no other order gets its Quantity.</p>}
       {error && <div className="mb-4"><Alert>{error}</Alert></div>}
       {!preview ? (
         <div className="space-y-2 text-sm text-ink-muted">
           <p>Choose the invoice as <b>PDF</b> or as the <b>Excel</b> file it is made in. It is read and shown here first; nothing changes until you save it.</p>
           <p>Each item line (<b>PO No.</b> above it, <b>Part No.</b>, <b>Quantity</b>) goes to the orders of that PO + Part, oldest Ship Date first:
-            {" "}a <b>SASH India</b> invoice gives each order its Balance (Order Qty less what was shipped before), a <b>SASH Inc</b>{" "}
-            invoice what was dispatched on SASH India invoices and is not yet outbound, until the line&apos;s Qty is used up.
-            {" "}Qty no order takes is listed as unmatched.</p>
+            {" "}a <b>SASH India</b> invoice gives each order its Balance (Order Quantity less what was shipped before), a <b>SASH Inc</b>{" "}
+            invoice what was dispatched on SASH India invoices and is not yet outbound, until the line&apos;s Quantity is used up.
+            {" "}Quantity no order takes is listed as unmatched.</p>
           <p className="flex flex-wrap gap-x-4 gap-y-1">
             {only !== "india" && <ExampleLink kind="invoice_inc" po={po} part={part} label="Example: SASH Inc invoice to Deere (.xlsx)" />}
             {only !== "inc" && <ExampleLink kind="invoice_india" po={po} part={part} label="Example: SASH India invoice (.xlsx)" />}
@@ -132,49 +153,62 @@ export function InvoiceUploadPanel({ onClose, onSaved, po, part, only }: { onClo
               {formatDate(preview.invoice_date)} · {preview.exporter ?? "—"} · {preview.filename}
             </p>
             <p className="mt-2 text-sm text-ink">
-              Qty <b className="tabular">{formatQty(preview.total_qty)}</b> on {preview.lines.length} line{preview.lines.length === 1 ? "" : "s"} ·{" "}
+              Quantity <b className="tabular">{formatQty(preview.total_qty)}</b> on {preview.lines.length} line{preview.lines.length === 1 ? "" : "s"} ·{" "}
               <b className="tabular">{formatQty(preview.matched_qty)}</b> {saved ? "" : "to be "}{kind === "india" ? "dispatched" : "outbound"}
               {Number(preview.unmatched_qty) > 0 && <> · <b className="tabular text-dec">{formatQty(preview.unmatched_qty)}</b> unmatched</>}
             </p>
           </section>
           {preview.warnings.map((w) => <Alert key={w} tone="warning">{w}</Alert>)}
           <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
-            <header className="border-b border-neutral-100 px-4 py-3">
-              <h3 className="text-sm font-semibold text-ink">Lines and the orders they go to</h3>
-              <p className="mt-0.5 text-xs text-ink-muted">Under each invoice line: the order rows of its PO + Part that take its Qty, oldest Ship Date first.</p>
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Lines and the orders they go to</h3>
+                <p className="mt-0.5 text-xs text-ink-muted">Under each invoice line: the order rows of its PO + Part that take its Quantity, oldest Ship Date first.</p>
+              </div>
+              <div className="flex items-center gap-1"><ColumnsMenu {...columns.menu} /></div>
             </header>
             <Table dense minWidth="min-w-[860px]">
               <thead>
-                <tr><Th>PO Number</Th><Th>Part Number</Th><Th>PO Line · Ship Date</Th><Th align="right">Order Qty</Th><Th align="right">{text?.before}</Th>
-                  <Th align="right">Qty</Th><Th align="right">{text?.after}</Th><Th align="right">{kind === "india" ? "Balance" : "Not delivered yet"}</Th></tr>
+                <tr>{columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{header[c.key] ?? c.label}</Th>))}</tr>
               </thead>
               <tbody>
                 {preview.lines.map((line) => (
                   <Fragment key={line.index}>
                     <tr className="bg-neutral-50">
-                      <Td className="tabular font-semibold">{line.po_number ?? "—"}</Td>
-                      <Td className="font-semibold"><span title={line.description ?? undefined}>{line.part_number}</span></Td>
-                      <Td className="text-ink-muted">Invoice line {line.index + 1}{line.description ? ` · ${line.description}` : ""}</Td>
-                      <Td /><Td />
-                      <Td align="right" className="tabular font-semibold">{formatQty(line.qty)}</Td>
-                      <Td /><Td />
+                      {columns.shown.map((c) => {
+                        switch (c.key) {
+                          case "po_number": return <Td key={c.key} className="tabular font-semibold">{line.po_number ?? "—"}</Td>;
+                          case "part_number": return <Td key={c.key} className="font-semibold"><span title={line.description ?? undefined}><RelatedLink kind="part" value={line.part_number} /></span></Td>;
+                          case "po_line": return <Td key={c.key} className="text-ink-muted">Invoice line {line.index + 1}{line.description ? ` · ${line.description}` : ""}</Td>;
+                          case "qty": return <Td key={c.key} align="right" className="tabular font-semibold">{formatQty(line.qty)}</Td>;
+                          default: return <Td key={c.key} />;
+                        }
+                      })}
                     </tr>
                     {line.allocations.map((a) => (
                       <tr key={`${a.manual ? "m" : "r"}${a.order_id}`}>
-                        <Td /><Td className="text-ink-muted">{a.order_type}{a.manual ? " · Manual" : ""}{a.business ? ` · ${BUSINESS_LABEL[a.business]}` : ""}</Td>
-                        <Td className="whitespace-nowrap">Line {a.po_line_number} · {formatDate(a.ship_date)}</Td>
-                        <Td align="right" className="tabular">{formatQty(a.order_qty)}</Td>
-                        <Td align="right" className="tabular text-ink-muted">{formatQty(a.before)}</Td>
-                        <Td align="right" className="tabular font-semibold text-inc">+{formatQty(a.qty)}</Td>
-                        <Td align="right" className="tabular">{formatQty(a.after)}</Td>
-                        <Td align="right" className="tabular">{formatQty(a.left)}</Td>
+                        {columns.shown.map((c) => {
+                          switch (c.key) {
+                            case "po_number": return <Td key={c.key} />;
+                            case "part_number": return <Td key={c.key} className="text-ink-muted">{a.order_type}{a.manual ? " · Manual" : ""}{a.business ? ` · ${BUSINESS_LABEL[a.business]}` : ""}</Td>;
+                            case "po_line": return <Td key={c.key} className="whitespace-nowrap">Line {a.po_line_number} · {formatDate(a.ship_date)}</Td>;
+                            case "order_qty": return <Td key={c.key} align="right" className="tabular">{formatQty(a.order_qty)}</Td>;
+                            case "before": return <Td key={c.key} align="right" className="tabular text-ink-muted">{formatQty(a.before)}</Td>;
+                            case "qty": return <Td key={c.key} align="right" className="tabular font-semibold text-inc">+{formatQty(a.qty)}</Td>;
+                            case "after": return <Td key={c.key} align="right" className="tabular">{formatQty(a.after)}</Td>;
+                            default: return <Td key={c.key} align="right" className="tabular">{formatQty(a.left)}</Td>;
+                          }
+                        })}
                       </tr>
                     ))}
                     {line.unmatched_qty && (
                       <tr>
-                        <Td /><Td colSpan={4} className="text-dec">Unmatched: {line.reason}</Td>
-                        <Td align="right" className="tabular font-semibold text-dec">{formatQty(line.unmatched_qty)}</Td>
-                        <Td /><Td />
+                        {qtyAt === -1 ? <Td colSpan={shownKeys.length} className="text-dec">Unmatched: {line.reason} · Quantity {formatQty(line.unmatched_qty)}</Td> : <>
+                          {qtyAt > 0 && <Td colSpan={qtyAt} className="text-dec">Unmatched: {line.reason}</Td>}
+                          <Td align="right" className="tabular font-semibold text-dec">{formatQty(line.unmatched_qty)}</Td>
+                          {qtyAt < shownKeys.length - 1 && (qtyAt > 0 ? <Td colSpan={shownKeys.length - qtyAt - 1} />
+                            : <Td colSpan={shownKeys.length - 1} className="text-dec">Unmatched: {line.reason}</Td>)}
+                        </>}
                       </tr>
                     )}
                   </Fragment>
@@ -184,9 +218,9 @@ export function InvoiceUploadPanel({ onClose, onSaved, po, part, only }: { onClo
           </section>
           {saved ? (
             <p className="flex items-center gap-1.5 text-sm text-ink-muted"><CheckIcon size={14} className="text-inc" />
-              Saved. The unmatched Qty is kept on the invoice; each order shows its invoices in Order details.</p>
+              Saved. The unmatched Quantity is kept on the invoice; each order shows its invoices in Order details.</p>
           ) : Number(preview.matched_qty) <= 0 ? (
-            <Alert tone="warning">No order takes any of this invoice&apos;s Qty, so there is nothing to save.</Alert>
+            <Alert tone="warning">No order takes any of this invoice&apos;s Quantity, so there is nothing to save.</Alert>
           ) : null}
         </div>
       )}

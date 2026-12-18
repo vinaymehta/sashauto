@@ -241,7 +241,7 @@ module Api
         [ alert.moq&.to_d, alert.qty&.to_d, alert.manual_order_id ? "Manual" : "Upload" ] + columns.map { |c| data[c] }
       end
       audit("moq_alerts.exported", subject: batch, rows: rows.size)
-      send_data ExcelExport::XlsxWriter.call([ "MOQ", "Qty", "Source" ] + columns, rows, sheet_name: "MOQ alerts"),
+      send_data ExcelExport::XlsxWriter.call([ "MOQ", "Quantity", "Source" ] + columns, rows, sheet_name: "MOQ alerts"),
                 filename: "moq-alerts-#{batch.version_label || batch.id}-#{Date.current.iso8601}.xlsx",
                 type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disposition: "attachment"
     end

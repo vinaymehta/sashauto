@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { Paginated, PriceChange, Product, ProductConflict, ProductVendor, Vendor } from "@/lib/types";
 import { formatDateTime, formatQty } from "@/lib/format";
@@ -13,7 +13,9 @@ import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Alert, Spinner } from "../ui/feedback";
 import { Sheet } from "../ui/sheet";
+import { ColumnsMenu } from "../ui/columns-menu";
 import { SortTh, type SortDirection } from "../ui/sort-header";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 import { formatAmount, formatCustomer } from "../vendors/price-format";
 import { ProductImages } from "./product-images";
 import { PartThumbnail } from "./part-thumbnail";
@@ -236,8 +238,19 @@ function CustomerPrice({ product, price, canEdit, onSaved }: { product: Product;
   );
 }
 
+// The columns of a part's Vendors table after Vendor (Columns chooses and orders them per user). Vendor always comes
+// first (the row's vendor, chosen in the add row) and the edit buttons (admins) last.
+const VENDOR_COLUMNS: ColumnDef[] = [
+  { key: "price", label: "Price per piece", sort: "price", align: "right" },
+  { key: "moq", label: "MOQ (pcs)", sort: "moq", align: "right" },
+  { key: "inventory", label: "Current Inventory", sort: "inventory", align: "right" },
+];
+
+// The cells of a vendor row (shown, edited or added) in the chosen columns, after Vendor.
+const inColumns = (columns: ColumnDef[], cells: Record<string, ReactNode>) => columns.map((c) => <Fragment key={c.key}>{cells[c.key]}</Fragment>);
+
 // Vendors of the part: price per piece (and per set), MOQ and Current Inventory, each edited in place; vendors are
-// added and removed here too.
+// added and removed here too. Columns chooses and orders the columns.
 function Vendors({ product, items, canEdit, onSaved }: { product: Product; items: ProductVendor[]; canEdit: boolean; onSaved: () => void }) {
   const [editing, setEditing] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -257,6 +270,7 @@ function Vendors({ product, items, canEdit, onSaved }: { product: Product; items
   const [busy, setBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const cheapest = items.filter((v) => v.price_amount !== null).sort((a, b) => Number(a.price_amount) - Number(b.price_amount))[0];
+  const columns = useTableColumns("product_vendors", VENDOR_COLUMNS);
 
   const sortedItems = useMemo(() => {
     return [...items].sort((a, b) => {
@@ -286,35 +300,45 @@ function Vendors({ product, items, canEdit, onSaved }: { product: Product; items
   }
 
   return (
-    <Card title={`Vendors · ${items.length}`} action={canEdit && !adding && (
-      <Button size="sm" variant="primary" onClick={() => { setAdding(true); setEditing(null); }}><PlusIcon size={14} />Add vendor</Button>
-    )}>
+    <Card title={`Vendors · ${items.length}`} action={
+      <span className="flex flex-wrap items-center gap-1">
+        <ColumnsMenu {...columns.menu} />
+        {canEdit && !adding && (
+          <Button size="sm" variant="primary" onClick={() => { setAdding(true); setEditing(null); }}><PlusIcon size={14} />Add vendor</Button>
+        )}
+      </span>
+    }>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[640px] border-collapse text-sm">
           <thead>
             <tr className="text-2xs font-bold uppercase tracking-wider text-neutral-600">
               <SortTh label="Vendor" sortKey="vendor_name" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-5 text-left" />
-              <SortTh label="Price per piece" sortKey="price" align="right" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-3 text-right" />
-              <SortTh label="MOQ (pcs)" sortKey="moq" align="right" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-3 text-right" />
-              <SortTh label="Current Inventory" sortKey="inventory" align="right" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-5 text-right" />
+              {columns.shown.map((c) => columns.head(c, (
+                <SortTh key={c.key} label={c.label} sortKey={c.sort ?? c.key} align={c.align} sort={sort} direction={direction} onSort={toggleSort}
+                        className="h-9 border-b border-neutral-100 bg-neutral-50 px-3 text-right" />
+              )))}
               {canEdit && <th className="h-9 w-32 border-b border-neutral-100 bg-neutral-50 px-5 text-right" />}
             </tr>
           </thead>
           <tbody>
             {sortedItems.map((v) => editing === v.id
-              ? <VendorEditRow key={v.id} product={product} item={v} onDone={(saved) => { setEditing(null); if (saved) onSaved(); }} />
+              ? <VendorEditRow key={v.id} product={product} item={v} columns={columns.shown} onDone={(saved) => { setEditing(null); if (saved) onSaved(); }} />
               : (
                 <tr key={v.id} className="hover:bg-neutral-50/60">
                   <td className="border-b border-neutral-100 px-5 py-3">
                     <span className="font-medium text-ink">{v.vendor_name}</span>
                     {cheapest?.id === v.id && items.length > 1 && <span className="ml-2"><Badge tone="up">Lowest</Badge></span>}
                   </td>
-                  <td className="tabular border-b border-neutral-100 px-3 py-3 text-right">
-                    <span className="font-semibold text-ink">{formatAmount(v.price_amount, v.price_currency) ?? (v.price_text || "—")}</span>
-                    {v.pack_size > 1 && v.set_price_amount && <span className="block text-xs text-ink-muted">{formatAmount(v.set_price_amount, v.price_currency)} / set of {v.pack_size}</span>}
-                  </td>
-                  <td className="tabular border-b border-neutral-100 px-3 py-3 text-right">{v.moq !== null ? formatQty(v.moq) : dash}</td>
-                  <td className="tabular border-b border-neutral-100 px-3 py-3 text-right">{v.available_qty !== null ? formatQty(v.available_qty) : dash}</td>
+                  {inColumns(columns.shown, {
+                    price: (
+                      <td className="tabular border-b border-neutral-100 px-3 py-3 text-right">
+                        <span className="font-semibold text-ink">{formatAmount(v.price_amount, v.price_currency) ?? (v.price_text || "—")}</span>
+                        {v.pack_size > 1 && v.set_price_amount && <span className="block text-xs text-ink-muted">{formatAmount(v.set_price_amount, v.price_currency)} / set of {v.pack_size}</span>}
+                      </td>
+                    ),
+                    moq: <td className="tabular border-b border-neutral-100 px-3 py-3 text-right">{v.moq !== null ? formatQty(v.moq) : dash}</td>,
+                    inventory: <td className="tabular border-b border-neutral-100 px-3 py-3 text-right">{v.available_qty !== null ? formatQty(v.available_qty) : dash}</td>,
+                  })}
                   {canEdit && (
                     <td className="whitespace-nowrap border-b border-neutral-100 px-5 py-3 text-right">
                       <button type="button" onClick={() => { setEditing(v.id); setAdding(false); }} title="Edit price, MOQ and Current Inventory"
@@ -329,7 +353,7 @@ function Vendors({ product, items, canEdit, onSaved }: { product: Product; items
                   )}
                 </tr>
               ))}
-            {adding && <VendorAddRow product={product} existing={items.map((i) => i.vendor_id)} onDone={(saved) => { setAdding(false); if (saved) onSaved(); }} />}
+            {adding && <VendorAddRow product={product} existing={items.map((i) => i.vendor_id)} columns={columns.shown} onDone={(saved) => { setAdding(false); if (saved) onSaved(); }} />}
           </tbody>
         </table>
       </div>
@@ -345,7 +369,7 @@ function Vendors({ product, items, canEdit, onSaved }: { product: Product; items
 }
 
 // Inline edit of one vendor's price per piece, MOQ (pieces) and Current Inventory.
-function VendorEditRow({ product, item, onDone }: { product: Product; item: ProductVendor; onDone: (saved: boolean) => void }) {
+function VendorEditRow({ product, item, columns, onDone }: { product: Product; item: ProductVendor; columns: ColumnDef[]; onDone: (saved: boolean) => void }) {
   const notify = useToast();
   const [price, setPrice] = useState(item.price_amount ?? "");
   const [moq, setMoq] = useState(item.moq ?? "");
@@ -376,12 +400,16 @@ function VendorEditRow({ product, item, onDone }: { product: Product; item: Prod
         <span className="font-medium text-ink">{item.vendor_name}</span>
         {error && <span className="mt-1 block text-xs text-dec">{error}</span>}
       </td>
-      <td className="border-b border-neutral-100 px-3 py-2">
-        <span className="flex items-center gap-1"><input autoFocus aria-label="Price per piece" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} className={inputClass} />
-          <span className="text-xs text-ink-muted">{item.price_currency}</span></span>
-      </td>
-      <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="MOQ in pieces" inputMode="decimal" value={moq} onChange={(e) => setMoq(e.target.value)} className={inputClass} /></td>
-      <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="Current Inventory" inputMode="decimal" value={available} onChange={(e) => setAvailable(e.target.value)} className={inputClass} /></td>
+      {inColumns(columns, {
+        price: (
+          <td className="border-b border-neutral-100 px-3 py-2">
+            <span className="flex items-center gap-1"><input autoFocus aria-label="Price per piece" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} className={inputClass} />
+              <span className="text-xs text-ink-muted">{item.price_currency}</span></span>
+          </td>
+        ),
+        moq: <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="MOQ in pieces" inputMode="decimal" value={moq} onChange={(e) => setMoq(e.target.value)} className={inputClass} /></td>,
+        inventory: <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="Current Inventory" inputMode="decimal" value={available} onChange={(e) => setAvailable(e.target.value)} className={inputClass} /></td>,
+      })}
       <td className="whitespace-nowrap border-b border-neutral-100 px-5 py-2 text-right">
         <Button size="sm" variant="ghost" onClick={() => onDone(false)} disabled={saving}>Cancel</Button>
         <Button size="sm" variant="primary" onClick={save} disabled={saving}>{saving ? "…" : "Save"}</Button>
@@ -391,7 +419,7 @@ function VendorEditRow({ product, item, onDone }: { product: Product; item: Prod
 }
 
 // Inline row to add a vendor for the part: search a vendor, then its price per piece, MOQ and Current Inventory.
-function VendorAddRow({ product, existing, onDone }: { product: Product; existing: number[]; onDone: (saved: boolean) => void }) {
+function VendorAddRow({ product, existing, columns, onDone }: { product: Product; existing: number[]; columns: ColumnDef[]; onDone: (saved: boolean) => void }) {
   const notify = useToast();
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
@@ -445,12 +473,16 @@ function VendorAddRow({ product, existing, onDone }: { product: Product; existin
         )}
         {error && <span className="mt-1 block text-xs text-dec">{error}</span>}
       </td>
-      <td className="border-b border-neutral-100 px-3 py-2">
-        <span className="flex items-center gap-1"><input aria-label="Price per piece" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} className={inputClass} />
-          <span className="text-xs text-ink-muted">{vendor?.currency ?? "INR"}</span></span>
-      </td>
-      <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="MOQ in pieces" inputMode="decimal" value={moq} onChange={(e) => setMoq(e.target.value)} className={inputClass} /></td>
-      <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="Current Inventory" inputMode="decimal" value={available} onChange={(e) => setAvailable(e.target.value)} className={inputClass} /></td>
+      {inColumns(columns, {
+        price: (
+          <td className="border-b border-neutral-100 px-3 py-2">
+            <span className="flex items-center gap-1"><input aria-label="Price per piece" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} className={inputClass} />
+              <span className="text-xs text-ink-muted">{vendor?.currency ?? "INR"}</span></span>
+          </td>
+        ),
+        moq: <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="MOQ in pieces" inputMode="decimal" value={moq} onChange={(e) => setMoq(e.target.value)} className={inputClass} /></td>,
+        inventory: <td className="border-b border-neutral-100 px-3 py-2"><input aria-label="Current Inventory" inputMode="decimal" value={available} onChange={(e) => setAvailable(e.target.value)} className={inputClass} /></td>,
+      })}
       <td className="whitespace-nowrap border-b border-neutral-100 px-5 py-2 text-right">
         <Button size="sm" variant="ghost" onClick={() => onDone(false)} disabled={saving}>Cancel</Button>
         <Button size="sm" variant="primary" onClick={save} disabled={saving}>{saving ? "…" : "Add"}</Button>

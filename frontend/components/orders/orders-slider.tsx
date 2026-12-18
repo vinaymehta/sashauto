@@ -15,6 +15,8 @@ import { RelatedLink } from "@/components/orders/related-popover";
 import { PartThumbnail } from "@/components/products/part-thumbnail";
 import { SortTh, type SortDirection } from "@/components/ui/sort-header";
 import { FileIcon } from "@/components/icons";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import Link from "next/link";
 
 export interface OrdersSliderConfig {
@@ -40,6 +42,22 @@ const pricePerPiece = (r: OrderRow) => {
     ? "—"
     : `$${(n / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 };
+
+// The columns of the orders slider (Columns chooses and orders them per user); `sort`: the server sort key. Firm date,
+// Ship date and Vendor PO are drawn only in the lists that have them (config).
+const SLIDER_COLUMNS: ColumnDef[] = [
+  { key: "part", label: "Part", sort: "part_number" },
+  { key: "po", label: "PO", sort: "po_number" },
+  { key: "firm_date", label: "Firm date", sort: "firm_date" },
+  { key: "ship_date", label: "Ship Date", sort: "ship_date" },
+  { key: "qty", label: "Quantity", sort: "qty", align: "right" },
+  { key: "price", label: "Price", sort: "unit_price", align: "right" },
+  { key: "revenue", label: "Revenue", sort: "revenue", align: "right" },
+  { key: "vendor_po", label: "Vendor PO", sort: "vendor_po" },
+  { key: "file", label: "File" },
+];
+// A cell's padding by its place in the row: the first and last get the wider outer padding.
+const edgePad = (n: number, count: number) => (n === 0 ? "pl-4 pr-3" : n === count - 1 ? "pl-3 pr-4" : "px-3");
 
 const dollars = (v: string) => `$${Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -88,13 +106,18 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
 
   // Sorted by the server over all matching orders (then paged): re-sorting a page here would mix two orders.
   const sortedOrders = orders;
+  const tableColumns = useTableColumns("orders_slider", SLIDER_COLUMNS);
 
   if (!config) return null;
 
   const showShip = Boolean(config.shipDate);
   const showVendorPo = !config.noVendorPo;
   const showFirm = Boolean(config.firmDate);
-  const columns = 6 + (showShip ? 1 : 0) + (showVendorPo ? 1 : 0) + (showFirm ? 1 : 0); // + File
+  // The columns this list can have; the others stay in the user's saved choice for the lists that have them.
+  const available = (c: ColumnDef) => (c.key !== "ship_date" || showShip) && (c.key !== "vendor_po" || showVendorPo) && (c.key !== "firm_date" || showFirm);
+  const shown = tableColumns.shown.filter(available);
+  const menu = { ...tableColumns.menu, columns: SLIDER_COLUMNS.filter(available), shown: shown.map((c) => c.key) };
+  const columns = shown.length;
 
   // Build link to full orders page with current filters
   const fullPageParams = new URLSearchParams();
@@ -162,6 +185,7 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
                 <option value="firm_date:asc">Effective Firm Date (Oldest first)</option>
               </select>
             </div>
+            <div className="flex items-center gap-1"><ColumnsMenu {...menu} /></div>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
             {meta && (
@@ -214,15 +238,9 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line bg-neutral-50/75 text-2xs font-semibold uppercase tracking-wider text-ink-muted">
-                    <SortTh label="Part" sortKey="part_number" sort={sort} direction={direction} onSort={toggleSort} className="py-2.5 pl-4 pr-3" />
-                    <SortTh label="PO" sortKey="po_number" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2.5" />
-                    {showFirm && <SortTh label="Firm date" sortKey="firm_date" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2.5" />}
-                    {showShip && <SortTh label="Ship Date" sortKey="ship_date" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2.5" />}
-                    <SortTh label="Qty" sortKey="qty" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2.5" />
-                    <SortTh label="Price" sortKey="unit_price" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2.5" />
-                    <SortTh label="Revenue" sortKey="revenue" align="right" sort={sort} direction={direction} onSort={toggleSort} className="px-3 py-2.5" />
-                    {showVendorPo && <SortTh label="Vendor PO" sortKey="vendor_po" sort={sort} direction={direction} onSort={toggleSort} className="py-2.5 pl-3 pr-4" />}
-                    <th className="px-3 py-2.5">File</th>
+                    {shown.map((c, n) => tableColumns.head(c, c.sort
+                      ? <SortTh key={c.key} label={c.label} sortKey={c.sort} align={c.align} sort={sort} direction={direction} onSort={toggleSort} className={`py-2.5 ${edgePad(n, columns)}`} />
+                      : <th key={c.key} className={`py-2.5 ${edgePad(n, columns)}`}>{c.label}</th>))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
@@ -234,8 +252,12 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
                         onClick={() => onOpenOrder(r)}
                         className="cursor-pointer transition-colors hover:bg-neutral-50/80"
                       >
-                        {/* Part column with thumbnail */}
-                        <td className="py-2.5 pl-4 pr-3">
+                        {shown.map((c, n) => {
+                          const pad = `py-2.5 ${edgePad(n, columns)}`;
+                          switch (c.key) {
+                            // Part with its thumbnail.
+                            case "part": return (
+                        <td key={c.key} className={pad}>
                           <span className="flex items-center gap-2.5">
                             <PartThumbnail
                               imageUrl={r.image_url}
@@ -261,9 +283,10 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
                             </span>
                           </span>
                         </td>
-
-                        {/* PO Number / Line */}
-                        <td className="whitespace-nowrap px-3 py-2.5">
+                            );
+                            // PO Number / Line.
+                            case "po": return (
+                        <td key={c.key} className={`whitespace-nowrap ${pad}`}>
                           <span className="font-medium text-ink">
                             {r.po_number}
                           </span>
@@ -272,12 +295,11 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
                             {r.manual && " · Manual"}
                           </span>
                         </td>
-
-                        {/* Effective Firm Date (ageing) */}
-                        {showFirm && <td className="tabular whitespace-nowrap px-3 py-2.5 text-ink">{r.firm_date ? formatDate(r.firm_date) : "—"}</td>}
-
-                        {/* Ship Date */}
-                        {showShip && <td className="whitespace-nowrap px-3 py-2.5">
+                            );
+                            // Effective Firm Date (ageing).
+                            case "firm_date": return <td key={c.key} className={`tabular whitespace-nowrap ${pad} text-ink`}>{r.firm_date ? formatDate(r.firm_date) : "—"}</td>;
+                            case "ship_date": return (
+                        <td key={c.key} className={`whitespace-nowrap ${pad}`}>
                           <span
                             className={`tabular block font-medium ${
                               overdue ? "text-age-red-ink font-semibold" : "text-ink"
@@ -290,25 +312,26 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
                               Overdue
                             </span>
                           )}
-                        </td>}
-
-                        {/* Quantity */}
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right font-medium text-ink">
+                        </td>
+                            );
+                            case "qty": return (
+                        <td key={c.key} className={`tabular whitespace-nowrap ${pad} text-right font-medium text-ink`}>
                           {formatQty(r.qty)} pcs
                         </td>
-
-                        {/* Price */}
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right text-xs text-ink-muted">
+                            );
+                            case "price": return (
+                        <td key={c.key} className={`tabular whitespace-nowrap ${pad} text-right text-xs text-ink-muted`}>
                           {pricePerPiece(r)}
                         </td>
-
-                        {/* Revenue: Qty × Unit Price ÷ 100 */}
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right font-semibold text-ink">
+                            );
+                            // Revenue: Qty × Unit Price ÷ 100.
+                            case "revenue": return (
+                        <td key={c.key} className={`tabular whitespace-nowrap ${pad} text-right font-semibold text-ink`}>
                           {r.revenue ? dollars(r.revenue) : "—"}
                         </td>
-
-                        {/* Vendor PO Badge */}
-                        {showVendorPo && <td className="whitespace-nowrap py-2.5 pl-3 pr-4">
+                            );
+                            case "vendor_po": return (
+                        <td key={c.key} className={`whitespace-nowrap ${pad}`}>
                           {r.order_placed ? (
                             <Badge tone="dark">Order placed</Badge>
                           ) : r.placed ? (
@@ -316,14 +339,17 @@ export function OrdersSlider({ config, onClose, onOpenOrder }: OrdersSliderProps
                           ) : (
                             <Badge tone="warn">No vendor PO</Badge>
                           )}
-                        </td>}
-
-                        {/* File: always the last column. */}
-                        <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                        </td>
+                            );
+                            default: return (
+                        <td key={c.key} className={`whitespace-nowrap ${pad} text-xs`}>
                           {r.manual ? <span className="text-ink-muted">Manual order</span>
                             : r.kept ? <span className="font-medium text-age-yellow-ink">Old file{r.file_day ? ` · ${formatDate(r.file_day)}` : ""}</span>
                             : <span className="text-inc">Latest</span>}
                         </td>
+                            );
+                          }
+                        })}
                       </tr>
                     );
                   })}

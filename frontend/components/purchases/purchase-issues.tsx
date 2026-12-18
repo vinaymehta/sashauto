@@ -5,11 +5,14 @@ import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { PageMeta, Paginated, PurchaseIssue, Vendor } from "@/lib/types";
 import { AlertIcon, PencilIcon, PlusIcon, TruckIcon } from "../icons";
+import { RelatedLink } from "../orders/related-popover";
 import { useToast } from "../toast";
 import { useApi, useDebounced } from "../use-api";
 import { useListQuery } from "../use-list-query";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { ColumnsMenu } from "../ui/columns-menu";
 import { Alert, EmptyState } from "../ui/feedback";
 import { ListToolbar } from "../ui/list-toolbar";
 import { Panel } from "../ui/panel";
@@ -22,10 +25,19 @@ type Status = PurchaseIssue["status"];
 type IssuesPage = { data: PurchaseIssue[]; meta: PageMeta & { counts: Record<Status, number> } };
 const STATUS_LABEL: Record<Status, string> = { open: "Open", resolved: "Resolved", dismissed: "Dismissed" };
 const KIND_LABEL: Record<PurchaseIssue["reason_kind"], string> = {
-  vendor: "Vendor not found", order: "No PO / order", recorded: "Already in", forecast: "Forecast", qty: "No Qty", received: "Over PO Qty", columns: "Columns mixed up", other: "Other",
+  vendor: "Vendor not found", order: "No PO / order", recorded: "Already in", forecast: "Forecast", qty: "No Quantity", received: "Over PO Quantity", columns: "Columns mixed up", other: "Other",
 };
 const RESOLUTION: Record<string, string> = { linked: "vendor chosen", vendor_created: "vendor added", recorded: "recorded as received" };
 const dash = <span className="text-ink-faint">—</span>;
+// The columns of the import issues table (Columns chooses and orders them per user), with their widths; Resolved /
+// Dismissed (on those tabs) and Action always come last.
+const ISSUE_COLUMNS: (ColumnDef & { width?: string })[] = [
+  { key: "excel_row", label: "Excel row", width: "w-48" },
+  { key: "part", label: "Part", width: "w-40" },
+  { key: "vendor", label: "Vendor", width: "w-48" },
+  { key: "type", label: "Type", width: "w-40" },
+  { key: "problem", label: "Problem" },
+];
 const FILE_KIND: Record<PurchaseIssue["kind"], string> = { received: "Purchase received", orders: "Vendor PO list" };
 // The row's values (PurchaseIssue#row_data) under the file's own column names, in the file's order.
 const FILE_FIELDS: Record<PurchaseIssue["kind"], { key: string; label: string; format?: "date" | "qty" | "money" }[]> = {
@@ -37,7 +49,7 @@ const FILE_FIELDS: Record<PurchaseIssue["kind"], { key: string; label: string; f
   orders: [
     { key: "order_type", label: "Type" }, { key: "po_number", label: "PO Number" }, { key: "po_line_number", label: "PO Line Number" },
     { key: "part_number", label: "Part Number" }, { key: "date", label: "Ship Date", format: "date" }, { key: "vendor", label: "Vendor Name" },
-    { key: "issued", label: "PO Qty Issued", format: "qty" }, { key: "vendor_po", label: "Purchase Order No." },
+    { key: "issued", label: "PO Quantity Issued", format: "qty" }, { key: "vendor_po", label: "Purchase Order No." },
     { key: "order_date", label: "PO Date", format: "date" },
   ],
 };
@@ -57,6 +69,7 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
   const [viewing, setViewing] = useState<PurchaseIssue | null>(null);
   const [working, setWorking] = useState<number | null>(null);
   const changed = () => { reload(); onChanged(); };
+  const columns = useTableColumns("purchase_issues", ISSUE_COLUMNS);
 
   async function act(issue: PurchaseIssue, path: string, done: string, body?: object) {
     setWorking(issue.id);
@@ -110,6 +123,7 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
         </div>
         <SearchInput label="Search issues" placeholder="Search part, vendor, PO, invoice or problem" value={search}
                      onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full sm:w-72" />
+        <ColumnsMenu {...columns.menu} />
       </ListToolbar>
       {error ? (
         <div className="p-4"><Alert title="Could not load the import issues">{error.message}</Alert></div>
@@ -124,13 +138,13 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
               the table sideways) so its text does not wrap into a tall, thin column. */}
           <Table fixed minWidth={status === "open" ? "min-w-[1100px]" : "min-w-[1300px]"} stickyHeader>
             <colgroup>
-              <col className="w-48" /><col className="w-40" /><col className="w-48" /><col className="w-40" /><col />
+              {columns.shown.map((c) => <col key={c.key} className={c.width} />)}
               {status !== "open" && <col className="w-52" />}
               <col className="w-24" />
             </colgroup>
             <thead>
               <tr>
-                <Th>Excel row</Th><Th>Part</Th><Th>Vendor</Th><Th>Type</Th><Th>Problem</Th>
+                {columns.shown.map((c) => columns.head(c, <Th key={c.key}>{c.label}</Th>))}
                 {status !== "open" && <Th>{STATUS_LABEL[status]}</Th>}
                 <Th align="right">Action</Th>
               </tr>
@@ -139,24 +153,36 @@ export function PurchaseIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; 
               {data.data.map((issue) => (
                 <tr key={issue.id} onClick={() => setViewing(issue)} aria-haspopup="dialog"
                     className="cursor-pointer text-sm leading-5 transition-colors hover:bg-neutral-50">
-                  <Td className="py-3 align-top">
-                    <span className="block font-semibold text-ink">Row {issue.excel_row ?? "—"}</span>
-                    <span className="block truncate text-xs text-ink-muted" title={issue.filename}>{FILE_KIND[issue.kind]} · {issue.filename}</span>
-                    <span className="block text-xs text-ink-faint">{formatDateTime(issue.uploaded_at)} · {issue.uploaded_by ?? "—"}</span>
-                  </Td>
-                  <Td className="py-3 align-top">
-                    <span className="block truncate font-medium" title={issue.part_number ?? undefined}>{issue.part_number || dash}</span>
-                    {issue.po_number && <span className="block truncate text-xs text-ink-muted">PO {issue.po_number}</span>}
-                  </Td>
-                  <Td className="py-3 align-top">
-                    <span className="block truncate font-medium" title={issue.vendor ?? undefined}>{issue.vendor || dash}</span>
-                    <span className="block truncate text-xs text-ink-muted" title={issue.reference ?? undefined}>
-                      {issue.reference ? `${issue.kind === "received" ? "Invoice" : "PO"} ${issue.reference}` : ""}{issue.qty ? ` · ${formatQty(issue.qty)} pcs` : ""}
-                      {issue.date ? ` · ${formatDate(issue.date)}` : ""}
-                    </span>
-                  </Td>
-                  <Td className="py-3 align-top"><Badge tone={issue.reason_kind === "vendor" ? "warn" : "down"}>{KIND_LABEL[issue.reason_kind]}</Badge></Td>
-                  <Td className="whitespace-normal! break-words py-3 align-top text-ink">{issue.reason}</Td>
+                  {columns.shown.map((c) => {
+                    switch (c.key) {
+                      case "excel_row": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          <span className="block font-semibold text-ink">Row {issue.excel_row ?? "—"}</span>
+                          <span className="block truncate text-xs text-ink-muted" title={issue.filename}>{FILE_KIND[issue.kind]} · {issue.filename}</span>
+                          <span className="block text-xs text-ink-faint">{formatDateTime(issue.uploaded_at)} · {issue.uploaded_by ?? "—"}</span>
+                        </Td>
+                      );
+                      // The part opens its Product summary (the rest of the row opens the issue).
+                      case "part": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          <span className="block truncate" title={issue.part_number ?? undefined}>{issue.part_number ? <RelatedLink kind="part" value={issue.part_number} /> : dash}</span>
+                          {issue.po_number && <span className="block truncate text-xs text-ink-muted">PO {issue.po_number}</span>}
+                        </Td>
+                      );
+                      // The reference of a Purchase received row is the vendor's own invoice (not a SASH one): text.
+                      case "vendor": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          <span className="block truncate font-medium" title={issue.vendor ?? undefined}>{issue.vendor || dash}</span>
+                          <span className="block truncate text-xs text-ink-muted" title={issue.reference ?? undefined}>
+                            {issue.reference ? `${issue.kind === "received" ? "Invoice" : "PO"} ${issue.reference}` : ""}{issue.qty ? ` · ${formatQty(issue.qty)} pcs` : ""}
+                            {issue.date ? ` · ${formatDate(issue.date)}` : ""}
+                          </span>
+                        </Td>
+                      );
+                      case "type": return <Td key={c.key} className="py-3 align-top"><Badge tone={issue.reason_kind === "vendor" ? "warn" : "down"}>{KIND_LABEL[issue.reason_kind]}</Badge></Td>;
+                      default: return <Td key={c.key} className="whitespace-normal! break-words py-3 align-top text-ink">{issue.reason}</Td>;
+                    }
+                  })}
                   {status !== "open" && (
                     <Td className="py-3 align-top text-ink-muted">
                       <span className="block">{formatDateTime(issue.resolved_at)}</span>

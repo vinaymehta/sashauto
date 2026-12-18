@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate } from "@/lib/format";
 import type { DispatchImportResult } from "@/lib/types";
@@ -11,6 +11,40 @@ import { Alert } from "../ui/feedback";
 import { Sheet } from "../ui/sheet";
 import { ExampleLink } from "../ui/example-link";
 import { Table, Td, Th } from "../ui/table";
+import { ColumnsMenu } from "../ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
+import { InvoiceNumberLink } from "../invoices/invoice-number-link";
+import { RelatedLink } from "./related-popover";
+
+// The columns of the Matched under our PO and Skipped rows tables (Columns chooses and orders them per user).
+const MARKED_COLUMNS: ColumnDef[] = [
+  { key: "row", label: "Row", align: "right" },
+  { key: "part_number", label: "Part Number" },
+  { key: "date", label: "Date" },
+  { key: "invoice", label: "Invoice" },
+  { key: "file_po", label: "PO in the file" },
+  { key: "po_number", label: "Our PO (used)" },
+];
+const SKIPPED_COLUMNS: ColumnDef[] = [
+  { key: "row", label: "Row", align: "right" },
+  { key: "po_number", label: "PO Number" },
+  { key: "part_number", label: "Part Number" },
+  { key: "date", label: "Date" },
+  { key: "invoice", label: "Invoice" },
+  { key: "reason", label: "Reason" },
+];
+
+// The SASH India invoice number(s) of a row of the list, each opening the invoice in a window ("—" without one).
+function Invoices({ value, part }: { value: string | null; part: string | null }) {
+  const numbers = [...new Set((value ?? "").split(",").map((n) => n.trim()).filter(Boolean))];
+  if (numbers.length === 0) return <>—</>;
+  return numbers.map((n, i) => (
+    <Fragment key={n}>
+      {i > 0 && ", "}
+      <InvoiceNumberLink number={n} kind="india" part={part ?? undefined} />
+    </Fragment>
+  ));
+}
 
 // Orders → Actions → Import dispatched list (admin or employee with Orders edit): SASH India's List of Dispatched Orders or Book 38 (.xlsx). The
 // orders it matches (PO + Part + Ship Date or Due Date; when the file's PO does not fit, the Part's order on that date
@@ -22,6 +56,8 @@ export function DispatchImportPanel({ onClose, onImported }: { onClose: () => vo
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<(DispatchImportResult & { filename: string }) | null>(null);
+  const markedColumns = useTableColumns("dispatch_import_marked", MARKED_COLUMNS);
+  const skippedColumns = useTableColumns("dispatch_import_skipped", SKIPPED_COLUMNS);
 
   async function importFile(file: File | undefined) {
     if (!file) return;
@@ -84,23 +120,30 @@ export function DispatchImportPanel({ onClose, onImported }: { onClose: () => vo
           )}
           {result.po_corrected.length > 0 && (
             <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
-              <header className="border-b border-neutral-100 px-4 py-3">
-                <h3 className="text-sm font-semibold text-ink">Matched under our PO</h3>
-                <p className="mt-0.5 text-xs text-ink-muted">The file named another PO; the order of this Part Number on that date in our order data was used.</p>
+              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-ink">Matched under our PO</h3>
+                  <p className="mt-0.5 text-xs text-ink-muted">The file named another PO; the order of this Part Number on that date in our order data was used.</p>
+                </div>
+                <div className="flex items-center gap-1"><ColumnsMenu {...markedColumns.menu} /></div>
               </header>
               <Table dense minWidth="min-w-[640px]">
                 <thead>
-                  <tr><Th align="right">Row</Th><Th>Part Number</Th><Th>Date</Th><Th>Invoice</Th><Th>PO in the file</Th><Th>Our PO (used)</Th></tr>
+                  <tr>{markedColumns.shown.map((c) => markedColumns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}</tr>
                 </thead>
                 <tbody>
                   {result.po_corrected.map((c, i) => (
                     <tr key={`${c.row}-${i}`}>
-                      <Td align="right" className="tabular text-ink-muted">{c.row}</Td>
-                      <Td>{c.part_number ?? "—"}</Td>
-                      <Td className="whitespace-nowrap">{c.date ? formatDate(c.date) : "—"}</Td>
-                      <Td className="whitespace-nowrap">{c.invoice_number ?? "—"}</Td>
-                      <Td className="tabular text-ink-muted line-through decoration-neutral-300">{c.file_po ?? "—"}</Td>
-                      <Td className="tabular font-medium">{c.po_number}</Td>
+                      {markedColumns.shown.map((col) => {
+                        switch (col.key) {
+                          case "row": return <Td key={col.key} align="right" className="tabular text-ink-muted">{c.row}</Td>;
+                          case "part_number": return <Td key={col.key}>{c.part_number ? <RelatedLink kind="part" value={c.part_number} /> : "—"}</Td>;
+                          case "date": return <Td key={col.key} className="whitespace-nowrap">{c.date ? formatDate(c.date) : "—"}</Td>;
+                          case "invoice": return <Td key={col.key} className="whitespace-nowrap"><Invoices value={c.invoice_number} part={c.part_number} /></Td>;
+                          case "file_po": return <Td key={col.key} className="tabular text-ink-muted line-through decoration-neutral-300">{c.file_po ?? "—"}</Td>;
+                          default: return <Td key={col.key} className="tabular font-medium">{c.po_number}</Td>;
+                        }
+                      })}
                     </tr>
                   ))}
                 </tbody>
@@ -109,23 +152,30 @@ export function DispatchImportPanel({ onClose, onImported }: { onClose: () => vo
           )}
           {problems.length > 0 && (
             <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
-              <header className="border-b border-neutral-100 px-4 py-3">
-                <h3 className="text-sm font-semibold text-ink">Skipped rows</h3>
-                <p className="mt-0.5 text-xs text-ink-muted">Not marked: set their status by hand on the Orders page if needed.</p>
+              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-ink">Skipped rows</h3>
+                  <p className="mt-0.5 text-xs text-ink-muted">Not marked: set their status by hand on the Orders page if needed.</p>
+                </div>
+                <div className="flex items-center gap-1"><ColumnsMenu {...skippedColumns.menu} /></div>
               </header>
               <Table dense minWidth="min-w-[760px]">
                 <thead>
-                  <tr><Th align="right">Row</Th><Th>PO Number</Th><Th>Part Number</Th><Th>Date</Th><Th>Invoice</Th><Th>Reason</Th></tr>
+                  <tr>{skippedColumns.shown.map((c) => skippedColumns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}</tr>
                 </thead>
                 <tbody>
                   {problems.map((s, i) => (
                     <tr key={`${s.row}-${i}`}>
-                      <Td align="right" className="tabular text-ink-muted">{s.row}</Td>
-                      <Td className="tabular">{s.po_number ?? "—"}</Td>
-                      <Td>{s.part_number ?? "—"}</Td>
-                      <Td className="whitespace-nowrap">{s.date ? formatDate(s.date) : "—"}</Td>
-                      <Td className="whitespace-nowrap">{s.invoice_number ?? "—"}</Td>
-                      <Td className="text-ink-muted">{s.reason}</Td>
+                      {skippedColumns.shown.map((col) => {
+                        switch (col.key) {
+                          case "row": return <Td key={col.key} align="right" className="tabular text-ink-muted">{s.row}</Td>;
+                          case "po_number": return <Td key={col.key} className="tabular">{s.po_number ?? "—"}</Td>;
+                          case "part_number": return <Td key={col.key}>{s.part_number ? <RelatedLink kind="part" value={s.part_number} /> : "—"}</Td>;
+                          case "date": return <Td key={col.key} className="whitespace-nowrap">{s.date ? formatDate(s.date) : "—"}</Td>;
+                          case "invoice": return <Td key={col.key} className="whitespace-nowrap"><Invoices value={s.invoice_number} part={s.part_number} /></Td>;
+                          default: return <Td key={col.key} className="text-ink-muted">{s.reason}</Td>;
+                        }
+                      })}
                     </tr>
                   ))}
                 </tbody>

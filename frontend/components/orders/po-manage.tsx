@@ -64,7 +64,7 @@ export function PoManageSection({ po, uploadId, onChanged }: { po: string; uploa
                 <span className="w-14 tabular text-xs text-ink-muted">{r.po_line_number}</span>
                 <span className="min-w-0 flex-1">
                   <RelatedLink kind="part" value={r.part_number} uploadId={uploadId} />
-                  <span className="block text-xs text-ink-muted">{r.order_type} · ship {formatDate(r.ship_date)} · Qty {r.qty === null ? "—" : formatQty(r.qty)}</span>
+                  <span className="block text-xs text-ink-muted">{r.order_type} · ship {formatDate(r.ship_date)} · Quantity {r.qty === null ? "—" : formatQty(r.qty)}</span>
                 </span>
                 {current ? <DeliveryCell row={r.member_of ? { ...r, id: r.member_of.id, qty: r.member_of.total } : r} role={me?.role} onChanged={refresh} />
                   : null}
@@ -103,7 +103,7 @@ function ListUploadButton({ kind, po, part, onDone }: { kind: "orders" | "receiv
 function InvoiceButton({ only, onClick }: { only: "inc" | "india"; onClick: () => void }) {
   const inc = only === "inc";
   return (
-    <Button size="sm" onClick={onClick} title={inc ? "The SASH Inc invoice to Deere: its Qty becomes delivered (outbound)" : "The SASH India export invoice: its Qty becomes dispatched"}>
+    <Button size="sm" onClick={onClick} title={inc ? "The SASH Inc invoice to Deere: its Quantity becomes delivered (outbound)" : "The SASH India export invoice: its Quantity becomes dispatched"}>
       <TruckIcon size={14} className="text-ink-muted" />{inc ? "Upload Deere invoice" : "Upload SASH India invoice"}
     </Button>
   );

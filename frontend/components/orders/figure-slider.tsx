@@ -13,6 +13,8 @@ import { SkeletonRows, TableSkeleton } from "@/components/ui/skeleton";
 import { RelatedLink } from "@/components/orders/related-popover";
 import { PartThumbnail } from "@/components/products/part-thumbnail";
 import { FileIcon } from "@/components/icons";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 
 // The rows behind one Dashboard money figure, each with its own share of the figure, adding up to the card:
 //   lines     a Fulfilment figure (GET /api/orders/fulfilment_lines?figure=…): the order lines with that figure's Qty
@@ -42,7 +44,7 @@ export interface FigureRow {
   file?: string;
   file_name?: string | null;
   qty: string | null; // null: a charge (freight), not a piece; supplier: what the vendor still owes
-  po_qty?: string; // supplier: the vendor PO's Qty
+  po_qty?: string; // supplier: the vendor PO's Quantity
   received_qty?: string; // supplier: received at SASH so far
   price: string | null;
   currency?: string;
@@ -70,6 +72,20 @@ interface FigureResponse {
 // The order a row is for, to open its Order details (vendor POs: the order they were placed for).
 export interface FigureOrder { id: number; manual: boolean; po_number: string; po_line_number: string; part_number: string; order_type: OrderType; ship_date: string; qty: string }
 
+// The columns of the figure lists (Columns chooses and orders them per user); `sort`: the server sort key. Vendor PO,
+// Vendor and Price from are drawn in the Supplier list only, PO in the others (see `available` below).
+const FIGURE_COLUMNS: ColumnDef[] = [
+  { key: "number", label: "Vendor PO", sort: "number" },
+  { key: "vendor", label: "Vendor", sort: "vendor" },
+  { key: "part", label: "Part", sort: "part_number" },
+  { key: "po", label: "PO", sort: "po_number" },
+  { key: "qty", label: "Quantity", sort: "qty", align: "right" },
+  { key: "price", label: "Price / pc", sort: "price", align: "right" },
+  { key: "value", label: "Revenue", sort: "value", align: "right" },
+  { key: "price_source", label: "Price from", sort: "price_source" },
+  { key: "file", label: "File", sort: "file" },
+];
+
 const ENDPOINT = { lines: "/api/orders/fulfilment_lines", supplier: "/api/stats/supplier_orders", ytd: "/api/stats/ytd_orders" } as const;
 
 function money(amount: string | number, currency: string | null | undefined) {
@@ -88,6 +104,7 @@ export function FigureSlider({ config, onClose, onOpenOrder }: { config: FigureS
                      : config.kind === "supplier" ? { vendor_id: config.vendor_id } : {}),
                   q: q || undefined, sort, direction, page, per_page: 50 };
   const { data, error, loading } = useApi<FigureResponse>(ENDPOINT[config.kind], query);
+  const tableColumns = useTableColumns("dashboard_figure_rows", FIGURE_COLUMNS);
 
   const onSort = (key: string) => {
     if (sort === key) setDirection((d) => (d === "asc" ? "desc" : "asc"));
@@ -118,22 +135,26 @@ export function FigureSlider({ config, onClose, onOpenOrder }: { config: FigureS
              part_number: r.part_number, order_type: r.order_type ?? "Firm", ship_date: r.ship_date, qty: r.qty ?? "0" };
   };
 
-  const th = (label: string, key: string, align: "left" | "right" = "left") => (
-    <SortTh label={label} sortKey={key} sort={sort} direction={direction} onSort={onSort} align={align} className="whitespace-nowrap px-3 py-2.5" />
-  );
   const lines = config.kind === "lines";
   const supplier = config.kind === "supplier";
   // Columns: Part, Qty, price and revenue; the Supplier list adds the vendor PO, vendor and price source, the others the
   // Deere PO. (No ship date, file or status: the card lists are about Qty and value.)
   // One vendor's POs (vendor chart): its name is the title, no Vendor column.
   const oneVendor = config.kind === "supplier" && !!config.vendor_id;
-  const columns = (supplier ? (oneVendor ? 6 : 7) : 5) + 1; // + File
+  // The columns this list can have; the others stay in the user's saved choice for the lists that have them.
+  const available = (c: ColumnDef) => (supplier ? c.key !== "po" && (c.key !== "vendor" || !oneVendor) : !["number", "vendor", "price_source"].includes(c.key));
+  const shown = tableColumns.shown.filter(available);
+  const menu = { ...tableColumns.menu, columns: FIGURE_COLUMNS.filter(available), shown: shown.map((c) => c.key) };
+  const columns = shown.length;
 
   return (
     <Sheet open wide onClose={onClose} title={config.title} description={config.description} icon={config.icon ?? <FileIcon size={18} />}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white p-3 shadow-xs">
-          <SearchInput value={search} onSearch={(v) => { setSearch(v); setPage(1); }} label="Search" placeholder={supplier ? "Search vendor PO, vendor, part…" : "Search part, PO, description…"} className="w-full sm:w-72" />
+          <div className="flex flex-wrap items-center gap-1">
+            <SearchInput value={search} onSearch={(v) => { setSearch(v); setPage(1); }} label="Search" placeholder={supplier ? "Search vendor PO, vendor, part…" : "Search part, PO, description…"} className="w-full sm:w-72" />
+            <ColumnsMenu {...menu} />
+          </div>
           {data && (
             <span className="text-sm text-ink-muted">
               <b className="text-ink">{formatQty(String(meta?.total ?? 0))}</b> {supplier ? "vendor POs" : "order lines"} ·{" "}
@@ -156,15 +177,10 @@ export function FigureSlider({ config, onClose, onOpenOrder }: { config: FigureS
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line bg-neutral-50/75 text-2xs uppercase tracking-wider text-ink-muted">
-                    {supplier && th("Vendor PO", "number")}
-                    {supplier && !oneVendor && th("Vendor", "vendor")}
-                    {th("Part", "part_number")}
-                    {!supplier && th("PO", "po_number")}
-                    {th(lines ? config.qtyLabel : supplier ? "Still owed" : "Qty", "qty", "right")}
-                    {th("Price / pc", "price", "right")}
-                    {th("Revenue", "value", "right")}
-                    {supplier && th("Price from", "price_source")}
-                    {th("File", "file")}
+                    {shown.map((c) => tableColumns.head(c, (
+                      <SortTh key={c.key} label={c.key === "qty" ? (lines ? config.qtyLabel : supplier ? "Still owed" : "Quantity") : c.label} sortKey={c.sort!}
+                              sort={sort} direction={direction} onSort={onSort} align={c.align} className="whitespace-nowrap px-3 py-2.5" />
+                    )))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
@@ -173,11 +189,16 @@ export function FigureSlider({ config, onClose, onOpenOrder }: { config: FigureS
                     return (
                       <tr key={`${r.id ?? "x"}-${r.manual ? "m" : "r"}-${i}`} onClick={() => order && onOpenOrder(order)}
                           className={order ? "cursor-pointer transition-colors hover:bg-neutral-50/80" : ""}>
-                        {supplier && <td className="max-w-40 break-words px-3 py-2.5 text-xs font-medium text-ink">{r.number}</td>}
-                        {supplier && !oneVendor && <td className="max-w-36 truncate px-3 py-2.5 text-xs text-ink" title={r.vendor ?? undefined}>
+                        {shown.map((c) => {
+                          switch (c.key) {
+                            case "number": return <td key={c.key} className="max-w-40 break-words px-3 py-2.5 text-xs font-medium text-ink">{r.number}</td>;
+                            case "vendor": return (
+                        <td key={c.key} className="max-w-36 truncate px-3 py-2.5 text-xs text-ink" title={r.vendor ?? undefined}>
                           {r.vendor && r.vendor_id ? <RelatedLink kind="vendor" value={r.vendor} id={r.vendor_id} /> : r.vendor}
-                        </td>}
-                        <td className="px-3 py-2.5">
+                        </td>
+                            );
+                            case "part": return (
+                        <td key={c.key} className="px-3 py-2.5">
                           <span className="flex items-center gap-2.5">
                             <PartThumbnail imageUrl={r.image_url} images={r.images} alt={r.part_number ?? "Part"} size="sm" />
                             <span className="min-w-0">
@@ -188,27 +209,40 @@ export function FigureSlider({ config, onClose, onOpenOrder }: { config: FigureS
                             </span>
                           </span>
                         </td>
-                        {!supplier && <td className="whitespace-nowrap px-3 py-2.5">
+                            );
+                            case "po": return (
+                        <td key={c.key} className="whitespace-nowrap px-3 py-2.5">
                           {r.po_number ? <RelatedLink kind="po" value={r.po_number}><span className="font-medium text-ink hover:text-accent">{r.po_number}</span></RelatedLink> : "—"}
                           {r.order_type && <span className="block text-2xs text-ink-muted">{r.order_type}{r.manual ? " · Manual" : ""}{r.business ? ` · ${r.business.toUpperCase()}` : ""}</span>}
-                        </td>}
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right font-medium text-ink">
+                        </td>
+                            );
+                            case "qty": return (
+                        <td key={c.key} className="tabular whitespace-nowrap px-3 py-2.5 text-right font-medium text-ink">
                           {formatQty(r.qty)}
                           {supplier && r.po_qty && <span className="block text-2xs font-normal text-ink-muted">of {formatQty(r.po_qty)} · {formatQty(r.received_qty ?? "0")} received</span>}
                         </td>
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right text-xs text-ink-muted">
+                            );
+                            case "price": return (
+                        <td key={c.key} className="tabular whitespace-nowrap px-3 py-2.5 text-right text-xs text-ink-muted">
                           {r.price === null ? "—" : money(supplier ? r.price : Number(r.price) / 100, supplier ? r.currency : currency)}
                         </td>
-
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right font-semibold text-ink">
+                            );
+                            case "value": return (
+                        <td key={c.key} className="tabular whitespace-nowrap px-3 py-2.5 text-right font-semibold text-ink">
                           {r.value === null ? <span className="text-xs font-normal text-amber-700">No price</span> : money(r.value, supplier ? r.currency : currency)}
                         </td>
-                        {supplier && <td className={`max-w-40 truncate px-3 py-2.5 text-xs ${r.price_source?.startsWith("Other vendor") || r.price_source === "No price" ? "font-medium text-amber-700" : "text-ink-muted"}`}
-                                         title={r.price_source}>{r.price_source}</td>}
-                        {/* File: always the last column. */}
-                        <td className="whitespace-nowrap px-3 py-2.5 text-xs" title={r.file_name ?? undefined}>
+                            );
+                            case "price_source": return (
+                        <td key={c.key} className={`max-w-40 truncate px-3 py-2.5 text-xs ${r.price_source?.startsWith("Other vendor") || r.price_source === "No price" ? "font-medium text-amber-700" : "text-ink-muted"}`}
+                            title={r.price_source}>{r.price_source}</td>
+                            );
+                            default: return (
+                        <td key={c.key} className="whitespace-nowrap px-3 py-2.5 text-xs" title={r.file_name ?? undefined}>
                           <span className={r.file?.startsWith("Old") ? "font-medium text-age-yellow-ink" : r.file === "Latest" ? "text-inc" : "text-ink-muted"}>{r.file ?? "—"}</span>
                         </td>
+                            );
+                          }
+                        })}
                       </tr>
                     );
                   })}

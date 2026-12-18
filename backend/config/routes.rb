@@ -68,6 +68,7 @@ Rails.application.routes.draw do
     # SASH India / SASH Inc invoices (Orders → Actions; the Invoices page lists them): preview, save, remove, download the file.
     resources :invoices, only: %i[index show create destroy] do
       post :preview, on: :collection
+      get :lookup, on: :collection
       get :download, on: :member
       get :sheet, on: :member
     end

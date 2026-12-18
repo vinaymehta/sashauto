@@ -62,7 +62,7 @@ export function CreateOrderPanel({ order, onClose, onSaved, shipToLocations = []
 
   async function save(e?: FormEvent, confirmed = false) {
     e?.preventDefault();
-    const missing = Object.fromEntries(fields.filter((f) => f.required && !values[f.label]?.trim()).map((f) => [f.label, `${f.label} is missing.`]));
+    const missing = Object.fromEntries(fields.filter((f) => f.required && !values[f.label]?.trim()).map((f) => [f.label, `${f.label.replace(/\bQty\b/g, "Quantity")} is missing.`]));
     setErrors(missing);
     if (Object.keys(missing).length > 0) return setError("Fill in the required fields.");
     if (!order && !business) return setError("Choose whether the order is for DTP or GMBH.");
@@ -157,7 +157,7 @@ function OrderField({ field, value, error, onChange, suggestions }: {
   const id = `order-${field.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   const listId = suggestions?.length ? `${id}-options` : undefined;
   return (
-    <Field label={field.label} htmlFor={id} error={error || null} required={field.required}>
+    <Field label={field.label.replace(/\bQty\b/g, "Quantity")} htmlFor={id} error={error || null} required={field.required}>
       {field.kind === "type" ? (
         <Select id={id} className="w-full" value={value} onChange={(e) => onChange(e.target.value)}>
           <option value="">Choose…</option>

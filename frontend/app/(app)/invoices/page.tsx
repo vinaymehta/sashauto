@@ -7,12 +7,16 @@ import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format
 import type { InvoiceDetail, InvoiceKind, InvoiceListRow, InvoicesPage } from "@/lib/types";
 import { BusinessPicker } from "@/components/business-switch";
 import { ChevronDownIcon, TrashIcon, TruckIcon } from "@/components/icons";
+import { InvoiceNumberLink } from "@/components/invoices/invoice-number-link";
 import { InvoiceUploadPanel } from "@/components/orders/invoice-upload-panel";
+import { RelatedLink } from "@/components/orders/related-popover";
 import { useSession } from "@/components/session";
 import { useToast } from "@/components/toast";
 import { useApi, useDebounced } from "@/components/use-api";
 import { useListQuery } from "@/components/use-list-query";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { Button } from "@/components/ui/button";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Alert, EmptyState } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/field";
@@ -33,9 +37,31 @@ const KIND_BADGE: Record<InvoiceKind, { label: string; className: string }> = {
   inc: { label: "SASH Inc", className: "border-inc/20 bg-inc-bg text-inc" },
 };
 
+// The columns of the invoices list (Columns chooses and orders them per user); Removed (with Show removed), Remove
+// (admins) and the open arrow always come last.
+const INVOICE_COLUMNS: ColumnDef[] = [
+  { key: "invoice_number", label: "Invoice no.", sort: "invoice_number" },
+  { key: "kind", label: "Type" },
+  { key: "invoice_date", label: "Date", sort: "invoice_date" },
+  { key: "file", label: "File" },
+  { key: "lines", label: "Lines", align: "right" },
+  { key: "total_qty", label: "Quantity", sort: "total_qty", align: "right" },
+  { key: "created_at", label: "Uploaded", sort: "created_at" },
+];
+
+// The columns of an opened invoice's lines (Columns chooses and orders them per user).
+const LINE_COLUMNS: ColumnDef[] = [
+  { key: "index", label: "#" },
+  { key: "po", label: "PO" },
+  { key: "part", label: "Part" },
+  { key: "qty", label: "Quantity", align: "right" },
+  { key: "allocations", label: "Order rows that took the Quantity" },
+  { key: "unmatched", label: "Not matched" },
+];
+
 // Invoices: every uploaded SASH India and SASH Inc invoice (.pdf or .xlsx, Orders → Actions → Upload invoice) of the
-// business view, newest Invoice Date first. A PDF opens in the viewer, an .xlsx downloads; a row opens to its lines
-// (PO, Part, Qty) and the order rows each line's Qty went to. Upload invoice as on the Orders page (the Warehouse
+// business view, newest Invoice Date first. The invoice number and the file open it in a window (a PDF in the PDF
+// viewer, an .xlsx in the Excel viewer); a row opens to its lines (PO, Part, Qty) and the order rows each line's Qty went to. Upload invoice as on the Orders page (the Warehouse
 // Manager: SASH Inc only); an admin removes an invoice (kept as removed: Show removed lists it).
 export default function InvoicesPage() {
   const me = useSession().user;
@@ -51,6 +77,7 @@ export default function InvoicesPage() {
     q, kind: list.filters.kind, removed: list.filters.removed, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage,
   });
   const sortProps = { sort: list.sort, direction: list.direction, onSort: list.toggleSort };
+  const columns = useTableColumns("invoices", INVOICE_COLUMNS);
   const filtered = q !== "" || !!list.filters.kind || showRemoved;
   const [uploading, setUploading] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
@@ -75,8 +102,8 @@ export default function InvoicesPage() {
     }
   }
 
-  // Invoice, Type, Date, File, Lines, Qty, Uploaded, then Removed (when shown) and Remove (admins).
-  const columnCount = 8 + (showRemoved ? 1 : 0) + (admin ? 1 : 0);
+  // The chosen columns, then Removed (when shown), Remove (admins) and the open arrow.
+  const columnCount = columns.shown.length + 1 + (showRemoved ? 1 : 0) + (admin ? 1 : 0);
 
   return (
     <>
@@ -100,6 +127,7 @@ export default function InvoicesPage() {
                    className="h-4 w-4 accent-[var(--color-accent)]" />
             Show removed
           </label>
+          <ColumnsMenu {...columns.menu} />
         </ListToolbar>
         {error ? (
           <div className="p-4"><Alert title="Could not load the invoices">{error.message}</Alert></div>
@@ -112,13 +140,9 @@ export default function InvoicesPage() {
           <Table minWidth="min-w-[1080px]" stickyHeader>
             <thead>
               <tr>
-                <SortTh label="Invoice no." sortKey="invoice_number" {...sortProps} />
-                <Th>Type</Th>
-                <SortTh label="Date" sortKey="invoice_date" {...sortProps} />
-                <Th>File</Th>
-                <Th align="right">Lines</Th>
-                <SortTh label="Qty" sortKey="total_qty" align="right" {...sortProps} />
-                <SortTh label="Uploaded" sortKey="created_at" {...sortProps} />
+                {columns.shown.map((c) => columns.head(c, c.sort
+                  ? <SortTh key={c.key} label={c.label} sortKey={c.sort} align={c.align} {...sortProps} />
+                  : <Th key={c.key} align={c.align}>{c.label}</Th>))}
                 {showRemoved && <Th>Removed</Th>}
                 {admin && <Th />}
                 <Th className="w-10" />
@@ -127,7 +151,7 @@ export default function InvoicesPage() {
             <tbody>
               {data.data.map((row) => (
                 <Fragment key={row.id}>
-                  <Row row={row} open={openId === row.id} showRemoved={showRemoved} admin={admin}
+                  <Row row={row} columns={columns.shown} open={openId === row.id} showRemoved={showRemoved} admin={admin}
                        onToggle={() => setOpenId((id) => (id === row.id ? null : row.id))} onView={() => setViewing(row)}
                        onRemove={() => { setRemoveError(null); setRemoving(row); }} />
                   {openId === row.id && (
@@ -151,7 +175,7 @@ export default function InvoicesPage() {
       {removing && (
         <ConfirmDialog title={`Remove ${removing.label} ${removing.invoice_number}?`} confirmLabel="Remove" busyLabel="Removing…" busy={busy} error={removeError}
                        onConfirm={remove} onCancel={() => setRemoving(null)}>
-          Its Qty is taken back from every order it went to ({removing.kind === "india" ? "no longer dispatched" : "no longer outbound"}). The invoice
+          Its Quantity is taken back from every order it went to ({removing.kind === "india" ? "no longer dispatched" : "no longer outbound"}). The invoice
           stays in the records as removed; upload it again if needed.
         </ConfirmDialog>
       )}
@@ -159,37 +183,56 @@ export default function InvoicesPage() {
   );
 }
 
-function Row({ row, open, showRemoved, admin, onToggle, onView, onRemove }: {
-  row: InvoiceListRow; open: boolean; showRemoved: boolean; admin: boolean; onToggle: () => void; onView: () => void; onRemove: () => void;
+// One invoice: the chosen columns (the invoice number opens it in a window, as the file does), then Removed, Remove and
+// the open arrow. A click elsewhere on the row opens its lines.
+function Row({ row, columns, open, showRemoved, admin, onToggle, onView, onRemove }: {
+  row: InvoiceListRow; columns: ColumnDef[]; open: boolean; showRemoved: boolean; admin: boolean; onToggle: () => void; onView: () => void; onRemove: () => void;
 }) {
   const removed = row.removed_at !== null;
   const unmatched = Number(row.unmatched_qty);
   const badge = KIND_BADGE[row.kind];
   return (
     <tr className={`cursor-pointer hover:bg-subtle/60 ${removed ? "text-ink-muted" : ""}`} onClick={onToggle} aria-expanded={open}>
-      <Td className="py-2">
-        <span className={`block font-medium ${removed ? "text-ink-muted line-through" : ""}`}>{row.invoice_number}</span>
-        {removed && <span className="block text-xs text-dec">Removed</span>}
-      </Td>
-      <Td>
-        <span className={`inline-flex items-center whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium leading-none ${badge.className}`} title={row.label}>
-          {badge.label}
-        </span>
-      </Td>
-      <Td>{formatDate(row.invoice_date)}</Td>
-      <Td className="max-w-72 py-2" onClick={(e) => e.stopPropagation()}><FileCell row={row} onView={onView} /></Td>
-      <Td align="right" className="py-2">
-        <span className="block">{formatCount(row.line_count)}</span>
-        <span className="block text-xs text-ink-muted">{formatCount(row.parts_count)} part{row.parts_count === 1 ? "" : "s"}</span>
-      </Td>
-      <Td align="right" className="py-2">
-        <span className="block font-medium">{formatQty(row.total_qty)}</span>
-        {unmatched > 0 && <span className="block text-xs text-tint-amber-ink" title="Qty of its lines no order row took">{formatQty(row.unmatched_qty)} not matched</span>}
-      </Td>
-      <Td className="py-2">
-        <span className="block">{row.uploaded_by ?? dash}</span>
-        <span className="block text-xs text-ink-muted">{formatDateTime(row.created_at)}</span>
-      </Td>
+      {columns.map((c) => {
+        switch (c.key) {
+          // A removed invoice is no longer looked up by number: its number stays text (its file still opens).
+          case "invoice_number": return (
+            <Td key={c.key} className="py-2">
+              {removed
+                ? <span className="block font-medium text-ink-muted line-through">{row.invoice_number}</span>
+                : <span className="block"><InvoiceNumberLink number={row.invoice_number} id={row.id} kind={row.kind} /></span>}
+              {removed && <span className="block text-xs text-dec">Removed</span>}
+            </Td>
+          );
+          case "kind": return (
+            <Td key={c.key}>
+              <span className={`inline-flex items-center whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium leading-none ${badge.className}`} title={row.label}>
+                {badge.label}
+              </span>
+            </Td>
+          );
+          case "invoice_date": return <Td key={c.key}>{formatDate(row.invoice_date)}</Td>;
+          case "file": return <Td key={c.key} className="max-w-72 py-2" onClick={(e) => e.stopPropagation()}><FileCell row={row} onView={onView} /></Td>;
+          case "lines": return (
+            <Td key={c.key} align="right" className="py-2">
+              <span className="block">{formatCount(row.line_count)}</span>
+              <span className="block text-xs text-ink-muted">{formatCount(row.parts_count)} part{row.parts_count === 1 ? "" : "s"}</span>
+            </Td>
+          );
+          case "total_qty": return (
+            <Td key={c.key} align="right" className="py-2">
+              <span className="block font-medium">{formatQty(row.total_qty)}</span>
+              {unmatched > 0 && <span className="block text-xs text-tint-amber-ink" title="Quantity of its lines no order row took">{formatQty(row.unmatched_qty)} not matched</span>}
+            </Td>
+          );
+          default: return (
+            <Td key={c.key} className="py-2">
+              <span className="block">{row.uploaded_by ?? dash}</span>
+              <span className="block text-xs text-ink-muted">{formatDateTime(row.created_at)}</span>
+            </Td>
+          );
+        }
+      })}
       {showRemoved && (
         <Td className="py-2">
           {removed ? <>
@@ -230,52 +273,69 @@ function FileCell({ row, onView }: { row: InvoiceListRow; onView: () => void }) 
 }
 
 // An opened invoice: each line (PO, Part, Qty) with the order rows its Qty went to (PO Line, Ship Date, Type, Qty of
-// the order's Qty then) and the Qty no order took, with the reason. Loaded when the row is opened.
+// the order's Qty then) and the Qty no order took, with the reason; a part opens its Product summary. Loaded when the row
+// is opened; Columns chooses and orders the columns.
 function InvoiceLines({ id }: { id: number }) {
   const { data, error } = useApi<{ data: InvoiceDetail }>(`/api/invoices/${id}`);
+  const columns = useTableColumns("invoice_lines", LINE_COLUMNS);
   if (error) return <Alert title="Could not load the invoice's lines">{error.message}</Alert>;
   if (!data) return <div className="space-y-2"><Skeleton className="h-4 w-1/3" /><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div>;
   const invoice = data.data;
   return (
     <div className="space-y-2">
-      {invoice.exporter && <p className="text-xs text-ink-muted">Exporter: {invoice.exporter}</p>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {invoice.exporter && <p className="mr-auto text-xs text-ink-muted">Exporter: {invoice.exporter}</p>}
+        <ColumnsMenu {...columns.menu} />
+      </div>
       <div className="overflow-hidden rounded-lg border border-line bg-white">
         <Table dense minWidth="min-w-[860px]">
           <thead>
-            <tr><Th>#</Th><Th>PO</Th><Th>Part</Th><Th align="right">Qty</Th><Th>Order rows that took the Qty</Th><Th>Not matched</Th></tr>
+            <tr>{columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}</tr>
           </thead>
           <tbody>
             {invoice.lines.length === 0 ? (
-              <tr><Td colSpan={6} className="text-ink-muted">No lines read from this invoice.</Td></tr>
+              <tr><Td colSpan={columns.shown.length} className="text-ink-muted">No lines read from this invoice.</Td></tr>
             ) : invoice.lines.map((line) => (
               <tr key={line.index} className="align-top">
-                <Td className="tabular text-ink-muted">{line.index + 1}</Td>
-                <Td className="py-2">
-                  <span className="block">{line.po_number ?? dash}</span>
-                  {line.po_date && <span className="block text-xs text-ink-muted">{formatDate(line.po_date)}</span>}
-                </Td>
-                <Td className="max-w-56 py-2">
-                  <span className="block font-medium">{line.part_number}</span>
-                  {line.description && <span className="block truncate text-xs text-ink-muted" title={line.description}>{line.description}</span>}
-                </Td>
-                <Td align="right" className="font-medium">{formatQty(line.qty)}</Td>
-                <Td className="py-2">
-                  {line.allocations.length === 0 ? dash : line.allocations.map((a) => (
-                    <span key={a.id} className="block text-xs">
-                      <span className="font-semibold tabular text-ink">{formatQty(a.qty)}</span>
-                      <span className="text-ink-muted">
-                        {" → "}{a.manual_order_id !== null ? "Manual order · " : ""}PO Line {a.po_line_number} · ship {formatDate(a.ship_date)} · {a.order_type}
-                        {a.order_qty !== null ? ` · Order Qty ${formatQty(a.order_qty)}` : ""}
-                      </span>
-                    </span>
-                  ))}
-                </Td>
-                <Td className="py-2">
-                  {line.unmatched_qty === null ? dash : <>
-                    <span className="block text-xs font-semibold text-tint-amber-ink">{formatQty(line.unmatched_qty)}</span>
-                    {line.reason && <span className="block whitespace-normal text-xs text-ink-muted">{line.reason}</span>}
-                  </>}
-                </Td>
+                {columns.shown.map((c) => {
+                  switch (c.key) {
+                    case "index": return <Td key={c.key} className="tabular text-ink-muted">{line.index + 1}</Td>;
+                    case "po": return (
+                      <Td key={c.key} className="py-2">
+                        <span className="block">{line.po_number ?? dash}</span>
+                        {line.po_date && <span className="block text-xs text-ink-muted">{formatDate(line.po_date)}</span>}
+                      </Td>
+                    );
+                    case "part": return (
+                      <Td key={c.key} className="max-w-56 py-2">
+                        <span className="block">{line.part_number ? <RelatedLink kind="part" value={line.part_number} /> : dash}</span>
+                        {line.description && <span className="block truncate text-xs text-ink-muted" title={line.description}>{line.description}</span>}
+                      </Td>
+                    );
+                    case "qty": return <Td key={c.key} align="right" className="font-medium">{formatQty(line.qty)}</Td>;
+                    case "allocations": return (
+                      <Td key={c.key} className="py-2">
+                        {line.allocations.length === 0 ? dash : line.allocations.map((a) => (
+                          <span key={a.id} className="block text-xs">
+                            <span className="font-semibold tabular text-ink">{formatQty(a.qty)}</span>
+                            <span className="text-ink-muted">
+                              {" → "}{a.manual_order_id !== null ? "Manual order · " : ""}PO Line {a.po_line_number} · ship {formatDate(a.ship_date)} · {a.order_type}
+                              {a.order_qty !== null ? ` · Order Quantity ${formatQty(a.order_qty)}` : ""}
+                            </span>
+                          </span>
+                        ))}
+                      </Td>
+                    );
+                    default: return (
+                      <Td key={c.key} className="py-2">
+                        {line.unmatched_qty === null ? dash : <>
+                          <span className="block text-xs font-semibold text-tint-amber-ink">{formatQty(line.unmatched_qty)}</span>
+                          {line.reason && <span className="block whitespace-normal text-xs text-ink-muted">{line.reason}</span>}
+                        </>}
+                      </Td>
+                    );
+                  }
+                })}
               </tr>
             ))}
           </tbody>

@@ -13,13 +13,15 @@ import { SearchInput } from "../ui/search-input";
 import { TableSkeleton } from "../ui/skeleton";
 import { Pagination } from "../ui/table";
 import { RelatedLink } from "./related-popover";
+import { ColumnsMenu } from "../ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 
 type Kind = VersionDiffLine["direction"];
 
 // Each type of difference: its label (on the line and in the filter chips) and colour.
 const KINDS: Record<Kind, { label: string; tone: string }> = {
-  increase: { label: "↑ Qty up", tone: "border-emerald-200 bg-emerald-50 text-emerald-700" },
-  decrease: { label: "↓ Qty down", tone: "border-red-200 bg-red-50 text-red-700" },
+  increase: { label: "↑ Quantity up", tone: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+  decrease: { label: "↓ Quantity down", tone: "border-red-200 bg-red-50 text-red-700" },
   added: { label: "+ New line", tone: "border-sky-200 bg-sky-50 text-sky-700" },
   removed: { label: "− Line removed", tone: "border-neutral-300 bg-neutral-100 text-neutral-600" },
   rescheduled: { label: "Date moved", tone: "border-amber-200 bg-amber-50 text-amber-700" },
@@ -35,6 +37,29 @@ const SIDE = {
   old: { cell: "bg-red-50/50", mark: "rounded bg-red-100 px-1.5 py-0.5 text-red-800 line-through decoration-red-400/70" },
   new: { cell: "bg-emerald-50/50", mark: "rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800" },
 };
+// The columns of the comparison table (Columns chooses and orders them per user), with their widths. Old and New
+// columns side by side share one "− Old" / "+ New" heading.
+const COMPARE_COLUMNS: (ColumnDef & { width?: string; side?: "old" | "new"; short?: string })[] = [
+  { key: "index", label: "#", width: "w-10" },
+  { key: "line", label: "Order line" },
+  { key: "old_qty", label: "Old Quantity", width: "w-24", side: "old", short: "Quantity" },
+  { key: "old_date", label: "Old Ship date", width: "w-28", side: "old", short: "Ship date" },
+  { key: "new_qty", label: "New Quantity", width: "w-24", side: "new", short: "Quantity" },
+  { key: "new_date", label: "New Ship date", width: "w-28", side: "new", short: "Ship date" },
+  { key: "change", label: "Change", width: "w-48" },
+];
+type CompareColumn = (typeof COMPARE_COLUMNS)[number];
+// How many columns from `n` on are of the same side as column `n` (0: it has none).
+function sideRun(columns: CompareColumn[], n: number) {
+  const side = columns[n]?.side;
+  let span = 0;
+  while (side && columns[n + span]?.side === side) span++;
+  return span;
+}
+// A side column that starts its run (or the Change column) has a line on its left.
+const startsGroup = (columns: CompareColumn[], n: number) =>
+  n > 0 && (columns[n]!.key === "change" || (!!columns[n]!.side && columns[n - 1]!.side !== columns[n]!.side));
+
 const hatch = "bg-[repeating-linear-gradient(135deg,transparent,transparent_6px,rgb(0_0_0/0.035)_6px,rgb(0_0_0/0.035)_12px)]";
 
 // What one line had in each version: Qty, Ship date and whether each changed.
@@ -125,6 +150,9 @@ export function VersionCompare({ business }: { business: "dtp" | "gmbh" }) {
   const oldVersion = uploads.find((u) => u.id === from);
   const newVersion = uploads.find((u) => u.id === to);
   const linkTo = to ?? undefined;
+  const columns = useTableColumns("version_compare", COMPARE_COLUMNS);
+  const shown = columns.shown;
+  const sided = shown.some((c) => c.side);
 
   if (history.error) return <Alert title="Could not load the versions">{history.error.message}</Alert>;
   if (!history.data) return <div className="rounded-lg border border-line bg-surface shadow-card"><TableSkeleton rows={6} columns={4} /></div>;
@@ -171,6 +199,8 @@ export function VersionCompare({ business }: { business: "dtp" | "gmbh" }) {
             ))}
             <SearchInput label="Search differences" placeholder="Search PO, part number or description" value={search}
                          onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full lg:ml-auto lg:w-72" />
+            {/* The table is drawn from md up (a phone shows cards). */}
+            <span className="hidden items-center gap-1 md:flex"><ColumnsMenu {...columns.menu} /></span>
           </div>
 
           {error ? (
@@ -189,32 +219,40 @@ export function VersionCompare({ business }: { business: "dtp" | "gmbh" }) {
               {/* From md up: one aligned table. */}
               <table className="hidden w-full table-fixed border-separate border-spacing-0 text-sm md:table">
                 <colgroup>
-                  <col className="w-10" />
-                  <col />
-                  <col className="w-24" />
-                  <col className="w-28" />
-                  <col className="w-24" />
-                  <col className="w-28" />
-                  <col className="w-48" />
+                  {shown.map((c) => <col key={c.key} className={c.width} />)}
                 </colgroup>
                 <thead className="text-left">
-                  <tr className="[&>th]:sticky [&>th]:top-14 [&>th]:z-10">
-                    <th rowSpan={2} className="border-b border-line bg-subtle px-2 py-2 text-right text-xs font-medium text-ink-faint">#</th>
-                    <th rowSpan={2} className="border-b border-line bg-subtle px-3 py-2 font-semibold text-ink">Order line</th>
-                    <th colSpan={2} className="border-l border-line bg-red-50 px-3 pt-2 text-red-800">
-                      <span className="block truncate font-semibold">− Old</span>
-                    </th>
-                    <th colSpan={2} className="border-l border-line bg-emerald-50 px-3 pt-2 text-emerald-800">
-                      <span className="block truncate font-semibold">+ New</span>
-                    </th>
-                    <th rowSpan={2} className="border-b border-l border-line bg-subtle px-3 py-2 font-semibold text-ink">Change</th>
-                  </tr>
-                  <tr className="[&>th]:sticky [&>th]:top-[5.25rem] [&>th]:z-10 [&>th]:border-b [&>th]:border-line [&>th]:px-3 [&>th]:pb-2 [&>th]:text-xs [&>th]:font-medium">
-                    <th className="border-l bg-red-50 text-red-700/80">Qty</th>
-                    <th className="bg-red-50 text-red-700/80">Ship date</th>
-                    <th className="border-l bg-emerald-50 text-emerald-700/80">Qty</th>
-                    <th className="bg-emerald-50 text-emerald-700/80">Ship date</th>
-                  </tr>
+                  {columns.menu.arrange.on ? (
+                    <tr className="[&>th]:sticky [&>th]:top-14 [&>th]:z-10">{shown.map((c) => columns.head(c, null))}</tr>
+                  ) : (
+                    <>
+                      <tr className="[&>th]:sticky [&>th]:top-14 [&>th]:z-10">
+                        {shown.map((c, n) => {
+                          const line = startsGroup(shown, n) ? "border-l border-line" : "";
+                          if (c.side) {
+                            // One heading over the Old (or New) columns side by side.
+                            if (n > 0 && shown[n - 1]!.side === c.side) return null;
+                            const old = c.side === "old";
+                            return (
+                              <th key={c.key} colSpan={sideRun(shown, n)} className={`${line} ${old ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"} px-3 pt-2`}>
+                                <span className="block truncate font-semibold">{old ? "− Old" : "+ New"}</span>
+                              </th>
+                            );
+                          }
+                          return c.key === "index"
+                            ? <th key={c.key} rowSpan={sided ? 2 : 1} className={`${line} border-b border-line bg-subtle px-2 py-2 text-right text-xs font-medium text-ink-faint`}>#</th>
+                            : <th key={c.key} rowSpan={sided ? 2 : 1} className={`${line} border-b border-line bg-subtle px-3 py-2 font-semibold text-ink`}>{c.label}</th>;
+                        })}
+                      </tr>
+                      {sided && (
+                        <tr className="[&>th]:sticky [&>th]:top-[5.25rem] [&>th]:z-10 [&>th]:border-b [&>th]:border-line [&>th]:px-3 [&>th]:pb-2 [&>th]:text-xs [&>th]:font-medium">
+                          {shown.map((c, n) => c.side && (
+                            <th key={c.key} className={`${startsGroup(shown, n) ? "border-l" : ""} ${c.side === "old" ? "bg-red-50 text-red-700/80" : "bg-emerald-50 text-emerald-700/80"}`}>{c.short}</th>
+                          ))}
+                        </tr>
+                      )}
+                    </>
+                  )}
                 </thead>
                 <tbody>
                   {data.data.map((line, i) => {
@@ -222,21 +260,28 @@ export function VersionCompare({ business }: { business: "dtp" | "gmbh" }) {
                     return (
                       <tr key={`${line.po_number}|${line.po_line_number}|${line.part_number}|${line.ship_date}|${line.direction}`}
                           className="align-top [&>td]:border-b [&>td]:border-line-soft">
-                        <td className="px-2 py-2.5 text-right text-xs text-ink-faint tabular">{data.meta.from + i}</td>
-                        <td className="px-3 py-2"><LineInfo line={line} uploadId={linkTo} /></td>
-                        {(["old", "new"] as const).map((side) => s[side].missing ? (
-                          <td key={side} colSpan={2} className={`border-l border-l-line px-3 py-2.5 text-xs italic text-ink-faint ${hatch}`}>
-                            {side === "old" ? "Not in the old file" : "Not in the new file"}
-                          </td>
-                        ) : [
-                          <td key={`${side}-qty`} className={`border-l border-l-line px-3 py-2.5 ${SIDE[side].cell}`}>
-                            <Value side={side} changed={s.qtyChanged}>{s[side].qty}</Value>
-                          </td>,
-                          <td key={`${side}-date`} className={`px-3 py-2.5 ${SIDE[side].cell}`}>
-                            <Value side={side} changed={s.dateMoved}>{s[side].date}</Value>
-                          </td>,
-                        ])}
-                        <td className="border-l border-l-line px-3 py-2.5"><ChangeBadge line={line} /></td>
+                        {shown.map((c, n) => {
+                          const edge = startsGroup(shown, n) ? "border-l border-l-line" : "";
+                          if (c.key === "index") return <td key={c.key} className={`${edge} px-2 py-2.5 text-right text-xs text-ink-faint tabular`}>{data.meta.from + i}</td>;
+                          if (c.key === "line") return <td key={c.key} className={`${edge} px-3 py-2`}><LineInfo line={line} uploadId={linkTo} /></td>;
+                          if (c.key === "change") return <td key={c.key} className={`${edge} px-3 py-2.5`}><ChangeBadge line={line} /></td>;
+                          const side = c.side!;
+                          // A line not in that version: one hatched cell over its columns side by side.
+                          if (s[side].missing) {
+                            if (n > 0 && shown[n - 1]!.side === side) return null;
+                            return (
+                              <td key={c.key} colSpan={sideRun(shown, n)} className={`${edge} px-3 py-2.5 text-xs italic text-ink-faint ${hatch}`}>
+                                {side === "old" ? "Not in the old file" : "Not in the new file"}
+                              </td>
+                            );
+                          }
+                          const qty = c.key.endsWith("_qty");
+                          return (
+                            <td key={c.key} className={`${edge} px-3 py-2.5 ${SIDE[side].cell}`}>
+                              <Value side={side} changed={qty ? s.qtyChanged : s.dateMoved}>{qty ? s[side].qty : s[side].date}</Value>
+                            </td>
+                          );
+                        })}
                       </tr>
                     );
                   })}

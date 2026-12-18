@@ -5,11 +5,14 @@ import { api, ApiError } from "@/lib/api";
 import type { ImportIssue, ImportRowData, PageMeta, Paginated, Vendor } from "@/lib/types";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { AlertIcon, PencilIcon, PlusIcon, TrashIcon, TruckIcon } from "../icons";
+import { RelatedLink } from "../orders/related-popover";
 import { useToast } from "../toast";
 import { useApi, useDebounced } from "../use-api";
 import { useListQuery } from "../use-list-query";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { ColumnsMenu } from "../ui/columns-menu";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Alert, EmptyState } from "../ui/feedback";
 import { Field, Input, Textarea } from "../ui/field";
@@ -24,6 +27,16 @@ type Status = ImportIssue["status"];
 type IssuesPage = { data: ImportIssue[]; meta: PageMeta & { open_count: number } };
 
 const STATUS_LABEL: Record<Status, string> = { open: "Open", resolved: "Resolved", dismissed: "Dismissed" };
+
+// The columns of the import issues table (Columns chooses and orders them per user), with their widths; Resolved /
+// Dismissed (on those tabs) and Action always come last.
+const ISSUE_COLUMNS: (ColumnDef & { width?: string })[] = [
+  { key: "excel_row", label: "Excel row", width: "w-60" },
+  { key: "part_number", label: "Part Number", width: "w-40" },
+  { key: "vendor", label: "Vendor", width: "w-72" },
+  { key: "type", label: "Type", width: "w-28" },
+  { key: "problem", label: "Problem" },
+];
 
 // Number of open import issues, for the tab badge on Products and Vendors.
 export function useOpenImportIssues() {
@@ -57,6 +70,8 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
   const changed = () => { reload(); onChanged(); };
   // Vendor issues have no part number: the column is shown only when a row on the page has one.
   const showPart = data?.data.some((i) => i.part_number) ?? true;
+  const columns = useTableColumns("import_issues", ISSUE_COLUMNS);
+  const shown = columns.shown.filter((c) => c.key !== "part_number" || showPart);
 
   // Returns whether it worked (the panel then closes).
   async function dismiss(issue: ImportIssue) {
@@ -168,6 +183,7 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
         </div>
         <SearchInput label="Search issues" placeholder="Search part, vendor, file or problem" value={search}
                      onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full sm:w-72" />
+        <ColumnsMenu {...columns.menu} />
       </ListToolbar>
 
       {error ? (
@@ -183,21 +199,13 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
         <div className={`transition-opacity duration-200 ${loading ? "opacity-50" : ""}`}>
           <Table fixed minWidth="min-w-[960px]" stickyHeader>
             <colgroup>
-              <col className="w-60" />
-              {showPart && <col className="w-40" />}
-              <col className="w-72" />
-              <col className="w-28" />
-              <col />
+              {shown.map((c) => <col key={c.key} className={c.width} />)}
               {status !== "open" && <col className="w-52" />}
               <col className="w-20" />
             </colgroup>
             <thead>
               <tr>
-                <Th>Excel row</Th>
-                {showPart && <Th>Part Number</Th>}
-                <Th>Vendor</Th>
-                <Th>Type</Th>
-                <Th>Problem</Th>
+                {shown.map((c) => columns.head(c, <Th key={c.key}>{c.label}</Th>))}
                 {status !== "open" && <Th>{STATUS_LABEL[status]}</Th>}
                 <Th align="right">Action</Th>
               </tr>
@@ -207,28 +215,43 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
               {data.data.map((issue) => (
                 <tr key={issue.id} onClick={() => setViewing(issue)} aria-haspopup="dialog"
                     className="cursor-pointer text-sm leading-5 transition-colors hover:bg-neutral-50">
-                  <Td className="py-3 align-top">
-                    <span className="block font-semibold text-ink">Row {issue.excel_row}</span>
-                    <span className="block truncate text-xs text-ink-muted" title={issue.filename}>{issue.filename}</span>
-                    <span className="block text-xs text-ink-faint">{formatDateTime(issue.created_at)} · {issue.imported_by ?? "—"}</span>
-                  </Td>
-                  {showPart && <Td className="py-3 align-top font-medium">{issue.part_number || <span className="text-ink-faint">—</span>}</Td>}
-                  <Td className="py-3 align-top">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-medium text-ink" title={issue.vendor_name ?? undefined}>
-                        {issue.vendor_name || <span className="text-ink-faint">—</span>}
-                      </span>
-                      {issue.vendor_code && (
-                        <span className="shrink-0 rounded border border-line bg-subtle px-1.5 text-xs font-semibold leading-5 text-ink-muted">{issue.vendor_code}</span>
-                      )}
-                    </span>
-                  </Td>
-                  <Td className="py-3 align-top">
-                    <Badge tone={issue.kind === "skipped" ? "down" : "warn"}>
-                      {issue.kind === "skipped" ? "Skipped" : issue.kind === "vendor_details" ? "Vendor" : "Unreadable"}
-                    </Badge>
-                  </Td>
-                  <Td className="whitespace-pre-line! py-3 align-top text-ink">{issue.message}</Td>
+                  {shown.map((c) => {
+                    switch (c.key) {
+                      case "excel_row": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          <span className="block font-semibold text-ink">Row {issue.excel_row}</span>
+                          <span className="block truncate text-xs text-ink-muted" title={issue.filename}>{issue.filename}</span>
+                          <span className="block text-xs text-ink-faint">{formatDateTime(issue.created_at)} · {issue.imported_by ?? "—"}</span>
+                        </Td>
+                      );
+                      // The part opens its Product summary (the rest of the row opens the issue).
+                      case "part_number": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          {issue.part_number ? <RelatedLink kind="part" value={issue.part_number} /> : <span className="text-ink-faint">—</span>}
+                        </Td>
+                      );
+                      case "vendor": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-medium text-ink" title={issue.vendor_name ?? undefined}>
+                              {issue.vendor_name || <span className="text-ink-faint">—</span>}
+                            </span>
+                            {issue.vendor_code && (
+                              <span className="shrink-0 rounded border border-line bg-subtle px-1.5 text-xs font-semibold leading-5 text-ink-muted">{issue.vendor_code}</span>
+                            )}
+                          </span>
+                        </Td>
+                      );
+                      case "type": return (
+                        <Td key={c.key} className="py-3 align-top">
+                          <Badge tone={issue.kind === "skipped" ? "down" : "warn"}>
+                            {issue.kind === "skipped" ? "Skipped" : issue.kind === "vendor_details" ? "Vendor" : "Unreadable"}
+                          </Badge>
+                        </Td>
+                      );
+                      default: return <Td key={c.key} className="whitespace-pre-line! py-3 align-top text-ink">{issue.message}</Td>;
+                    }
+                  })}
                   {status !== "open" && (
                     <Td className="py-3 align-top text-ink-muted">
                       <span className="block">{formatDateTime(issue.resolved_at)}</span>

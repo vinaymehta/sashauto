@@ -310,7 +310,7 @@ module Invoices
       sum = lines.sum(&:qty)
       return [] if total.nil? || total == sum
 
-      [ "The item lines add up to Qty #{Serializers.qty(sum)}, but the invoice total is #{Serializers.qty(total)}: check that every line was read." ]
+      [ "The item lines add up to Quantity #{Serializers.qty(sum)}, but the invoice total is #{Serializers.qty(total)}: check that every line was read." ]
     end
 
     # A date from an Excel date or text: 29.10.2026 (day first, as the invoices), "Date: Nov 3rd, 2026", 3 Nov 2026,

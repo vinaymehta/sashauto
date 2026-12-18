@@ -10,6 +10,7 @@ import { useToast } from "../toast";
 import { useApi } from "../use-api";
 import { useDismiss } from "../use-dismiss";
 import { InvoiceMoves } from "./order-details-modal";
+import { InvoiceNumberLink } from "../invoices/invoice-number-link";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Alert } from "../ui/feedback";
@@ -280,7 +281,7 @@ function StatusPanel({ row, role, initial, onClose, onChanged }: {
           </div>
           <p className="mt-1 text-sm text-ink-muted">
             PO <span className="tabular text-ink"><RelatedLink kind="po" value={row.po_number} /></span> · Line {row.po_line_number} · Ship {formatDate(row.ship_date)}
-            {row.qty !== null && <> · Qty <span className="tabular text-ink">{formatQty(row.qty)}</span></>}
+            {row.qty !== null && <> · Quantity <span className="tabular text-ink">{formatQty(row.qty)}</span></>}
           </p>
         </section>
 
@@ -302,7 +303,7 @@ function StatusPanel({ row, role, initial, onClose, onChanged }: {
                     {done ? (
                       <p className="text-xs text-ink-muted">
                         {formatDate(done.delivered_on)}
-                        {done.invoice_number && <> · Invoice <span className="font-medium text-ink">{done.invoice_number}</span></>}
+                        {done.invoice_number && <> · Invoice <InvoiceNumberLink number={done.invoice_number} kind="india" part={row.part_number} /></>}
                         {` · ${done.marked_by ?? "—"} · ${formatDateTime(done.created_at)}`}
                         {done.note && <span className="block text-ink">“{done.note}”</span>}
                       </p>
@@ -311,7 +312,7 @@ function StatusPanel({ row, role, initial, onClose, onChanged }: {
                     ) : !fromInvoices ? (
                       <p className="text-xs text-ink-faint">Pending · set by {s.role === "admin" ? "SASH India (Admin)" : "the Warehouse Manager"}</p>
                     ) : null}
-                    {/* Qty of this row on the uploaded invoices (every invoice in Order details). */}
+                    {/* Quantity of this row on the uploaded invoices (every invoice in Order details). */}
                     {fromInvoices && (
                       <p className="text-xs text-ink-muted">
                         {s.kind === "dispatched" ? "SASH India invoices" : "SASH Inc invoices"}: <span className="font-medium text-ink">{fromInvoices}</span>

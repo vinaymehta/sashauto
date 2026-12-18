@@ -130,7 +130,7 @@ module Api
       qty = (BigDecimal(params[:qty].to_s) rescue nil)
       invoice = params[:invoice_number].to_s.squish
       problems = { received_on: ("Enter the date received." unless date), invoice_number: ("Enter the vendor invoice number." if invoice.empty?),
-                   qty: ("Enter a Qty above 0." unless qty&.positive?) }.compact
+                   qty: ("Enter a Quantity above 0." unless qty&.positive?) }.compact
       return render_error(problems.values.join(" "), :unprocessable_content, details: problems.transform_values { |m| [ m ] }) if problems.any?
 
       VendorOrderReceipt.transaction do

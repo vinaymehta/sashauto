@@ -37,7 +37,7 @@ module Invoices
         plan = plan_for(invoice)
         # As the upload panel (its Save is off then): an invoice no order takes any Qty of would only block its number.
         if plan.allocations.empty?
-          raise Rejected, "No order takes any Qty of #{Invoice::LABELS.fetch(@kind)} #{invoice.invoice_number}, so it was not saved: " \
+          raise Rejected, "No order takes any Quantity of #{Invoice::LABELS.fetch(@kind)} #{invoice.invoice_number}, so it was not saved: " \
                           "#{plan.unmatched.map(&:reason).uniq.first(2).join('; ')}."
         end
         record = create(invoice, plan)
@@ -86,7 +86,7 @@ module Invoices
       return if others.empty?
 
       raise Rejected, "This invoice also has lines for #{others.first(3).join(', ')}, not only #{what}. " \
-                      "Upload it from Orders → Actions → Upload invoice so every PO gets its Qty."
+                      "Upload it from Orders → Actions → Upload invoice so every PO gets its Quantity."
     end
 
     def create(invoice, plan)

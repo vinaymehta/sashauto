@@ -54,14 +54,15 @@ function SheetGrid({ sheet, highlight }: { sheet: UploadSheet; highlight: number
   const marked = new Set(highlight);
   // The columns to check an order by (the first of each name: SASH's copies add their own further right).
   const headers = head[head.length - 1]?.[1].map((h) => String(h ?? "").trim().toLowerCase()) ?? [];
-  const [shipCol, dueCol, qtyCol, previousCol] = ["ship date", "due date", "qty", "previous qty"].map((name) => headers.indexOf(name));
+  const [shipCol, dueCol, qtyCol, previousCol] = [["ship date"], ["due date"], ["qty", "quantity"], ["previous qty"]]
+    .map((names) => headers.findIndex((h) => names.includes(h)));
 
   // "28 Sep 2026 · Qty blank (was 15)" of a highlighted row.
   function describe(number: number) {
     const cells = sheet.rows.find(([n]) => n === number)?.[1];
     if (!cells || qtyCol < 0) return "";
     const previous = cells[previousCol] ?? null;
-    return ` · ${cells[shipCol] ?? cells[dueCol] ?? ""} · Qty ${cells[qtyCol] ?? "blank"}${previous === null ? "" : ` (was ${previous})`}`;
+    return ` · ${cells[shipCol] ?? cells[dueCol] ?? ""} · Quantity ${cells[qtyCol] ?? "blank"}${previous === null ? "" : ` (was ${previous})`}`;
   }
 
   function goTo(row: number) {

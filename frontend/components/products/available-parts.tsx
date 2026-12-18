@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Paginated, VendorProduct } from "@/lib/types";
 import { formatCount, formatQty } from "@/lib/format";
+import { RelatedLink } from "../orders/related-popover";
 import { useApi, useDebounced } from "../use-api";
 import { useListQuery } from "../use-list-query";
 import { Button } from "../ui/button";
@@ -28,7 +29,7 @@ const INVENTORY_COLUMNS: ColumnDef[] = [
 const dash = <span className="text-neutral-300">—</span>;
 
 // Products page, "Current inventory" tab: the parts a vendor has available now (its "Current Inventory" quantity, entered
-// with the vendor's part), with the vendor and the quantity.
+// with the vendor's part), with the vendor and the quantity; a part opens its Product summary.
 export function AvailablePartsPanel() {
   const columns = useTableColumns("current_inventory", INVENTORY_COLUMNS);
   const list = useListQuery({}, 100, { key: "part_number", direction: "asc" });
@@ -70,7 +71,7 @@ export function AvailablePartsPanel() {
                 <tr key={item.id} className="transition-colors hover:bg-neutral-50/60 [&>td]:h-14 [&>td]:py-2">
                   {columns.shown.map((c) => {
                     switch (c.key) {
-                      case "part_number": return <Td key={c.key}><span className="block font-medium">{item.part_number}</span></Td>;
+                      case "part_number": return <Td key={c.key}><RelatedLink kind="part" value={item.part_number} /></Td>;
                       case "sash_part": return <Td key={c.key}>{item.sash_part ?? dash}</Td>;
                       case "description": return <Td key={c.key} className="max-w-[24rem] truncate text-ink-muted" title={item.description ?? undefined}>{item.description ?? dash}</Td>;
                       case "vendor": return <Td key={c.key} className="max-w-xs truncate" title={item.vendor_name}>{item.vendor_name}</Td>;

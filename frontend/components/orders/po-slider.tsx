@@ -11,6 +11,8 @@ import { SkeletonRows, TableSkeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { RelatedLink } from "@/components/orders/related-popover";
 import { FileIcon } from "@/components/icons";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 
 // The orders of a Dashboard card (the Orders list's filters) grouped by Deere PO (GET /api/orders/po_groups): each PO
 // with its parts, order lines, Qty and revenue. A PO opens its PO summary (every line with its cost).
@@ -30,6 +32,20 @@ interface PoResponse {
   totals: { pos: number; lines: number; qty: string; delivered: string; delivered_value: string; revenue: string };
 }
 
+// The columns of the PO lists (Columns chooses and orders them per user); `sort`: the server sort key. Each card's view
+// draws only its own (see `available` below).
+const PO_COLUMNS: ColumnDef[] = [
+  { key: "po", label: "PO", sort: "po_number" },
+  { key: "parts", label: "Parts", sort: "part_count" },
+  { key: "lines", label: "Order lines", sort: "lines", align: "right" },
+  { key: "qty", label: "Open Quantity", sort: "qty", align: "right" },
+  { key: "delivered", label: "Delivered", sort: "delivered", align: "right" },
+  { key: "first_ship", label: "First ship date", sort: "first_ship" },
+  { key: "revenue", label: "Revenue", sort: "revenue", align: "right" },
+  { key: "delivered_value", label: "Delivered value", sort: "delivered_value", align: "right" },
+  { key: "file", label: "File", sort: "file" },
+];
+
 const dollars = (v: string | number) => `$${Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export function PoSlider({ config, onClose }: { config: PoSliderConfig; onClose: () => void }) {
@@ -47,11 +63,15 @@ export function PoSlider({ config, onClose }: { config: PoSliderConfig; onClose:
     else { setSort(key); setDirection(key === "po_number" ? "asc" : "desc"); }
     setPage(1);
   };
-  const th = (label: string, key: string, align: "left" | "right" = "left") => (
-    <SortTh label={label} sortKey={key} sort={sort} direction={direction} onSort={onSort} align={align} className="whitespace-nowrap px-4 py-2.5" />
-  );
+  const tableColumns = useTableColumns("dashboard_po_groups", PO_COLUMNS);
+  // The columns of this card's view; the others stay in the user's saved choice for the cards that have them.
+  const view = config.view;
+  const available = (c: ColumnDef) => !((view === "outbound" && (c.key === "qty" || c.key === "revenue"))
+    || (view === "open" && (c.key === "delivered" || c.key === "delivered_value")) || (view !== "open" && c.key === "first_ship"));
+  const shown = tableColumns.shown.filter(available);
+  const menu = { ...tableColumns.menu, columns: PO_COLUMNS.filter(available), shown: shown.map((c) => c.key) };
   const rows = data?.data ?? [];
-  const columnCount = (config.view === "partial" ? 7 : 6) + 1; // + File
+  const columnCount = shown.length;
   const meta = data?.meta;
   const t = data?.totals;
 
@@ -59,7 +79,10 @@ export function PoSlider({ config, onClose }: { config: PoSliderConfig; onClose:
     <Sheet open wide onClose={onClose} title={config.title} description={config.description} icon={config.icon ?? <FileIcon size={18} />}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white p-3 shadow-xs">
-          <SearchInput value={search} onSearch={(v) => { setSearch(v); setPage(1); }} label="Search POs" placeholder="Search PO or part…" className="w-full sm:w-72" />
+          <div className="flex flex-wrap items-center gap-1">
+            <SearchInput value={search} onSearch={(v) => { setSearch(v); setPage(1); }} label="Search POs" placeholder="Search PO or part…" className="w-full sm:w-72" />
+            <ColumnsMenu {...menu} />
+          </div>
           {t && (
             <span className="text-sm text-ink-muted">
               <b className="text-ink">{formatQty(String(t.pos))}</b> POs · <b className="text-ink">{formatQty(String(t.lines))}</b> order lines ·{" "}
@@ -86,37 +109,41 @@ export function PoSlider({ config, onClose }: { config: PoSliderConfig; onClose:
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line bg-neutral-50/75 text-2xs uppercase tracking-wider text-ink-muted">
-                    {th("PO", "po_number")}
-                    {th("Parts", "part_count")}
-                    {th("Order lines", "lines", "right")}
-                    {config.view !== "outbound" && th("Open Qty", "qty", "right")}
-                    {config.view !== "open" && th("Delivered", "delivered", "right")}
-                    {config.view === "open" && th("First ship date", "first_ship")}
-                    {config.view !== "outbound" && th(config.view === "partial" ? "Open revenue" : "Revenue", "revenue", "right")}
-                    {config.view !== "open" && th("Delivered value", "delivered_value", "right")}
-                    {th("File", "file")}
+                    {shown.map((c) => tableColumns.head(c, (
+                      <SortTh key={c.key} label={c.key === "revenue" && view === "partial" ? "Open revenue" : c.label} sortKey={c.sort!}
+                              sort={sort} direction={direction} onSort={onSort} align={c.align} className="whitespace-nowrap px-4 py-2.5" />
+                    )))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
                   {loading ? <SkeletonRows columns={columnCount} /> : rows.map((g) => (
                     <tr key={g.po_number} className="hover:bg-neutral-50/80">
-                      <td className="whitespace-nowrap px-4 py-3">
+                      {shown.map((c) => {
+                        switch (c.key) {
+                          case "po": return (
+                      <td key={c.key} className="whitespace-nowrap px-4 py-3">
                         <RelatedLink kind="po" value={g.po_number}><span className="font-semibold">{g.po_number}</span></RelatedLink>
                       </td>
-                      <td className="px-4 py-3">
+                          );
+                          case "parts": return (
+                      <td key={c.key} className="px-4 py-3">
                         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           {g.parts.slice(0, 3).map((part) => <RelatedLink key={part} kind="part" value={part} />)}
                           {g.part_count > 3 && <span className="text-xs text-ink-muted">+{g.part_count - 3} more</span>}
                         </span>
                       </td>
-                      <td className="tabular px-4 py-3 text-right text-ink">{g.lines}</td>
-                      {config.view !== "outbound" && <td className="tabular whitespace-nowrap px-4 py-3 text-right text-ink">{formatQty(g.qty)}</td>}
-                      {config.view !== "open" && <td className="tabular whitespace-nowrap px-4 py-3 text-right font-medium text-green-700">{formatQty(g.delivered)}</td>}
-                      {config.view === "open" && <td className="tabular whitespace-nowrap px-4 py-3 text-ink">{g.first_ship ? formatDate(g.first_ship) : "—"}</td>}
-                      {config.view !== "outbound" && <td className="tabular whitespace-nowrap px-4 py-3 text-right font-semibold text-ink">{g.revenue === null ? "—" : dollars(g.revenue)}</td>}
-                      {config.view !== "open" && <td className="tabular whitespace-nowrap px-4 py-3 text-right font-semibold text-green-700">{dollars(g.delivered_value)}</td>}
-                      {/* File: always the last column. */}
-                      <td className={`whitespace-nowrap px-4 py-3 text-xs ${g.file.startsWith("Old") || g.file.includes("old") ? "font-medium text-age-yellow-ink" : g.file === "Latest" ? "text-inc" : "text-ink-muted"}`}>{g.file}</td>
+                          );
+                          case "lines": return <td key={c.key} className="tabular px-4 py-3 text-right text-ink">{g.lines}</td>;
+                          case "qty": return <td key={c.key} className="tabular whitespace-nowrap px-4 py-3 text-right text-ink">{formatQty(g.qty)}</td>;
+                          case "delivered": return <td key={c.key} className="tabular whitespace-nowrap px-4 py-3 text-right font-medium text-green-700">{formatQty(g.delivered)}</td>;
+                          case "first_ship": return <td key={c.key} className="tabular whitespace-nowrap px-4 py-3 text-ink">{g.first_ship ? formatDate(g.first_ship) : "—"}</td>;
+                          case "revenue": return <td key={c.key} className="tabular whitespace-nowrap px-4 py-3 text-right font-semibold text-ink">{g.revenue === null ? "—" : dollars(g.revenue)}</td>;
+                          case "delivered_value": return <td key={c.key} className="tabular whitespace-nowrap px-4 py-3 text-right font-semibold text-green-700">{dollars(g.delivered_value)}</td>;
+                          default: return (
+                      <td key={c.key} className={`whitespace-nowrap px-4 py-3 text-xs ${g.file.startsWith("Old") || g.file.includes("old") ? "font-medium text-age-yellow-ink" : g.file === "Latest" ? "text-inc" : "text-ink-muted"}`}>{g.file}</td>
+                          );
+                        }
+                      })}
                     </tr>
                   ))}
                 </tbody>

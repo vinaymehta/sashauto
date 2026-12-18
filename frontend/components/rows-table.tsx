@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { SnapshotRowsPage } from "@/lib/types";
 import { formatCount, formatDate, formatQty } from "@/lib/format";
 import { AGE_FILTER, AgeLegend, ageRowProps, todayParam } from "./age";
+import { RelatedLink } from "./orders/related-popover";
 import { useApi, useDebounced } from "./use-api";
 import { useListQuery } from "./use-list-query";
 import { Badge } from "./ui/badge";
@@ -28,9 +29,9 @@ const ROW_COLUMNS: ColumnDef[] = [
   { key: "commodity_type", label: "Commodity Type" },
   { key: "ship_date", label: "Ship Date" },
   { key: "ship_to", label: "Ship To" },
-  { key: "qty", label: "Qty", align: "right" },
-  { key: "previous_qty", label: "Previous Qty", align: "right" },
-  { key: "effective_qty", label: "Compared Qty", align: "right" },
+  { key: "qty", label: "Quantity", align: "right" },
+  { key: "previous_qty", label: "Previous Quantity", align: "right" },
+  { key: "effective_qty", label: "Compared Quantity", align: "right" },
 ];
 
 // The stored order rows of one version: what the uploaded workbook contained after
@@ -49,7 +50,7 @@ export function RowsTable({ uploadId }: { uploadId: number }) {
   const filters: FilterGroup[] = [
     { key: "type", label: "Type", options: [{ value: "Order", label: "Order" }, { value: "Firm", label: "Firm" }, { value: "Forecast", label: "Forecast" }] },
     { key: "quantity", label: "Quantity taken from", options: [
-      { value: "qty", label: "Qty" }, { value: "previous_qty", label: "Previous Qty (Qty blank)" }, { value: "unknown", label: "Unknown (both blank)" },
+      { value: "qty", label: "Quantity" }, { value: "previous_qty", label: "Previous Quantity (Quantity blank)" }, { value: "unknown", label: "Unknown (both blank)" },
     ] },
     ...(shipTos.length > 1 ? [{ key: "ship_to", label: "Ship To Location", options: shipTos.map((s) => ({ value: s, label: s })) }] : []),
     AGE_FILTER,
@@ -113,7 +114,7 @@ export function RowsTable({ uploadId }: { uploadId: number }) {
                       );
                       case "type": return <Td key={c.key}>{r.order_type}</Td>;
                       case "po": return <Td key={c.key}><span className="font-medium">{r.po_number}</span><span className="text-ink-faint"> / {r.po_line_number}</span></Td>;
-                      case "part_number": return <Td key={c.key}>{r.part_number}</Td>;
+                      case "part_number": return <Td key={c.key}><RelatedLink kind="part" value={r.part_number} uploadId={uploadId} /></Td>;
                       case "commodity_type": return <Td key={c.key} className="text-ink-muted">{r.commodity_type ?? "—"}</Td>;
                       case "ship_date": return <Td key={c.key} className="tabular">{formatDate(r.ship_date)}</Td>;
                       case "ship_to": return <Td key={c.key} className="text-ink-muted">{r.ship_to_location}</Td>;
@@ -125,7 +126,7 @@ export function RowsTable({ uploadId }: { uploadId: number }) {
                             ? <Badge tone="neutral">Unknown</Badge>
                             : <span className="inline-flex items-center gap-1.5">
                                 {r.quantity_source === "previous_qty" && (
-                                  <span title="Qty is blank, so Previous Qty is used" className="rounded border border-line bg-subtle px-1 text-2xs font-medium uppercase tracking-wide text-ink-muted">Prev</span>
+                                  <span title="Quantity is blank, so Previous Quantity is used" className="rounded border border-line bg-subtle px-1 text-2xs font-medium uppercase tracking-wide text-ink-muted">Prev</span>
                                 )}
                                 <span className="font-semibold">{formatQty(r.effective_qty)}</span>
                               </span>}

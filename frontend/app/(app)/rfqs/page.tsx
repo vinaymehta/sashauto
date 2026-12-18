@@ -13,6 +13,7 @@ import { useApi, useDebounced } from "@/components/use-api";
 import { useListQuery } from "@/components/use-list-query";
 import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { Dropdown } from "@/components/orders/orders-menu";
+import { RelatedLink } from "@/components/orders/related-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState, Spinner } from "@/components/ui/feedback";
@@ -46,6 +47,23 @@ const RFQ_COLUMNS: RfqColumn[] = [
   { key: "part_category", label: "Part category", sort: "part_category", width: "w-44" },
   { key: "due_date", label: "Due date", sort: "due_date", width: "w-36" },
   { key: "quote_submitted", label: "Quote submitted", width: "w-44" },
+];
+
+// The columns of an RFQ's parts in its panel (Columns chooses and orders them per user); the tick is always first.
+const LINE_COLUMNS: ColumnDef[] = [
+  { key: "part", label: "Part" },
+  { key: "description", label: "Description" },
+  { key: "eau", label: "EAU", align: "right" },
+  { key: "moq", label: "MOQ", align: "right" },
+  { key: "drawing", label: "Drawing" },
+];
+
+// The columns of the Commodity letters table (Columns chooses and orders them per user); Remove is always last.
+const COMMODITY_COLUMNS: ColumnDef[] = [
+  { key: "letter", label: "Letter" },
+  { key: "name", label: "Commodity" },
+  { key: "keywords", label: "Words in the description" },
+  { key: "used", label: "Parts", align: "right" },
 ];
 
 // The list filters. Status is applied by the server (it chooses the RFQs loaded); the others pick from the RFQs loaded.
@@ -621,7 +639,8 @@ function UploadSheet({ onClose, onDone }: { onClose: () => void; onDone: () => v
 // Side panel of one RFQ: the tracker columns, its parts as JDSN lists them (quote lines, SOP Part B) with their Deere
 // drawings, and everything the dump had on its row. Get details from JDSN reads the RFQ now. Parts without drawing can
 // be ticked for the SOP's "no drawing" comment: after a confirmation that shows the exact text, the sync posts it in
-// JDSN (the only thing ever written there) and the part shows "Drawing requested on <date>".
+// JDSN (the only thing ever written there) and the part shows "Drawing requested on <date>". A part opens its Product
+// summary; Columns chooses and orders the parts' columns.
 function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
   rfq: Rfq; sync: RfqSyncState; onClose: () => void; onSave: (rfq: Rfq, body: object, done: string) => void; onChanged: () => void;
 }) {
@@ -637,6 +656,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const requestable = (detail?.lines ?? []).filter((l) => l.drawing_status === "none" && (l.comment_status === null || l.comment_status === "failed"));
   const chosen = requestable.filter((l) => picked.includes(l.id));
+  const columns = useTableColumns("rfq_lines", LINE_COLUMNS);
 
   async function getDetails() {
     setBusy("details");
@@ -748,8 +768,11 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Parts and drawings{detail?.lines.length ? <span className="ml-2 normal-case tracking-normal">{formatCount(detail.lines.length)}</span> : null}
             </h3>
-            <span className="text-xs text-ink-muted">
-              {detail?.details_synced_at ? `Read from JDSN ${formatDateTime(detail.details_synced_at)}` : detail ? "Not read from JDSN yet" : ""}
+            <span className="flex flex-wrap items-center gap-1">
+              <span className="mr-2 text-xs text-ink-muted">
+                {detail?.details_synced_at ? `Read from JDSN ${formatDateTime(detail.details_synced_at)}` : detail ? "Not read from JDSN yet" : ""}
+              </span>
+              {detail && detail.lines.length > 0 && <ColumnsMenu {...columns.menu} />}
             </span>
           </header>
           {error && <div className="p-4"><Alert title="Could not load the parts">{error.message}</Alert></div>}
@@ -757,7 +780,8 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
           {!detail ? <p className="px-5 py-3 text-sm text-ink-muted">Loading…</p>
             : detail.lines.length === 0 ? (
               <div className="px-5 py-3 text-sm text-ink-muted">
-                <p>Parts in the RFQ list: <span className="font-medium text-ink">{rfq.part_numbers.join(", ") || "none"}</span>.</p>
+                <p>Parts in the RFQ list: {rfq.part_numbers.length === 0 ? <span className="font-medium text-ink">none</span>
+                  : rfq.part_numbers.map((part, i) => <span key={part}>{i > 0 && ", "}<RelatedLink kind="part" value={part} /></span>)}.</p>
                 <p className="mt-1">Get details from JDSN to read each part&apos;s quote line, EAU and drawing.</p>
               </div>
             ) : (<>
@@ -771,8 +795,9 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
                                  checked={chosen.length === requestable.length} onChange={() => setPicked(chosen.length === requestable.length ? [] : requestable.map((l) => l.id))} />
                         )}
                       </th>
-                      <th className="px-3 py-2">Part</th><th className="px-3 py-2">Description</th><th className="px-3 py-2 text-right">EAU</th>
-                      <th className="px-3 py-2 text-right">MOQ</th><th className="px-3 py-2 pr-5">Drawing</th>
+                      {columns.shown.map((c, i) => columns.head(c, (
+                        <th key={c.key} className={`px-3 py-2 ${c.align === "right" ? "text-right" : ""} ${i === columns.shown.length - 1 ? "pr-5" : ""}`}>{c.label}</th>
+                      )))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
@@ -784,14 +809,24 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
                             {can && <input type="checkbox" checked={picked.includes(l.id)} aria-label={`Tick ${l.part_number} for the no-drawing comment`}
                                            onChange={() => setPicked((p) => p.includes(l.id) ? p.filter((x) => x !== l.id) : [...p, l.id])} className="h-4 w-4 accent-[var(--color-accent)]" />}
                           </td>
-                          <td className="px-3 py-2.5 align-top">
-                            <span className="block font-semibold text-ink">{l.part_number ?? dash}{l.revision && <span className="ml-1 text-xs font-normal text-ink-muted">rev {l.revision}</span>}</span>
-                            <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
-                          </td>
-                          <td className="px-3 py-2.5 align-top text-ink">{l.description ?? dash}</td>
-                          <td className="tabular px-3 py-2.5 text-right align-top">{l.eau ? formatQty(l.eau) : dash}</td>
-                          <td className="tabular px-3 py-2.5 text-right align-top">{l.moq ? formatQty(l.moq) : dash}</td>
-                          <td className="px-3 py-2.5 pr-5 align-top"><DrawingCell rfqId={rfq.id} line={l} onTakeBack={() => takeBack(l)} onChanged={reload} /></td>
+                          {columns.shown.map((c, i) => {
+                            const last = i === columns.shown.length - 1 ? "pr-5" : "";
+                            switch (c.key) {
+                              case "part": return (
+                                <td key={c.key} className={`px-3 py-2.5 align-top ${last}`}>
+                                  <span className="block font-semibold text-ink">
+                                    {l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}
+                                    {l.revision && <span className="ml-1 text-xs font-normal text-ink-muted">rev {l.revision}</span>}
+                                  </span>
+                                  <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
+                                </td>
+                              );
+                              case "description": return <td key={c.key} className={`px-3 py-2.5 align-top text-ink ${last}`}>{l.description ?? dash}</td>;
+                              case "eau": return <td key={c.key} className={`tabular px-3 py-2.5 text-right align-top ${last}`}>{l.eau ? formatQty(l.eau) : dash}</td>;
+                              case "moq": return <td key={c.key} className={`tabular px-3 py-2.5 text-right align-top ${last}`}>{l.moq ? formatQty(l.moq) : dash}</td>;
+                              default: return <td key={c.key} className={`px-3 py-2.5 align-top ${last}`}><DrawingCell rfqId={rfq.id} line={l} onTakeBack={() => takeBack(l)} onChanged={reload} /></td>;
+                            }
+                          })}
                         </tr>
                       );
                     })}
@@ -958,9 +993,10 @@ function DrawingCell({ rfqId, line, onTakeBack, onChanged }: { rfqId: number; li
 
 // Commodity letters (SOP Part E): the letter each commodity adds to a new SASH PN, picked by the words of the part
 // description. A new commodity is one new row; I and O are never used; a letter in use cannot be removed. Every open
-// RFQ's parts are numbered again after a change.
+// RFQ's parts are numbered again after a change. Columns chooses and orders the table's columns.
 function CommoditySheet({ onClose }: { onClose: () => void }) {
   const notify = useToast();
+  const columns = useTableColumns("rfq_commodities", COMMODITY_COLUMNS);
   const { data, error, reload } = useApi<{ data: RfqCommodity[] }>("/api/rfq_commodities");
   const [form, setForm] = useState({ letter: "", name: "", keywords: "" });
   const [busy, setBusy] = useState(false);
@@ -1005,21 +1041,32 @@ function CommoditySheet({ onClose }: { onClose: () => void }) {
     <Sheet open wide onClose={onClose} title="Commodity letters" icon={<TableIcon size={18} />}
            description="New SASH PN = letters reversed + this letter + digits reversed. The letter is picked by the words of the part description.">
       {error && <Alert title="Could not load the letters">{error.message}</Alert>}
+      <div className="mb-2 flex justify-end gap-1"><ColumnsMenu {...columns.menu} /></div>
       <div className="overflow-hidden rounded-lg border border-line">
         <table className="w-full text-sm">
           <thead><tr className="border-b border-line bg-subtle text-left text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            <th className="w-16 px-4 py-2">Letter</th><th className="px-3 py-2">Commodity</th><th className="px-3 py-2">Words in the description</th>
-            <th className="w-24 px-3 py-2 text-right">Parts</th><th className="w-12 px-3 py-2" />
+            {columns.shown.map((c) => columns.head(c, (
+              <th key={c.key} className={c.key === "letter" ? "w-16 px-4 py-2" : c.key === "used" ? "w-24 px-3 py-2 text-right" : "px-3 py-2"}>{c.label}</th>
+            )))}
+            <th className="w-12 px-3 py-2" />
           </tr></thead>
           <tbody className="divide-y divide-line">
             {(data?.data ?? []).map((c) => (
               <tr key={c.id}>
-                <td className="px-4 py-2 text-lg font-bold text-ink">{c.letter}</td>
-                <td className="px-3 py-2"><input key={c.name} defaultValue={c.name} aria-label={`Commodity of ${c.letter}`} className={input}
-                       onBlur={(e) => { if (e.target.value.trim() && e.target.value.trim() !== c.name) void change(c, { name: e.target.value }, `${c.letter}: name saved.`); }} /></td>
-                <td className="px-3 py-2"><input key={c.keywords.join(",")} defaultValue={c.keywords.join(", ")} aria-label={`Words for ${c.letter}`} className={input}
-                       onBlur={(e) => { if (e.target.value.trim() && e.target.value !== c.keywords.join(", ")) void change(c, { keywords: e.target.value }, `${c.letter}: words saved.`); }} /></td>
-                <td className="tabular px-3 py-2 text-right text-ink-muted">{formatCount(c.used)}</td>
+                {columns.shown.map((col) => {
+                  switch (col.key) {
+                    case "letter": return <td key={col.key} className="px-4 py-2 text-lg font-bold text-ink">{c.letter}</td>;
+                    case "name": return (
+                      <td key={col.key} className="px-3 py-2"><input key={c.name} defaultValue={c.name} aria-label={`Commodity of ${c.letter}`} className={input}
+                             onBlur={(e) => { if (e.target.value.trim() && e.target.value.trim() !== c.name) void change(c, { name: e.target.value }, `${c.letter}: name saved.`); }} /></td>
+                    );
+                    case "keywords": return (
+                      <td key={col.key} className="px-3 py-2"><input key={c.keywords.join(",")} defaultValue={c.keywords.join(", ")} aria-label={`Words for ${c.letter}`} className={input}
+                             onBlur={(e) => { if (e.target.value.trim() && e.target.value !== c.keywords.join(", ")) void change(c, { keywords: e.target.value }, `${c.letter}: words saved.`); }} /></td>
+                    );
+                    default: return <td key={col.key} className="tabular px-3 py-2 text-right text-ink-muted">{formatCount(c.used)}</td>;
+                  }
+                })}
                 <td className="px-3 py-2 text-right">
                   {c.used === 0 && (
                     <button type="button" onClick={() => remove(c)} aria-label={`Remove ${c.letter}`} title="Remove (not used by any part)"

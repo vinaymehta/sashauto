@@ -36,8 +36,8 @@ const dash = <span className="text-neutral-300">—</span>;
 
 // Each type of change: its label in the Change column and filter, and its colour.
 const KINDS: Record<ChangeKind, { label: string; tone: string }> = {
-  increase: { label: "↑ Qty up", tone: "border-emerald-200 bg-emerald-50 text-emerald-700" },
-  decrease: { label: "↓ Qty down", tone: "border-red-200 bg-red-50 text-red-700" },
+  increase: { label: "↑ Quantity up", tone: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+  decrease: { label: "↓ Quantity down", tone: "border-red-200 bg-red-50 text-red-700" },
   added: { label: "+ Row added", tone: "border-sky-200 bg-sky-50 text-sky-700" },
   removed: { label: "− Row removed", tone: "border-neutral-300 bg-neutral-100 text-neutral-600" },
   rescheduled: { label: "Date moved", tone: "border-amber-200 bg-amber-50 text-amber-700" },

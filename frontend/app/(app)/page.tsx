@@ -30,6 +30,8 @@ import { BusinessPicker } from "@/components/business-switch";
 import { Sheet } from "@/components/ui/sheet";
 import { formatMoq, formatPrice } from "@/components/vendors/price-format";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ColumnsMenu } from "@/components/ui/columns-menu";
+import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { TINTS, type Tint } from "@/components/ui/tint";
 
 // Amounts with the currency sign (INR with Indian digit grouping), 2 decimal places; `compact` writes $104K / ₹51L.
@@ -200,15 +202,15 @@ export default function DashboardPage() {
               </Alert>
             </div>
           )}
-          <StatCard size="lg" label="Total Open Value (Sale)" info={<>Value of Deere orders <b>not yet delivered</b>: the Firm and Order rows the Orders page lists as open (latest upload, orders kept from an older Deere file, and manual orders), without a &quot;Delivered to Deere&quot; (Outbound) status. Value = the Qty Deere still lists open × Unit Price ÷ 100 (Deere prices are per 100 pcs), so it equals Pending as per DTP; an order kept from an older Deere file is counted but has no open value. Freight already billed on a SASH Inc invoice is not open, even while Deere&apos;s file still lists it. In the business&apos;s currency (Settings). Forecast is not counted.</>} icon={<BoxIcon size={16} />} tint="violet"
-                    onClick={() => setFigureSlider({ kind: "lines", figure: "pending_dtp", qtyLabel: "Open Qty", title: "Total Open Value (Sale)", description: "The Qty John Deere still lists open on each order line, at John Deere's price (Admin Settings → Businesses)", icon: <BoxIcon size={18} /> })}
+          <StatCard size="lg" label="Total Open Value (Sale)" info={<>Value of Deere orders <b>not yet delivered</b>: the Firm and Order rows the Orders page lists as open (latest upload, orders kept from an older Deere file, and manual orders), without a &quot;Delivered to Deere&quot; (Outbound) status. Value = the Quantity Deere still lists open × Unit Price ÷ 100 (Deere prices are per 100 pcs), so it equals Pending as per DTP; an order kept from an older Deere file is counted but has no open value. Freight already billed on a SASH Inc invoice is not open, even while Deere&apos;s file still lists it. In the business&apos;s currency (Settings). Forecast is not counted.</>} icon={<BoxIcon size={16} />} tint="violet"
+                    onClick={() => setFigureSlider({ kind: "lines", figure: "pending_dtp", qtyLabel: "Open Quantity", title: "Total Open Value (Sale)", description: "The Quantity John Deere still lists open on each order line, at John Deere's price (Admin Settings → Businesses)", icon: <BoxIcon size={18} /> })}
                     value={usd(sale.amount)}
                     detail={ordersText(sale.orders, sale.without_price)} />
           <StatCard size="lg" label="Total Open Value (Supplier)" info={<>What vendors <b>still owe</b>: each vendor PO&apos;s quantity not yet received at SASH Faridabad (PO quantity − goods received on Purchase Received) × the vendor&apos;s unit price, whatever the Deere order&apos;s status. POs priced in USD, EUR or GBP are turned into rupees at the exchange rates in Admin Settings → Businesses. A PO without a price is listed with no value (unknown, not counted). GMBH&apos;s 45… POs are left out.</>} icon={<TruckIcon size={16} />} tint="amber"
                     onClick={() => setFigureSlider({ kind: "supplier", title: "Total Open Value (Supplier)", description: "Vendor POs with quantity still to receive at SASH Faridabad, with the price used for each", icon: <TruckIcon size={18} /> })}
                     value={supplier.by_currency.length ? formatMoney(supplier.in_inr.amount, "INR") : "—"}
                     detail={plural(supplier.orders, "vendor PO")} />
-          <StatCard size="lg" label="YTD Customer Spend with SASH" info={<>Value of the goods <b>delivered to Deere from 1 April</b> (start of the financial year) to today: DTP on SASH Inc invoices (by invoice date), GMBH by Deere&apos;s Cumulative Receipt Qty (by the day it rose in Deere&apos;s daily file). DTP at the price on the SASH Inc invoice (what was billed), GMBH at Deere&apos;s Unit Price ÷ 100 (the price setting in Admin Settings → Businesses), in the business&apos;s currency (Settings). Freight is not counted. Goods Deere has received but SASH Inc has not invoiced yet are not counted here (they are in Delivered to Deere).</>} icon={<CalendarIcon size={16} />} tint="aqua"
+          <StatCard size="lg" label="YTD Customer Spend with SASH" info={<>Value of the goods <b>delivered to Deere from 1 April</b> (start of the financial year) to today: DTP on SASH Inc invoices (by invoice date), GMBH by Deere&apos;s Cumulative Receipt Quantity (by the day it rose in Deere&apos;s daily file). DTP at the price on the SASH Inc invoice (what was billed), GMBH at Deere&apos;s Unit Price ÷ 100 (the price setting in Admin Settings → Businesses), in the business&apos;s currency (Settings). Freight is not counted. Goods Deere has received but SASH Inc has not invoiced yet are not counted here (they are in Delivered to Deere).</>} icon={<CalendarIcon size={16} />} tint="aqua"
                     onClick={() => setFigureSlider({ kind: "ytd", title: "YTD Customer Spend with SASH", description: `Goods delivered to John Deere from ${formatDate(ytd.from)} to ${formatDate(ytd.to)}`, icon: <CalendarIcon size={18} /> })}
                     value={usd(ytd.amount)}
                     detail={`${formatDate(ytd.from)} – ${formatDate(ytd.to)} · ${formatCount(ytd.orders)} ${ytd.orders === 1 ? "delivery" : "deliveries"}${ytd.without_price ? ` · ${formatCount(ytd.without_price)} without a price` : ""}`} />
@@ -222,20 +224,20 @@ export default function DashboardPage() {
           <StatCard label="Shipping in 30 days" info={<>Open orders with a <b>ship date from today to 30 days ahead</b>, and their value. They are listed in Next shipments.</>} icon={<CalendarIcon size={16} />} tint="violet"
                     onClick={() => setOrdersSlider({ title: "Shipping in 30 days", description: `Open orders due by ${formatDate(addDays(30))}`, filters: { type: "Firm,Order", timing: "next30" }, icon: <CalendarIcon size={18} /> , shipDate: true })}
                     value={formatCount(kpis.due_30.count)} detail={`${usd(kpis.due_30.value, true)} due by ${formatDate(addDays(30))}`} />
-          <StatCard label="Past ship date" info={<>Orders whose <b>ship date has passed</b> and that are <b>not dispatched yet</b> (still with SASH India or the vendor): the late orders that still need action, and their value. Rows covered by goods sent on an earlier ship date of the same PO line, rows Deere lists at Qty 0 and freight charges are not counted. Dispatched orders are on Orders → Dispatched. A combined order counts by its last ship date. Below, apart: late rows partly sent that still have quantity to dispatch.</>} icon={<AlertIcon size={16} />} tint="dec" tone={kpis.overdue.count ? "bad" : undefined}
+          <StatCard label="Past ship date" info={<>Orders whose <b>ship date has passed</b> and that are <b>not dispatched yet</b> (still with SASH India or the vendor): the late orders that still need action, and their value. Rows covered by goods sent on an earlier ship date of the same PO line, rows Deere lists at Quantity 0 and freight charges are not counted. Dispatched orders are on Orders → Dispatched. A combined order counts by its last ship date. Below, apart: late rows partly sent that still have quantity to dispatch.</>} icon={<AlertIcon size={16} />} tint="dec" tone={kpis.overdue.count ? "bad" : undefined}
                     onClick={() => setOrdersSlider({ title: "Past ship date", description: "Late open orders not dispatched yet", filters: { type: "Firm,Order", timing: "overdue", status: "none,received", late: 1 }, icon: <AlertIcon size={18} /> , shipDate: true })}
                     value={formatCount(kpis.overdue.count)} detail={`${usd(kpis.overdue.value, true)} not dispatched yet`
                       + (kpis.overdue_partial?.count ? ` · ${formatCount(kpis.overdue_partial.count)} more partly sent (${formatCount(Number(kpis.overdue_partial.qty))} pcs, ${usd(kpis.overdue_partial.value, true)} still to send)` : "")} />
-          <StatCard label="PO coverage" info={<>Share of the <b>open order value that already has a vendor PO</b> (Generate PO). A vendor PO covers its order up to its quantity (a PO for half the open quantity covers half the value). Freight is not counted. Below: open orders with a Qty and no PO yet.</>} icon={<CheckIcon size={16} />} tint="aqua"
+          <StatCard label="PO coverage" info={<>Share of the <b>open order value that already has a vendor PO</b> (Generate PO). A vendor PO covers its order up to its quantity (a PO for half the open quantity covers half the value). Freight is not counted. Below: open orders with a Quantity and no PO yet.</>} icon={<CheckIcon size={16} />} tint="aqua"
                     onClick={() => setOrdersSlider({ title: "Orders without vendor PO", description: "Open orders without a vendor PO generated yet", filters: { type: "Firm,Order", po: "none" }, icon: <CheckIcon size={18} />, noVendorPo: true })}
                     value={`${kpis.po_coverage.percent.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`}
                     detail={`${plural(kpis.po_coverage.without_po.count, "open order")} without a vendor PO`}>
             <Progress percent={kpis.po_coverage.percent} />
           </StatCard>
-          <StatCard label="Partial outbound" info={<>Firm and Order orders with <b>part of the quantity delivered to Deere</b>: on SASH Inc invoices or by Deere&apos;s receipts (Cumulative Receipt Qty). The remaining balance is still to deliver.</>} icon={<TruckIcon size={16} />} tint="amber"
+          <StatCard label="Partial outbound" info={<>Firm and Order orders with <b>part of the quantity delivered to Deere</b>: on SASH Inc invoices or by Deere&apos;s receipts (Cumulative Receipt Quantity). The remaining balance is still to deliver.</>} icon={<TruckIcon size={16} />} tint="amber"
                     onClick={() => setPoSlider({ title: "Partial outbound", description: "Orders with part of the quantity delivered to Deere", filters: { status: "delivery" }, icon: <TruckIcon size={18} /> , view: "partial" })}
                     value={formatCount(listed.data?.partial_outbound ?? kpis.partial_outbound?.count ?? 0)} detail="Part delivered to Deere, as listed on Orders" />
-          <StatCard label="Outbound (fulfilled)" info={<>Orders <b>delivered to Deere in full</b>: Outbound mark, fulfilled on SASH Inc invoices, or all that was sent received by Deere (Deere&apos;s Cumulative Receipt Qty), including orders Deere no longer lists. Freight billed on a SASH Inc invoice counts as delivered.</>} icon={<CheckIcon size={16} />} tint="inc"
+          <StatCard label="Outbound (fulfilled)" info={<>Orders <b>delivered to Deere in full</b>: Outbound mark, fulfilled on SASH Inc invoices, or all that was sent received by Deere (Deere&apos;s Cumulative Receipt Quantity), including orders Deere no longer lists. Freight billed on a SASH Inc invoice counts as delivered.</>} icon={<CheckIcon size={16} />} tint="inc"
                     onClick={() => setPoSlider({ title: "Outbound (fulfilled)", description: "Orders delivered to Deere in full", filters: { status: "outbound" }, icon: <CheckIcon size={18} /> , view: "outbound" })}
                     value={formatCount(listed.data?.fulfilled ?? kpis.outbound?.count ?? 0)} detail="Delivered to Deere in full: the Orders fulfilled tab" />
         </div>
@@ -485,6 +487,24 @@ function TopParts({ items, total, onOpenOrder }: { items: DashboardOverview["top
   );
 }
 
+// The columns of a part panel's open orders and vendors tables (Columns chooses and orders them per user); `sort`: the
+// key the header sorts by.
+const PART_ORDER_COLUMNS: ColumnDef[] = [
+  { key: "po", label: "PO & Line", sort: "po_number" },
+  { key: "ship_date", label: "Ship Date", sort: "ship_date" },
+  { key: "qty", label: "Quantity", sort: "qty", align: "right" },
+  { key: "value", label: "Value", sort: "value", align: "right" },
+  { key: "status", label: "Status", sort: "status" },
+  { key: "vendor_po", label: "Vendor PO", sort: "vendor_po" },
+];
+const PART_VENDOR_COLUMNS: ColumnDef[] = [
+  { key: "vendor", label: "Vendor", sort: "vendor_name" },
+  { key: "moq", label: "MOQ", sort: "moq", align: "right" },
+  { key: "price", label: "Price", sort: "price", align: "right" },
+];
+// A cell's padding by its place in the row: the first and last get the wider outer padding.
+const edgePad = (n: number, count: number) => (n === 0 ? "pl-5 pr-3" : n === count - 1 ? "pl-3 pr-5" : "px-3");
+
 // Side panel of one part from Top parts: what is open (value, orders, quantity), its MOQ and Deere's price, every
 // open order, and the vendors that supply it with their price and MOQ.
 function PartPanel({ part, total, onClose, onOpenOrder }: {
@@ -497,6 +517,8 @@ function PartPanel({ part, total, onClose, onOpenOrder }: {
   const [orderDir, setOrderDir] = useState<SortDirection>("asc");
   const [vendorSort, setVendorSort] = useState<string>("vendor_name");
   const [vendorDir, setVendorDir] = useState<SortDirection>("asc");
+  const orderColumns = useTableColumns("dashboard_part_orders", PART_ORDER_COLUMNS);
+  const vendorColumns = useTableColumns("dashboard_part_vendors", PART_VENDOR_COLUMNS);
 
   const toggleOrderSort = (key: string) => {
     if (orderSort === key) setOrderDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -560,7 +582,10 @@ function PartPanel({ part, total, onClose, onOpenOrder }: {
         <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
           <header className="flex items-center justify-between border-b border-neutral-100 px-5 py-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">Open orders</h3>
-            <span className="text-xs text-ink-muted">{plural(part.open_orders.length, "order")}</span>
+            <span className="flex items-center gap-1 text-xs text-ink-muted">
+              {plural(part.open_orders.length, "order")}
+              {sortedOrders.length > 0 && <ColumnsMenu {...orderColumns.menu} />}
+            </span>
           </header>
           {sortedOrders.length === 0 ? (
             <p className="px-5 py-6 text-center text-sm text-ink-muted">No open orders.</p>
@@ -569,33 +594,43 @@ function PartPanel({ part, total, onClose, onOpenOrder }: {
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line bg-neutral-50/75 text-2xs font-semibold uppercase tracking-wider text-ink-muted">
-                    <SortTh label="PO & Line" sortKey="po_number" sort={orderSort} direction={orderDir} onSort={toggleOrderSort} className="py-2.5 pl-5 pr-3" />
-                    <SortTh label="Ship Date" sortKey="ship_date" sort={orderSort} direction={orderDir} onSort={toggleOrderSort} className="px-3 py-2.5" />
-                    <SortTh label="Qty" sortKey="qty" align="right" sort={orderSort} direction={orderDir} onSort={toggleOrderSort} className="px-3 py-2.5" />
-                    <SortTh label="Value" sortKey="value" align="right" sort={orderSort} direction={orderDir} onSort={toggleOrderSort} className="px-3 py-2.5" />
-                    <SortTh label="Status" sortKey="status" sort={orderSort} direction={orderDir} onSort={toggleOrderSort} className="px-3 py-2.5" />
-                    <SortTh label="Vendor PO" sortKey="vendor_po" sort={orderSort} direction={orderDir} onSort={toggleOrderSort} className="py-2.5 pl-3 pr-5" />
+                    {orderColumns.shown.map((c, n) => orderColumns.head(c, (
+                      <SortTh key={c.key} label={c.label} sortKey={c.sort!} align={c.align} sort={orderSort} direction={orderDir} onSort={toggleOrderSort}
+                              className={`py-2.5 ${edgePad(n, orderColumns.shown.length)}`} />
+                    )))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
                   {sortedOrders.map((o) => {
                     const overdue = o.overdue;
+                    const count = orderColumns.shown.length;
                     return (
                       <tr key={`${o.manual ? "m" : "r"}${o.id}`} onClick={() => onOpenOrder(o)} className="cursor-pointer transition-colors hover:bg-neutral-50/80">
-                        <td className="whitespace-nowrap py-2.5 pl-5 pr-3">
-                          <span className="font-medium text-ink">PO {o.po_number}/{o.po_line_number}</span>
-                          <span className="block text-2xs text-ink-muted">{o.order_type}{o.manual && " · Manual"}</span>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2.5">
-                          <span className={`tabular block font-medium ${overdue ? "text-age-red-ink font-semibold" : "text-ink"}`}>{formatDate(o.ship_date)}</span>
-                          {overdue && <span className="block text-2xs font-semibold uppercase text-age-red-ink">Overdue</span>}
-                        </td>
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right font-medium text-ink">{formatQty(o.qty)} pcs</td>
-                        <td className="tabular whitespace-nowrap px-3 py-2.5 text-right font-medium text-ink">{usd(o.value, true)}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5"><StatusPill kind={o.status} /></td>
-                        <td className="whitespace-nowrap py-2.5 pl-3 pr-5">
-                          {o.order_placed ? <Badge tone="dark">Order placed</Badge> : o.po ? <Badge tone="up">PO generated</Badge> : <Badge tone="warn">No vendor PO</Badge>}
-                        </td>
+                        {orderColumns.shown.map((c, n) => {
+                          const cls = `whitespace-nowrap py-2.5 ${edgePad(n, count)}`;
+                          switch (c.key) {
+                            case "po": return (
+                              <td key={c.key} className={cls}>
+                                <span className="font-medium text-ink">PO {o.po_number}/{o.po_line_number}</span>
+                                <span className="block text-2xs text-ink-muted">{o.order_type}{o.manual && " · Manual"}</span>
+                              </td>
+                            );
+                            case "ship_date": return (
+                              <td key={c.key} className={cls}>
+                                <span className={`tabular block font-medium ${overdue ? "text-age-red-ink font-semibold" : "text-ink"}`}>{formatDate(o.ship_date)}</span>
+                                {overdue && <span className="block text-2xs font-semibold uppercase text-age-red-ink">Overdue</span>}
+                              </td>
+                            );
+                            case "qty": return <td key={c.key} className={`tabular text-right font-medium text-ink ${cls}`}>{formatQty(o.qty)} pcs</td>;
+                            case "value": return <td key={c.key} className={`tabular text-right font-medium text-ink ${cls}`}>{usd(o.value, true)}</td>;
+                            case "status": return <td key={c.key} className={cls}><StatusPill kind={o.status} /></td>;
+                            default: return (
+                              <td key={c.key} className={cls}>
+                                {o.order_placed ? <Badge tone="dark">Order placed</Badge> : o.po ? <Badge tone="up">PO generated</Badge> : <Badge tone="warn">No vendor PO</Badge>}
+                              </td>
+                            );
+                          }
+                        })}
                       </tr>
                     );
                   })}
@@ -608,7 +643,12 @@ function PartPanel({ part, total, onClose, onOpenOrder }: {
         <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
           <header className="flex items-center justify-between border-b border-neutral-100 px-5 py-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">Vendors</h3>
-            {vendors.data && <span className="text-xs text-ink-muted">{plural(vendors.data.data.length, "vendor")}</span>}
+            {vendors.data && (
+              <span className="flex items-center gap-1 text-xs text-ink-muted">
+                {plural(vendors.data.data.length, "vendor")}
+                {vendors.data.data.length > 0 && <ColumnsMenu {...vendorColumns.menu} />}
+              </span>
+            )}
           </header>
           {vendors.error ? (
             <p className="px-5 py-4 text-sm text-dec">{vendors.error.message}</p>
@@ -623,17 +663,23 @@ function PartPanel({ part, total, onClose, onOpenOrder }: {
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line bg-neutral-50/75 text-2xs font-semibold uppercase tracking-wider text-ink-muted">
-                    <SortTh label="Vendor" sortKey="vendor_name" sort={vendorSort} direction={vendorDir} onSort={toggleVendorSort} className="py-2.5 pl-5 pr-3" />
-                    <SortTh label="MOQ" sortKey="moq" align="right" sort={vendorSort} direction={vendorDir} onSort={toggleVendorSort} className="px-3 py-2.5" />
-                    <SortTh label="Price" sortKey="price" align="right" sort={vendorSort} direction={vendorDir} onSort={toggleVendorSort} className="py-2.5 pl-3 pr-5" />
+                    {vendorColumns.shown.map((c, n) => vendorColumns.head(c, (
+                      <SortTh key={c.key} label={c.label} sortKey={c.sort!} align={c.align} sort={vendorSort} direction={vendorDir} onSort={toggleVendorSort}
+                              className={`py-2.5 ${edgePad(n, vendorColumns.shown.length)}`} />
+                    )))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
                   {sortedVendors.map((v) => (
                     <tr key={v.id} className="hover:bg-neutral-50/80">
-                      <td className="py-2.5 pl-5 pr-3 font-medium text-ink">{v.vendor_name}</td>
-                      <td className="tabular px-3 py-2.5 text-right text-ink-muted">{formatMoq(v) ?? "—"}</td>
-                      <td className="tabular py-2.5 pl-3 pr-5 text-right font-semibold text-ink">{formatPrice(v) ?? "No price"}</td>
+                      {vendorColumns.shown.map((c, n) => {
+                        const pad = `py-2.5 ${edgePad(n, vendorColumns.shown.length)}`;
+                        switch (c.key) {
+                          case "vendor": return <td key={c.key} className={`${pad} font-medium text-ink`}><RelatedLink kind="vendor" value={v.vendor_name} id={v.vendor_id} /></td>;
+                          case "moq": return <td key={c.key} className={`tabular ${pad} text-right text-ink-muted`}>{formatMoq(v) ?? "—"}</td>;
+                          default: return <td key={c.key} className={`tabular ${pad} text-right font-semibold text-ink`}>{formatPrice(v) ?? "No price"}</td>;
+                        }
+                      })}
                     </tr>
                   ))}
                 </tbody>
@@ -714,6 +760,19 @@ function DashboardSkeleton() {
   );
 }
 
+// The figure columns of Fulfilment's By business and top parts tables (Columns chooses and orders them per user); the
+// headers show each figure's own label ("Pending as per DTP" …).
+const FIGURE_COLUMNS: ColumnDef[] = [
+  { key: "ordered", label: "Total ordered", align: "right" },
+  { key: "delivered", label: "Delivered to Deere", align: "right" },
+  { key: "in_transit", label: "In transit", align: "right" },
+  { key: "dispatched", label: "Dispatched", align: "right" },
+  { key: "pending_dtp", label: "Pending as per Deere's file", align: "right" },
+  { key: "pending", label: "Pending to dispatch", align: "right" },
+];
+const BUSINESS_FIGURE_COLUMNS: ColumnDef[] = [{ key: "business", label: "Business" }, ...FIGURE_COLUMNS];
+const PART_FIGURE_COLUMNS: ColumnDef[] = [{ key: "part", label: "Part" }, ...FIGURE_COLUMNS];
+
 // Fulfilment: the Product summary's figures over every Firm / Order order of the current order data, Qty and Deere value
 // (Qty × Unit Price ÷ 100), in total and per business in All.
 function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: FigureSliderConfig) => void }) {
@@ -721,6 +780,8 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
   const [showTop, setShowTop] = useState(false);
   const [topSort, setTopSort] = useState<string>("ordered");
   const [topDir, setTopDir] = useState<SortDirection>("desc");
+  const businessColumns = useTableColumns("dashboard_fulfilment_business", BUSINESS_FIGURE_COLUMNS);
+  const partColumns = useTableColumns("dashboard_fulfilment_parts", PART_FIGURE_COLUMNS);
 
   const topParts = data?.data.top_parts;
   const sortedTopParts = useMemo(() => {
@@ -762,11 +823,11 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
   // The slider of a figure: the order lines behind it, each with its Qty and value of that figure (they add up to the card).
   const FIGURE_SLIDER: Record<string, { title: string; qtyLabel: string; description: string; icon: ReactNode }> = {
     ordered: { title: "Total ordered", qtyLabel: "Ordered", description: "Delivered to John Deere + still open in its latest file, per order line", icon: <FileIcon size={18} /> },
-    delivered: { title: "Delivered to John Deere", qtyLabel: "Delivered", description: "Qty delivered to John Deere on each order line", icon: <CheckIcon size={18} /> },
+    delivered: { title: "Delivered to John Deere", qtyLabel: "Delivered", description: "Quantity delivered to John Deere on each order line", icon: <CheckIcon size={18} /> },
     in_transit: { title: "In transit", qtyLabel: "In transit", description: "Dispatched from SASH Faridabad, not yet delivered to John Deere, per order line", icon: <TruckIcon size={18} /> },
-    dispatched: { title: "Dispatched", qtyLabel: "Dispatched", description: "Qty dispatched from SASH Faridabad on each order line", icon: <TruckIcon size={18} /> },
-    pending_dtp: { title: `Pending as per ${source}`, qtyLabel: "Open Qty", description: "Qty still open in John Deere's latest file, per order line", icon: <CalendarIcon size={18} /> },
-    pending: { title: "Pending to dispatch", qtyLabel: "To dispatch", description: "Qty still to dispatch from SASH Faridabad, per order line", icon: <AlertIcon size={18} /> },
+    dispatched: { title: "Dispatched", qtyLabel: "Dispatched", description: "Quantity dispatched from SASH Faridabad on each order line", icon: <TruckIcon size={18} /> },
+    pending_dtp: { title: `Pending as per ${source}`, qtyLabel: "Open Quantity", description: "Quantity still open in John Deere's latest file, per order line", icon: <CalendarIcon size={18} /> },
+    pending: { title: "Pending to dispatch", qtyLabel: "To dispatch", description: "Quantity still to dispatch from SASH Faridabad, per order line", icon: <AlertIcon size={18} /> },
   };
   const getFilter = (key: string, business?: string, part?: string): FigureSliderConfig => {
     const f = FIGURE_SLIDER[key] ?? FIGURE_SLIDER.ordered;
@@ -778,15 +839,15 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
     { key: "ordered", label: "Total ordered", qty: t.ordered, value: t.revenue_ordered, tint: "neutral", icon: <FileIcon size={16} />,
       info: <>Delivered to Deere + Pending as per {source}: what Deere has received plus what it still lists as open in its latest file (Firm and Order).</> },
     { key: "delivered", label: "Delivered to Deere", qty: t.delivered, value: t.revenue_delivered, tint: "inc", icon: <CheckIcon size={16} />,
-      info: <>Qty on SASH Inc invoices to Deere (or an Outbound mark), or what Deere&apos;s file says it has received (Cumulative Receipt Qty) when that is more, up to what was dispatched. Valued at Deere&apos;s order price (the price setting), not the invoice price.</> },
+      info: <>Quantity on SASH Inc invoices to Deere (or an Outbound mark), or what Deere&apos;s file says it has received (Cumulative Receipt Quantity) when that is more, up to what was dispatched. Valued at Deere&apos;s order price (the price setting), not the invoice price.</> },
     { key: "in_transit", label: "In transit", qty: t.in_transit, value: t.revenue_in_transit, tint: "violet", icon: <TruckIcon size={16} />,
       info: <>Dispatched − Delivered: sent from SASH Faridabad, not yet delivered to Deere.</> },
     { key: "dispatched", label: "Dispatched", qty: t.dispatched, value: t.revenue_dispatched, tint: "violet", icon: <TruckIcon size={16} />,
-      info: <>Qty dispatched from SASH Faridabad: SASH India invoices and the dispatched orders list.</> },
+      info: <>Quantity dispatched from SASH Faridabad: SASH India invoices and the dispatched orders list.</> },
     { key: "pending_dtp", label: `Pending as per ${source}`, qty: t.pending_dtp, value: t.revenue_pending_dtp, tint: "amber", icon: <CalendarIcon size={16} />,
-      info: <>Firm and Order Qty still open in Deere&apos;s latest file (the Order summary&apos;s Firm).</> },
+      info: <>Firm and Order Quantity still open in Deere&apos;s latest file (the Order summary&apos;s Firm).</> },
     { key: "pending", label: "Pending to dispatch", qty: t.pending, value: t.revenue_pending, tint: "dec", icon: <AlertIcon size={16} />,
-      info: <>Pending as per SASH: Total ordered − Dispatched, per PO line (a line dispatched beyond Deere&apos;s Qty covers the next open lines of that PO line).</> },
+      info: <>Pending as per SASH: Total ordered − Dispatched, per PO line (a line dispatched beyond Deere&apos;s Quantity covers the next open lines of that PO line).</> },
   ];
   const several = f.by_business.length > 1;
 
@@ -795,19 +856,15 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
     qty: (row as unknown as Record<string, string>)[key] ?? "0",
     value: (row as unknown as Record<string, string | undefined>)[`revenue_${key}`],
   });
-  const head = (first: string) => (
-    <tr className="border-b border-line text-left text-2xs font-semibold uppercase tracking-wider text-ink-faint">
-      <th className="py-2.5 pr-4 font-semibold">{first}</th>
-      {figures.map((fig) => <th key={fig.key} className="whitespace-nowrap px-4 py-2.5 text-right font-semibold">{fig.label}</th>)}
-    </tr>
-  );
-  const cells = (row: PartSummaryFigures, m: ReturnType<typeof moneyIn>, b?: string, partNumber?: string) => figures.map((fig) => {
-    const c = pick(row, fig.key);
+  const label = (key: string) => figures.find((fig) => fig.key === key)?.label ?? key;
+  // One figure's cell: its value and pieces, a click opens its order lines (of business `b` or part `partNumber`).
+  const cell = (key: string, row: PartSummaryFigures, m: ReturnType<typeof moneyIn>, b?: string, partNumber?: string) => {
+    const c = pick(row, key);
     return (
-      <td key={fig.key} className="tabular whitespace-nowrap px-4 py-2.5 text-right">
+      <td key={key} className="tabular whitespace-nowrap px-4 py-2.5 text-right">
         <button
           type="button"
-          onClick={() => onSelectFigure?.(getFilter(fig.key, b, partNumber))}
+          onClick={() => onSelectFigure?.(getFilter(key, b, partNumber))}
           className="text-right hover:underline cursor-pointer group"
         >
           <span className="block font-semibold text-ink group-hover:text-accent">{c.value !== undefined ? m(c.value) : "—"}</span>
@@ -815,9 +872,9 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
         </button>
       </td>
     );
-  });
+  };
   return (
-    <Card title="Fulfilment" info={<>Totals of every Firm and Order order in the current order data, as the Product and PO summaries count them. Value = Qty × Deere&apos;s Unit Price ÷ 100, by the price setting in Admin Settings → Businesses: the price each order came with, or (Latest price for every order on) Deere&apos;s latest price for every order. Freight is counted only in Pending as per DTP.</>}>
+    <Card title="Fulfilment" info={<>Totals of every Firm and Order order in the current order data, as the Product and PO summaries count them. Value = Quantity × Deere&apos;s Unit Price ÷ 100, by the price setting in Admin Settings → Businesses: the price each order came with, or (Latest price for every order on) Deere&apos;s latest price for every order. Freight is counted only in Pending as per DTP.</>}>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {figures.map((fig) => {
           const config = getFilter(fig.key);
@@ -849,15 +906,25 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
       {t.unpriced > 0 && <p className="mt-3 text-xs text-amber-700">{plural(t.unpriced, "order")} without a Deere price, left out of the values.</p>}
       {several && (
         <div className="mt-6">
-          <h3 className="mb-2 text-sm font-semibold text-ink">By business</h3>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-ink">By business</h3>
+            <span className="flex items-center gap-1"><ColumnsMenu {...businessColumns.menu} /></span>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead>{head("Business")}</thead>
+              <thead>
+                <tr className="border-b border-line text-left text-2xs font-semibold uppercase tracking-wider text-ink-faint">
+                  {businessColumns.shown.map((c) => businessColumns.head(c, c.key === "business"
+                    ? <th key={c.key} className="py-2.5 pr-4 font-semibold">Business</th>
+                    : <th key={c.key} className="whitespace-nowrap px-4 py-2.5 text-right font-semibold">{label(c.key)}</th>))}
+                </tr>
+              </thead>
               <tbody className="divide-y divide-neutral-100">
                 {f.by_business.map((b) => (
                   <tr key={b.business}>
-                    <td className="py-2.5 pr-4 font-semibold uppercase text-ink">{b.business}</td>
-                    {cells(b, moneyIn(b.currency), b.business)}
+                    {businessColumns.shown.map((c) => c.key === "business"
+                      ? <td key={c.key} className="py-2.5 pr-4 font-semibold uppercase text-ink">{b.business}</td>
+                      : cell(c.key, b, moneyIn(b.currency), b.business))}
                   </tr>
                 ))}
               </tbody>
@@ -874,42 +941,35 @@ function FulfilmentSection({ onSelectFigure }: { onSelectFigure?: (config: Figur
               {showTop ? "Hide" : "Show"} top {f.top_parts.length} parts by value ordered
             </button>
             <InfoTip label="About the top parts">The parts with the most Total ordered value, with the same figures as above for each.</InfoTip>
+            {showTop && <span className="ml-auto flex items-center gap-1"><ColumnsMenu {...partColumns.menu} /></span>}
           </div>
           {showTop && <div className="mt-3 animate-fade-in overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-line bg-neutral-50/75 text-2xs font-semibold uppercase tracking-wider text-ink-muted">
-                  <SortTh label="Part" sortKey="part_number" sort={topSort} direction={topDir} onSort={toggleTopSort} className="py-2.5 pl-4 pr-3" />
-                  {figures.map((fig) => (
-                    <SortTh
-                      key={fig.key}
-                      label={fig.label}
-                      sortKey={fig.key}
-                      align="right"
-                      sort={topSort}
-                      direction={topDir}
-                      onSort={toggleTopSort}
-                      className="whitespace-nowrap px-4 py-2.5"
-                    />
-                  ))}
+                  {partColumns.shown.map((c) => partColumns.head(c, c.key === "part"
+                    ? <SortTh key={c.key} label="Part" sortKey="part_number" sort={topSort} direction={topDir} onSort={toggleTopSort} className="py-2.5 pl-4 pr-3" />
+                    : <SortTh key={c.key} label={label(c.key)} sortKey={c.key} align="right" sort={topSort} direction={topDir} onSort={toggleTopSort}
+                              className="whitespace-nowrap px-4 py-2.5" />))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {sortedTopParts.map((p, i) => (
                   <tr key={p.part_number} className="hover:bg-neutral-50">
-                    <td className="py-2.5 pr-4 pl-4">
-                      <span className="flex items-center gap-2.5">
-                        <span className="tabular w-5 shrink-0 text-xs text-ink-faint">{i + 1}</span>
-                        <PartThumbnail imageUrl={p.image_url} images={p.images} alt={p.part_number} size="sm" showFallback />
-                        <span className="min-w-0">
-                          <RelatedLink kind="part" value={p.part_number}>
-                            <span className="block font-semibold text-ink hover:text-accent">{p.part_number}</span>
-                          </RelatedLink>
-                          {p.description && <span className="block max-w-56 truncate text-xs text-ink-muted" title={p.description}>{p.description}</span>}
+                    {partColumns.shown.map((c) => c.key === "part" ? (
+                      <td key={c.key} className="py-2.5 pr-4 pl-4">
+                        <span className="flex items-center gap-2.5">
+                          <span className="tabular w-5 shrink-0 text-xs text-ink-faint">{i + 1}</span>
+                          <PartThumbnail imageUrl={p.image_url} images={p.images} alt={p.part_number} size="sm" showFallback />
+                          <span className="min-w-0">
+                            <RelatedLink kind="part" value={p.part_number}>
+                              <span className="block font-semibold text-ink hover:text-accent">{p.part_number}</span>
+                            </RelatedLink>
+                            {p.description && <span className="block max-w-56 truncate text-xs text-ink-muted" title={p.description}>{p.description}</span>}
+                          </span>
                         </span>
-                      </span>
-                    </td>
-                    {cells(p, money, undefined, p.part_number)}
+                      </td>
+                    ) : cell(c.key, p, money, undefined, p.part_number))}
                   </tr>
                 ))}
               </tbody>

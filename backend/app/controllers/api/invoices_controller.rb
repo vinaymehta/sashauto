@@ -10,7 +10,7 @@ module Api
     SORTS = { "invoice_date" => "invoices.invoice_date", "invoice_number" => "invoices.invoice_number",
               "total_qty" => "invoices.total_qty", "created_at" => "invoices.created_at" }.freeze
 
-    before_action :require_uploader, except: %i[index show download sheet]
+    before_action :require_uploader, except: %i[index show lookup download sheet]
     before_action :refuse_warehouse_manager, only: :destroy
 
     # Invoices page: the uploaded invoices of the view's businesses (or of no one business: lines of both), newest
@@ -31,6 +31,28 @@ module Api
       scope, sort, direction = apply_sort(scope, SORTS, default: "invoice_date", default_direction: :desc)
       invoices, meta = paginate(scope)
       render json: { data: invoices.map { |i| invoice_json(i) }, meta: meta.merge(sort: sort, direction: direction) }
+    end
+
+    # An invoice to open from its number anywhere (InvoiceNumberLink): by `id`, or by `number` (and `kind`, as a SASH
+    # India and a SASH Inc invoice can have the same number; without it the SASH India one first). Not uploaded: whether
+    # the dispatched orders list names it (`from_list`: opens the list made again, Orders::DispatchSheet).
+    def lookup
+      scope = Invoice.active.with_attached_file
+      number = params[:number].to_s.strip.first(64)
+      invoice = if params[:id].present?
+        scope.find_by(id: params[:id])
+      elsif number.present?
+        scope = scope.where(kind: params[:kind]) if Invoice::KINDS.include?(params[:kind].to_s)
+        scope.where(invoice_number: number).order(:kind, id: :desc).first
+      end
+      if invoice
+        return render json: { data: { id: invoice.id, kind: invoice.kind, invoice_number: invoice.invoice_number,
+                                      file_name: invoice.original_filename, has_file: invoice.file.attached?, from_list: false } }
+      end
+
+      listed = number.present? && OrderDelivery.active.where(kind: "dispatched")
+                                               .where("invoice_number = :n OR invoice_lines @> :line", n: number, line: [ { invoice: number } ].to_json).exists?
+      render json: { data: { id: nil, kind: listed ? "india" : params[:kind].presence, invoice_number: number, file_name: nil, has_file: false, from_list: listed } }
     end
 
     # One invoice with its lines (PO, Part, Qty), the order rows each line's Qty went to and the Qty no order took.

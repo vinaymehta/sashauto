@@ -24,7 +24,7 @@ const POLL_MS = 2000;
 const PROVIDER: Record<string, string> = { deepseek: "DeepSeek", openai: "OpenAI", gemini: "Gemini", openrouter: "OpenRouter", ollama: "Ollama", custom: "Custom" };
 // What each data view is called on the page.
 const TOPIC: Record<string, string> = {
-  orders: "Orders", order_uploads: "Uploads", quantity_changes: "Qty changes", address_changes: "Address changes", moq_alerts: "MOQ alerts",
+  orders: "Orders", order_uploads: "Uploads", quantity_changes: "Quantity changes", address_changes: "Address changes", moq_alerts: "MOQ alerts",
   status_marks: "Delivery status", vendor_pos: "Vendor POs", vendor_po_receipts: "Goods received", invoices: "Invoices", invoice_lines: "Invoice lines",
   products: "Products", price_changes: "Price changes", vendors: "Vendors", vendor_products: "Vendor prices",
 };

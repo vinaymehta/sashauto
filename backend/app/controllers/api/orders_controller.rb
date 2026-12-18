@@ -503,7 +503,7 @@ module Api
     # Different Ship To (Orders page box): the rows of each business's latest upload shipped to an address other than its
     # default (Orders::ShipTo), as the alert email lists them, with the part's description and the Qty. `export=csv` or
     # `export=xlsx` downloads the same list.
-    SHIP_TO_HEADERS = [ "Business", "PO Number", "PO Line", "Part Number", "Part Description", "Type", "Ship Date", "Qty", "Ship To" ].freeze
+    SHIP_TO_HEADERS = [ "Business", "PO Number", "PO Line", "Part Number", "Part Description", "Type", "Ship Date", "Quantity", "Ship To" ].freeze
 
     def ship_to_alerts
       batches = UploadBatch.latest_for(current_business)

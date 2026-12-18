@@ -5,10 +5,13 @@ import { api, ApiError } from "@/lib/api";
 import type { Vendor, VendorProduct } from "@/lib/types";
 import { formatCount, formatQty } from "@/lib/format";
 import { PencilIcon, PlusIcon, TruckIcon } from "../icons";
+import { RelatedLink } from "../orders/related-popover";
 import { ProductPanel } from "../products/product-panel";
 import { useToast } from "../toast";
 import { useApi, useDebounced } from "../use-api";
+import { useTableColumns, type ColumnDef } from "../use-table-columns";
 import { Button } from "../ui/button";
+import { ColumnsMenu } from "../ui/columns-menu";
 import { Alert, Spinner } from "../ui/feedback";
 import { SearchInput } from "../ui/search-input";
 import { Sheet } from "../ui/sheet";
@@ -48,7 +51,17 @@ export function VendorPanel({ vendor, canEdit, onClose, onEdit, onChanged }: {
   );
 }
 
-// The vendor's parts: Part Number, description, price per piece, MOQ and Current Inventory. A row opens the part panel.
+// The columns of a vendor's Parts table (Columns chooses and orders them per user).
+const PART_COLUMNS: ColumnDef[] = [
+  { key: "part_number", label: "Part Number", sort: "part_number" },
+  { key: "description", label: "Description", sort: "description" },
+  { key: "price", label: "Price per piece", sort: "price", align: "right" },
+  { key: "moq", label: "MOQ (pcs)", sort: "moq", align: "right" },
+  { key: "inventory", label: "Current Inventory", sort: "inventory", align: "right" },
+];
+
+// The vendor's parts: Part Number, description, price per piece, MOQ and Current Inventory. A row opens the part panel;
+// the Part Number itself opens its Product summary.
 function VendorParts({ vendor, canEdit, onOpen, onChanged }: { vendor: Vendor; canEdit: boolean; onOpen: (productId: number) => void; onChanged: () => void }) {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<string>("part_number");
@@ -66,6 +79,7 @@ function VendorParts({ vendor, canEdit, onOpen, onChanged }: { vendor: Vendor; c
   const { data, error, loading, reload } = useApi<{ data: VendorProduct[] }>(`/api/vendors/${vendor.id}/products`, { q });
   const [adding, setAdding] = useState(false);
   const items = data?.data ?? [];
+  const columns = useTableColumns("vendor_parts", PART_COLUMNS);
 
   const sortedItems = (() => {
     return [...items].sort((a, b) => {
@@ -83,6 +97,7 @@ function VendorParts({ vendor, canEdit, onOpen, onChanged }: { vendor: Vendor; c
     <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
         <SearchInput label="Search parts" placeholder="Search part, SASH or vendor part" value={search} onSearch={setSearch} className="w-full sm:w-72" />
+        <ColumnsMenu {...columns.menu} />
         {canEdit && !adding && <Button size="sm" variant="primary" className="ml-auto" onClick={() => setAdding(true)}><PlusIcon size={14} />Add part</Button>}
       </div>
       {adding && <AddPart vendor={vendor} onDone={(saved) => { setAdding(false); if (saved) { reload(); onChanged(); } }} />}
@@ -95,22 +110,25 @@ function VendorParts({ vendor, canEdit, onOpen, onChanged }: { vendor: Vendor; c
           <table className="w-full min-w-[640px] border-collapse text-sm">
             <thead>
               <tr className="text-2xs font-bold uppercase tracking-wider text-neutral-600">
-                <SortTh label="Part Number" sortKey="part_number" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-5 text-left" />
-                <SortTh label="Description" sortKey="description" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-3 text-left" />
-                <SortTh label="Price per piece" sortKey="price" align="right" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-3 text-right" />
-                <SortTh label="MOQ (pcs)" sortKey="moq" align="right" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-3 text-right" />
-                <SortTh label="Current Inventory" sortKey="inventory" align="right" sort={sort} direction={direction} onSort={toggleSort} className="h-9 border-b border-neutral-100 bg-neutral-50 px-5 text-right" />
+                {columns.shown.map((c) => columns.head(c, (
+                  <SortTh key={c.key} label={c.label} sortKey={c.sort ?? c.key} align={c.align} sort={sort} direction={direction} onSort={toggleSort}
+                          className={`h-9 border-b border-neutral-100 bg-neutral-50 ${c.key === "part_number" ? "px-5" : "px-3"} ${c.align === "right" ? "text-right" : "text-left"}`} />
+                )))}
               </tr>
             </thead>
             <tbody>
               {sortedItems.map((item) => (
                 <tr key={item.id} onClick={() => onOpen(item.product_id)} aria-haspopup="dialog" title="Open the part to see or edit its prices"
                     className="cursor-pointer transition-colors hover:bg-neutral-50">
-                  <td className="h-11 border-b border-neutral-100 px-5 font-medium text-ink">{item.part_number}</td>
-                  <td className="max-w-64 truncate border-b border-neutral-100 px-3 text-ink-muted" title={item.description ?? undefined}>{item.description ?? dash}</td>
-                  <td className="tabular border-b border-neutral-100 px-3 text-right font-medium text-ink">{formatAmount(item.price_amount, item.price_currency) ?? (item.price_text || dash)}</td>
-                  <td className="tabular border-b border-neutral-100 px-3 text-right">{item.moq !== null ? formatQty(item.moq) : dash}</td>
-                  <td className="tabular border-b border-neutral-100 px-5 text-right">{item.available_qty !== null ? formatQty(item.available_qty) : dash}</td>
+                  {columns.shown.map((c) => {
+                    switch (c.key) {
+                      case "part_number": return <td key={c.key} className="h-11 border-b border-neutral-100 px-5"><RelatedLink kind="part" value={item.part_number} /></td>;
+                      case "description": return <td key={c.key} className="h-11 max-w-64 truncate border-b border-neutral-100 px-3 text-ink-muted" title={item.description ?? undefined}>{item.description ?? dash}</td>;
+                      case "price": return <td key={c.key} className="tabular h-11 border-b border-neutral-100 px-3 text-right font-medium text-ink">{formatAmount(item.price_amount, item.price_currency) ?? (item.price_text || dash)}</td>;
+                      case "moq": return <td key={c.key} className="tabular h-11 border-b border-neutral-100 px-3 text-right">{item.moq !== null ? formatQty(item.moq) : dash}</td>;
+                      default: return <td key={c.key} className="tabular h-11 border-b border-neutral-100 px-3 text-right">{item.available_qty !== null ? formatQty(item.available_qty) : dash}</td>;
+                    }
+                  })}
                 </tr>
               ))}
             </tbody>

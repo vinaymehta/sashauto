@@ -226,7 +226,8 @@ function ProductRow({ product, columns, active, canEdit, onOpen }: { product: Pr
             <Td key={c.key}>
               <span className="flex items-center gap-2 font-medium">
                 <PartThumbnail imageUrl={product.images?.[0]?.url} images={product.images} alt={product.part_number} size="sm" showFallback />
-                {product.part_number}
+                {/* The number opens its Product summary; the rest of the row opens the part panel. */}
+                <RelatedLink kind="part" value={product.part_number} />
                 {product.open_conflicts.length > 0 && <Badge tone="warn">Conflict</Badge>}
                 {product.discontinued && <span title="No more vendor POs for this part"><Badge tone="dark">Discontinued</Badge></span>}
               </span>

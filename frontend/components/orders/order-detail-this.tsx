@@ -125,11 +125,11 @@ export function ThisOrder({ row, file }: { row: OrderRow; file?: OrderHistory["f
         </ol>
       </section>
 
-      {/* Qty */}
+      {/* Quantity */}
       <section className="space-y-3 rounded-lg border border-line bg-white px-5 py-4 shadow-card">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {([
-            ["Order Qty", order, "text-ink", "bg-neutral-400"],
+            ["Order Quantity", order, "text-ink", "bg-neutral-400"],
             ["Pending to dispatch", balance, balance > 0 ? "text-amber-700" : "text-ink-faint", "bg-neutral-300"],
             ["Dispatched", shipped, "text-violet-700", "bg-violet-500"],
             ["Delivered to Deere", delivered, "text-green-700", "bg-green-600"],
@@ -199,7 +199,7 @@ export function ThisOrder({ row, file }: { row: OrderRow; file?: OrderHistory["f
           <dl className="grid gap-x-6 gap-y-2 border-t border-neutral-100 px-5 py-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
             {source.map(([k, v]) => (
               <div key={k} className="min-w-0">
-                <dt className="truncate text-xs text-ink-muted" title={k}>{k}</dt>
+                <dt className="truncate text-xs text-ink-muted" title={k}>{k.replace(/\bQty\b/g, "Quantity")}</dt>
                 <dd className="truncate font-medium text-ink" title={String(v)}>{String(v)}</dd>
               </div>
             ))}
