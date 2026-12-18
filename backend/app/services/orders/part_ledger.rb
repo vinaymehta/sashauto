@@ -205,9 +205,12 @@ module Orders
       row && { qty: row.last_receipt_qty, date: row.last_receipt_date }
     end
 
-    # Deere's Cumulative Receipt Qty of a row's PO line (blank: 0).
+    # Deere's Cumulative Receipt Qty of a row's PO line (blank: 0), without what Deere counted twice
+    # (Orders::ReceiptCorrections).
     def receipt_qty(row)
-      number(row.source_data&.dig("Cumulative Receipt Qty")) || 0.to_d
+      ReceiptCorrections.call(number(row.source_data&.dig("Cumulative Receipt Qty")) || 0.to_d, business: @business_of[row.upload_batch_id],
+                              po_number: row.po_number, part_number: row.part_number, po_line_number: row.po_line_number,
+                              last_receipt: row.last_receipt_date)
     end
 
     def unit_price(row)

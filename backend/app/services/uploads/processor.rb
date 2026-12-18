@@ -125,7 +125,16 @@ module Uploads
       # After commit: the outbox rows are durable, so a lost enqueue can be redelivered later.
       notifications.each { |notification| Notifications::Outbox.dispatch(notification) }
       Ageing::DigestBuilder.dispatch(ageing_digest) if ageing_digest
+      rematch_invoices
       Dashboard::WarmCacheJob.perform_later
+    end
+
+    # SASH India invoice Qty no order took when it was uploaded (extra Qty above Deere's order) goes to the orders of
+    # this file that can take it now (Invoices::Rematch). The upload is saved already: a failure here does not undo it.
+    def rematch_invoices
+      Invoices::Rematch.call(business: @batch.business)
+    rescue StandardError => e
+      Rails.logger.error("Invoice rematch after upload #{@batch.id} failed: #{e.class}: #{e.message}")
     end
 
     # Rows of the file shipped to an address other than the default Ship To (Orders::ShipTo).

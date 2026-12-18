@@ -13,13 +13,17 @@ module Invoices
   #     orders) with the PO + Part; each takes its Balance: Order Qty less what was dispatched before on SASH India
   #     invoices and on the list (other invoices). An order Deere lists twice (same order key) counts once, the line
   #     with the Qty. Every row of an order (a combined order) marked Dispatched by hand, or Inbound / Outbound, without
-  #     invoice dispatches is left out: sent before invoices were uploaded.
+  #     invoice dispatches is left out: sent before invoices were uploaded. What the PO + Part's orders do not take
+  #     (more than they have open, or a PO that is not Deere's, e.g. LEXT-10 for extra Qty DTP approved) goes to the
+  #     open orders of the same Part on its other POs the same way (#spill): Deere lists approved extra Qty on an
+  #     order of the part, often in a later file (Invoices::Rematch then gives it the Qty still unmatched).
   #   SASH Inc invoice (outbound): the orders of the PO + Part dispatched on SASH India invoices or the dispatched
   #     orders list, also those Deere has received and dropped from its file since (OrderRow.dropped: kept on Orders by
   #     their mark); each takes what is still in transit (dispatched less outbound before), oldest Ship Date first. A
   #     charge (#charge?: freight, labeling) is not dispatched from India: its order takes it up to its Qty.
   #
   #   plan = Invoices::Allocator.call(invoice, view: "dtp")   # => Plan
+  #   `spill: false`: only the line's own PO (an invoice uploaded from one PO's panel).
   class Allocator
     # order: the OrderRow or ManualOrder; order_qty: its Order Qty; before: dispatched (India) or outbound (Inc) before
     # this invoice; left: after it, its Balance (India) or Qty still in transit (Inc).
@@ -29,15 +33,18 @@ module Invoices
 
     LEGACY_KINDS = %w[dispatched inbound outbound].freeze
 
-    def self.call(invoice, view:)
-      new(invoice, view).call
+    # `taken`: { order key => Qty } this invoice's saved allocations already took of the dispatched orders list's lines
+    # for it (Invoices::Rematch allocates the Qty an invoice left unmatched).
+    def self.call(invoice, view:, spill: true, taken: {})
+      new(invoice, view, spill: spill, taken: taken).call
     end
 
-    def initialize(invoice, view)
+    def initialize(invoice, view, spill: true, taken: {})
       @invoice = invoice
       @view = view
+      @spill = spill
       @planned = Hash.new(0.to_d) # order key => Qty given by earlier lines of this invoice
-      @own_planned = Hash.new(0.to_d) # order key => Qty of the list's lines of this invoice taken by earlier lines
+      @own_planned = Hash.new(0.to_d).merge(taken) # order key => Qty of the list's lines of this invoice taken by earlier lines
     end
 
     def call
@@ -45,12 +52,21 @@ module Invoices
       unmatched = []
       @invoice.lines.each do |line|
         given, reason = @invoice.kind == "india" ? dispatch(line) : deliver(line)
-        allocations.concat(given)
         left = line.qty - given.sum(0.to_d, &:qty)
+        spilled = left.positive? && spill?(line) ? spill(line, left) : []
+        given += spilled
+        allocations.concat(given)
+        left -= spilled.sum(0.to_d, &:qty)
         next unless left.positive?
 
-        unmatched << Unmatched.new(line_index: line.index, po_number: line.po_number, part_number: line.part_number, qty: left,
-                                   reason: given.any? ? "#{Serializers.qty(left)} more than the orders of this PO + Part have open" : reason)
+        reason = if spill?(line)
+          given.any? ? "#{Serializers.qty(left)} more than the orders of Part #{line.part_number} have open" : "#{reason}, and no other order of Part #{line.part_number} has a Balance"
+        elsif given.any?
+          "#{Serializers.qty(left)} more than the orders of this PO + Part have open"
+        else
+          reason
+        end
+        unmatched << Unmatched.new(line_index: line.index, po_number: line.po_number, part_number: line.part_number, qty: left, reason: reason)
       end
       Plan.new(allocations: allocations, unmatched: unmatched)
     end
@@ -88,17 +104,45 @@ module Invoices
       open = orders.reject { |key, _| legacy_orders.include?(placement_key(key)) && !progress[key]&.shipped&.positive? && listed_qty(key, named[key]).zero? }
       return [ given, "the orders of this PO + Part are already marked Dispatched (before invoice uploads)" ] if open.empty? && given.empty?
 
-      open.each do |key, order|
+      [ given + fill(line, open, progress, left), "the orders of this PO + Part are dispatched in full (no Balance left)" ]
+    end
+
+    # Whether a SASH India invoice line's Qty its PO + Part's orders do not take may go to the Part's other POs.
+    def spill?(line)
+      @spill && @invoice.kind == "india" && line.po_number.present? && line.part_number.present?
+    end
+
+    # `left` of a SASH India invoice line its PO + Part's orders did not take: the open Firm / Order rows of the same
+    # Part on its other POs (current order data of the view's businesses), oldest Ship Date first, each its Balance.
+    def spill(line, left)
+      orders = candidates(line, po: false).reject { |_, order| order.po_number == line.po_number }
+      return [] if orders.empty?
+
+      progress = Progress.for_keys(orders.map(&:first))
+      open = orders.reject { |key, order| legacy_orders.include?(placement_key(key)) && !progress[key]&.shipped&.positive? && listed_qty(key, order).zero? }
+      fill(line, open, progress, left)
+    end
+
+    # Allocations of up to `left` to `orders` ([[order key, row], ...], in order), each its Balance: Order Qty less what
+    # was dispatched before (SASH India invoices, the list, earlier lines of this invoice).
+    def fill(line, orders, progress, left)
+      given = []
+      orders.each do |key, order|
         break unless left.positive?
 
         entry = progress[key]
         before = (entry&.shipped || 0.to_d) + listed_qty(key, order) + @planned[key]
-        room = (entry ? entry.order_qty(order.qty) : order.qty.to_d) - before
+        order_qty = entry ? entry.order_qty(order.qty) : order.qty.to_d
+        room = order_qty - before
         next unless room.positive?
 
-        given << take.(key, order, room, left).tap { |a| left -= a.qty }
+        qty = [ room, left ].min
+        @planned[key] += qty
+        left -= qty
+        given << Allocation.new(line_index: line.index, order: order, order_key: key, order_qty: order_qty, qty: qty, before: before,
+                                left: order_qty - before - qty, business: business_of(order))
       end
-      [ given, "the orders of this PO + Part are dispatched in full (no Balance left)" ]
+      given
     end
 
     # Qty the dispatched orders list names for this (SASH India) invoice on the row with this key.
@@ -172,14 +216,16 @@ module Invoices
       [ line.description, Product.find_by(part_number: line.part_number)&.description ].any? { |text| text.to_s.match?(Product::CHARGE) }
     end
 
-    # [[order key, row], ...] of the line's PO + Part, oldest Ship Date first: imported Firm / Order rows of the latest
-    # uploads (one per order key: the one with the Qty) and manual orders.
-    def candidates(line)
-      imported = OrderRow.where(upload_batch_id: batch_ids, po_number: line.po_number, part_number: line.part_number, order_type: %w[Firm Order])
+    # [[order key, row], ...] of the line's PO + Part (`po: false`: of its Part, any PO), oldest Ship Date first:
+    # imported Firm / Order rows of the latest uploads (one per order key: the one with the Qty) and manual orders.
+    def candidates(line, po: true)
+      where = { part_number: line.part_number, order_type: %w[Firm Order] }
+      where[:po_number] = line.po_number if po
+      imported = OrderRow.where(upload_batch_id: batch_ids, **where)
                          .includes(:upload_batch).to_a
                          .group_by { |row| VendorOrderPlacement.order_key(row) }
                          .transform_values { |rows| rows.max_by { |row| [ row.qty.to_d, -row.id ] } }
-      manual = ManualOrder.active.where(business: Business.of(@view), po_number: line.po_number, part_number: line.part_number, order_type: %w[Firm Order])
+      manual = ManualOrder.active.where(business: Business.of(@view), **where)
                           .to_h { |order| [ VendorOrderPlacement.order_key(order), order ] }
       imported.merge(manual).sort_by { |_, row| [ row.ship_date, row.po_line_number, row.is_a?(ManualOrder) ? 1 : 0, row.id ] }
     end

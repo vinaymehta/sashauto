@@ -360,3 +360,23 @@ namespace :invoices do
     puts "#{dry ? 'Would update' : 'Updated'} #{done} invoices"
   end
 end
+
+namespace :invoices do
+  # Gives the Qty SASH India invoices left unmatched (extra Qty above Deere's order, e.g. LEXT-10 lines) to the
+  # orders that can take it now (Invoices::Rematch). Runs after each Deere upload too.
+  #   bin/rails invoices:rematch [BUSINESS=dtp] [DRY=1]
+  desc "Match the SASH India invoice Qty no order took to the orders that can take it now"
+  task rematch: :environment do
+    dry = ENV["DRY"].present?
+    business = ENV["BUSINESS"].presence
+    ActiveRecord::Base.transaction do
+      before = AuditLog.where(action: "invoice.rematched").maximum(:id).to_i
+      matched = Invoices::Rematch.call(business: business)
+      AuditLog.where(action: "invoice.rematched").where("id > ?", before).order(:id).each do |log|
+        puts "#{log.metadata['invoice_number']}: #{log.metadata['orders'].join(', ')}"
+      end
+      puts "#{dry ? 'Would match' : 'Matched'} #{Serializers.qty(matched)} pcs"
+      raise ActiveRecord::Rollback if dry
+    end
+  end
+end

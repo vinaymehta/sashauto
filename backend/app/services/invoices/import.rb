@@ -51,7 +51,7 @@ module Invoices
 
     # The allocation of the invoice's lines; for one PO's panel, nothing outside that PO is touched.
     def plan_for(invoice)
-      plan = Allocator.call(invoice, view: @view)
+      plan = Allocator.call(invoice, view: @view, spill: @po.nil?)
       if @po && (other = plan.allocations.find { |a| a.order.po_number != @po || (@part && a.order.part_number != @part) })
         raise Rejected, "This invoice would also change PO #{other.order.po_number} · #{other.order.part_number}: upload it from Orders → Actions → Upload invoice."
       end

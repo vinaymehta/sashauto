@@ -196,18 +196,22 @@ module Orders
       @deere_prices ||= Orders::DeerePrices.new
     end
 
-    # Cumulative Receipt Qty by [business, PO, Part, PO Line] in Deere's latest files (one per business).
+    # Cumulative Receipt Qty by [business, PO, Part, PO Line] in Deere's latest files (one per business), without what
+    # Deere counted twice (Orders::ReceiptCorrections).
     def deere_receipts
       @deere_receipts ||= begin
         batches = (as_of ? [ as_of_batch ] : UploadBatch.latest_for("all")).to_h { |b| [ b.id, b.business ] }
         receipts = {}
         OrderRow.where(upload_batch_id: batches.keys).order(:upload_batch_id, :source_row_number)
-                .pluck(:upload_batch_id, :po_number, :part_number, :po_line_number, Arel.sql("source_data->>'Cumulative Receipt Qty'"))
-                .each do |batch, po, part, line, received|
+                .pluck(:upload_batch_id, :po_number, :part_number, :po_line_number, Arel.sql("source_data->>'Cumulative Receipt Qty'"), :last_receipt_date)
+                .each do |batch, po, part, line, received, last_receipt|
           qty = received.to_s.delete(",").strip
           key = [ batches[batch], po, part, line ]
+          qty = qty.match?(/\A\d+(\.\d+)?\z/) ? BigDecimal(qty) : 0.to_d
+          # Without what Deere counted twice (Orders::ReceiptCorrections).
+          qty = ReceiptCorrections.call(qty, business: key[0], po_number: po, part_number: part, po_line_number: line, last_receipt: last_receipt)
           # Every PO line in the file gets an entry (blank = nothing received), so only a line Deere dropped has none.
-          receipts[key] = [ receipts[key] || 0.to_d, qty.match?(/\A\d+(\.\d+)?\z/) ? BigDecimal(qty) : 0.to_d ].max
+          receipts[key] = [ receipts[key] || 0.to_d, qty ].max
         end
         receipts
       end
