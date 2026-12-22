@@ -14,6 +14,7 @@ import { useListQuery } from "@/components/use-list-query";
 import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { Dropdown } from "@/components/orders/orders-menu";
 import { RelatedLink } from "@/components/orders/related-popover";
+import { SupplierPackButton } from "@/components/rfqs/supplier-pack-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState, Spinner } from "@/components/ui/feedback";
@@ -751,11 +752,20 @@ function RfqPanel({ rfq, sync, onClose, onSave, onChanged }: {
           </dl>
         </section>
 
-        {/* The RFQ pack: the SOP's whole RFQs folder tree as one ZIP, with only this RFQ's folder (built by the server). */}
+        {/* The two packs (built by the server): the Supplier pack (only the sanitised drawings, by SASH PN: what may go to a
+            supplier) and the internal RFQ pack (the SOP's whole RFQs folder tree with only this RFQ's folder, Deere's
+            files under INTERNAL). */}
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white px-5 py-3 shadow-card">
           <div className="min-w-0">
-            <p className="text-sm font-medium text-ink">RFQ pack</p>
-            <p className="text-xs text-ink-muted">The SOP&apos;s RFQs folder: Master Working, latest RFQ dumps, and this RFQ under John Deere (JDSN) with 01 Deere Original, 02 JD Standards, 03 Sanitised</p>
+            <p className="text-sm font-medium text-ink">Supplier pack</p>
+            <p className="text-xs text-ink-muted">Only the sanitised drawings, named by SASH PN: the one file that may go to a supplier</p>
+          </div>
+          <SupplierPackButton rfqId={rfq.id} size="sm" />
+        </section>
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white px-5 py-3 shadow-card">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">RFQ pack <span className="font-normal text-dec">· internal only, never to a supplier</span></p>
+            <p className="text-xs text-ink-muted">The SOP&apos;s RFQs folder for this RFQ: 03 Sanitised, and under INTERNAL the Master Working, RFQ dumps, Quote Line Items, Working Sheet, 01 Deere Original and 02 JD Standards</p>
           </div>
           <a href={`/api/rfqs/${rfq.id}/pack`} download
              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-50 hover:text-neutral-900">
@@ -888,10 +898,12 @@ function PartCount({ rfq }: { rfq: Rfq }) {
 // One drawing of a part: only its sanitised copy is shown (SOP Part F) — the Deere original is never opened here.
 // Sanitise makes the copy (Re-sanitise makes it again); View sanitised opens it in the app's own PDF viewer. Below, a
 // button per Deere standard the drawing references that is downloaded, opening that standard in the same viewer.
-function DrawingRow({ rfqId, partNumber, drawing }: {
-  rfqId: number; partNumber: string | null; drawing: RfqLine["drawings"][number]; onChanged: () => void;
+function DrawingRow({ rfqId, partNumber, sashPn, drawing, onChanged }: {
+  rfqId: number; partNumber: string | null; sashPn: string | null; drawing: RfqLine["drawings"][number]; onChanged: () => void;
 }) {
+  const notify = useToast();
   const [viewing, setViewing] = useState<{ url: string; title: string; downloadUrl: string } | null>(null);
+  const [sanitising, setSanitising] = useState(false);
   const isPdf = drawing.filename.toLowerCase().endsWith(".pdf");
   const isZip = drawing.filename.toLowerCase().endsWith(".zip");
   // A copy is there once sanitised (an older "approved" one too); "rejected" (from before) is treated as not sanitised.
@@ -900,9 +912,26 @@ function DrawingRow({ rfqId, partNumber, drawing }: {
   const sanitisedUrl = `/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitised`;
   const originalUrl = `/api/rfqs/${rfqId}/drawings/${drawing.id}`; // as Deere sent it (for SASH's own check, never the pack)
 
-  // Sanitising is automatic (RfqPrepareJob, after every RFQ sync): nothing to click here, only the result to view.
-  // It stopped because the result was not clean (a scan, a check failed): no copy, the reasons are kept.
+  // Sanitising is automatic (RfqPrepareJob, after every RFQ sync); Sanitise (again) does it now, with the part's current
+  // SASH PN. It stopped because the result was not clean (a scan, a check failed): no copy, the reasons are kept.
   const notClean = !sanitised && drawing.sanitise_warnings.length > 0;
+  // The sanitised copy carries the SASH PN it was made with (name and title block): after the part's SASH PN changed it
+  // is out of date until sanitised again (the Supplier pack refuses it meanwhile).
+  const bare = (v: string | null) => (v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const outdated = sanitised && (!sashPn || !bare(drawing.sanitised_filename).startsWith(bare(sashPn)));
+
+  async function sanitise() {
+    setSanitising(true);
+    try {
+      await api.post(`/api/rfqs/${rfqId}/drawings/${drawing.id}/sanitise`, {});
+      notify(`Drawing of ${partNumber ?? "the part"} sanitised.`);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not sanitise the drawing.", "error");
+    } finally {
+      setSanitising(false);
+      onChanged();
+    }
+  }
   const ghost = "rounded-md px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-40";
 
   return (
@@ -926,8 +955,21 @@ function DrawingRow({ rfqId, partNumber, drawing }: {
           <button type="button" onClick={() => setViewing({ url: `${sanitisedUrl}?inline=1`, downloadUrl: sanitisedUrl, title: `Sanitised · ${partNumber ?? "Drawing"} · ${drawing.sanitised_filename ?? ""}` })}
                   className="rounded-md bg-accent px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent/90">View sanitised</button>
         )}
+        {isPdf && (
+          <button type="button" onClick={sanitise} disabled={sanitising} title="Sanitise this drawing now, with the part's current SASH PN"
+                  className="rounded-md border border-line px-2.5 py-1 text-xs font-semibold text-ink transition-colors hover:bg-subtle disabled:opacity-40">
+            {sanitising ? "Sanitising…" : sanitised ? "Sanitise again" : "Sanitise"}
+          </button>
+        )}
         </span>
       </div>
+      {outdated && (
+        <p className="mx-3 mb-2.5 flex gap-1 rounded-md border border-dec/40 bg-dec-bg/40 px-2.5 py-1.5 text-2xs font-medium text-dec">
+          <AlertIcon size={12} className="mt-px shrink-0" />
+          {sashPn ? `SASH PN is now ${sashPn}, but this drawing was sanitised as ${drawing.sanitised_filename ?? "another number"}: press Sanitise again.`
+            : "This part has no SASH PN now, but the drawing was sanitised under an old one: give it a SASH PN, then Sanitise again."}
+        </p>
+      )}
       {drawing.sanitise_warnings.length > 0 && (sanitised || notClean) && (
         <ul className="mx-3 mb-2.5 space-y-0.5 rounded-md border border-tint-amber bg-tint-amber/30 px-2.5 py-1.5 text-2xs text-tint-amber-ink">
           {drawing.sanitise_warnings.map((w, i) => <li key={i} className="flex gap-1"><AlertIcon size={12} className="mt-px shrink-0" />{w}</li>)}
@@ -958,7 +1000,7 @@ function DrawingCell({ rfqId, line, onTakeBack, onChanged }: { rfqId: number; li
   if (line.drawing_status === "found") {
     return (
       <ul className="space-y-1.5">
-        {line.drawings.map((d) => <li key={d.id}><DrawingRow rfqId={rfqId} partNumber={line.part_number} drawing={d} onChanged={onChanged} /></li>)}
+        {line.drawings.map((d) => <li key={d.id}><DrawingRow rfqId={rfqId} partNumber={line.part_number} sashPn={line.sash_pn} drawing={d} onChanged={onChanged} /></li>)}
         {line.drawings.length === 0 && <li className="text-xs text-tint-amber-ink">Listed in JDSN, not downloaded</li>}
       </ul>
     );

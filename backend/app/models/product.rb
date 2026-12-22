@@ -28,11 +28,19 @@ class Product < ApplicationRecord
   validates :source, inclusion: { in: SOURCES }
   validates :weight_kg, numericality: { greater_than_or_equal_to: 0, less_than: 100_000_000 }, allow_nil: true
   validates :sash_part, :vendor_part, length: { maximum: 100 }
+  # Never a Deere part number (SashPartNumber): checked when it is set, so a row saved before stays editable otherwise.
+  # A placeholder without letters or digits ("-") is left alone.
+  validate :sash_part_not_deere, if: -> { SashPartNumber.bare(sash_part).present? && will_save_change_to_sash_part? }
   validates :description, length: { maximum: 1000 }
   validates :moq, numericality: { greater_than: 0, less_than: 1_000_000_000_000 }, allow_nil: true
   validates :customer_price, numericality: { greater_than_or_equal_to: 0, less_than: 100_000_000_000 }, allow_nil: true
 
   private
+
+  def sash_part_not_deere
+    problem = SashPartNumber.problem(sash_part, part_number)
+    errors.add(:sash_part, "must be SASH's own number (#{problem})") if problem
+  end
 
   def record_customer_price_change
     PriceChange.create!(product: self, kind: "customer", old_amount: customer_price_before_last_save, new_amount: customer_price,

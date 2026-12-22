@@ -12,6 +12,7 @@ import { useApi } from "@/components/use-api";
 import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { InvoiceNumberLink } from "@/components/invoices/invoice-number-link";
 import { RelatedLink } from "@/components/orders/related-popover";
+import { SupplierPackButton } from "@/components/rfqs/supplier-pack-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ColumnsMenu } from "@/components/ui/columns-menu";
@@ -123,9 +124,10 @@ export default function RfqWorkingSheetPage() {
                        className="inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-base font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-accent-hover">
                       <DownloadIcon size={15} />Download (.xlsx)
                     </a>
-                    <a href={`/api/rfqs/${id}/pack`} title="Working sheet + sanitised drawings (.zip) for procurement"
+                    <SupplierPackButton rfqId={rfq.id} />
+                    <a href={`/api/rfqs/${id}/pack`} title="Internal only, never to a supplier: Deere originals, JD standards and this sheet under INTERNAL, plus the sanitised drawings"
                        className="inline-flex h-9 items-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-50 hover:text-neutral-900">
-                      <DownloadIcon size={15} className="text-ink-muted" />RFQ pack (.zip)
+                      <DownloadIcon size={15} className="text-ink-muted" />RFQ pack (internal)
                     </a>
                   </>} />
       <div className="mb-4">

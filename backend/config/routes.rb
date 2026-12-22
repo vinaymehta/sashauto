@@ -181,6 +181,8 @@ Rails.application.routes.draw do
         post :shop_price
         get :working_sheet
         get :pack
+        get :supplier_pack
+        get "supplier_pack/check", action: :supplier_pack_check, as: :supplier_pack_check
       end
       collection do
         post :import

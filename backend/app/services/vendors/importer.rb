@@ -122,10 +122,18 @@ module Vendors
       end
       pack = PackParser.pack_size(description: row[:description], moq: row[:moq], price: row[:price])
       moq = PackParser.moq(row[:moq], pack)
+      # A SASH Part that is (or carries) a Deere part number is never saved (SashPartNumber): the rest of the row is, and
+      # the part and vendor row keep the SASH part they had.
+      sash_part = row[:sash_part].to_s.strip.presence
+      deere_number = SashPartNumber.bare(sash_part).present? && SashPartNumber.problem(sash_part, part)
+      if deere_number
+        problems << problem(:sash_part, "SASH Part \"#{sash_part.first(60)}\": #{deere_number}.", "It was left out: enter SASH's own number for the part.")
+        sash_part = nil
+      end
       product = Product.find_by(part_number: part)
       product_created = product.nil?
       product ||= Product.create!(part_number: part, source: "manual", created_by: @user)
-      product.update!({ sash_part: row[:sash_part].to_s.strip.presence, vendor_part: row[:vendor_part].to_s.strip.presence,
+      product.update!({ sash_part: sash_part, vendor_part: row[:vendor_part].to_s.strip.presence,
                         description: row[:description].to_s.strip.presence, pack_size: pack,
                         moq: moq&.pcs, moq_sets: moq&.sets, moq_text: moq && file_text(row[:moq]),
                         weight_kg: number_or_nil(row[:weight_kg]), discontinued: (true if discontinued) }.compact)
@@ -148,7 +156,8 @@ module Vendors
         note = entries.size > 1 ? [ price.note, "One of #{entries.size} vendors: #{name}" ].compact.join(" · ").first(500) : price.note
         # The set price wins, as when it is edited (PackQuantities): the piece price is derived from it, so importing the
         # same file again leaves the price as it is ("₹30.37 per Pcs(₹303.66 per Set)": 303.66 / 10 = 30.366).
-        item.update!(sash_part: row[:sash_part], vendor_part: row[:vendor_part], description: row[:description], pack_size: pack,
+        item.sash_part = row[:sash_part] unless deere_number
+        item.update!(vendor_part: row[:vendor_part], description: row[:description], pack_size: pack,
                      moq: moq&.pcs, moq_sets: moq&.sets, moq_text: moq && file_text(row[:moq]), weight_kg: number_or_nil(row[:weight_kg]),
                      price_amount: price.set ? (price.set / pack).round(4) : price.pc, set_price_amount: price.set,
                      price_currency: price.currency, price_note: note,

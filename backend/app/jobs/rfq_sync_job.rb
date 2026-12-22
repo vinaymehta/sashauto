@@ -8,7 +8,7 @@
 #    asks (Read again from JDSN, `only`). With `only`: those RFQs (and any with a comment to post).
 #
 # Run by hand for now: Sync from JDSN on the RFQs page, Get details / Read again from JDSN on an RFQ (`only`), and
-# a "no drawing" comment (queued automatically for every part without a drawing, posted by the same run). No schedule of its own; with RFQ_IN_DAILY_SYNC=true (.env) it also runs
+# a "no drawing" comment an RFQ user confirmed (Request drawing: never queued by the sync itself). No schedule of its own; with RFQ_IN_DAILY_SYNC=true (.env) it also runs
 # right after the 08:00 order sync (SecurePortalSyncJob), on the session that sync just signed in with. One Deere
 # sign-in at a time: it takes the order sync's lock (PortalSync); a run that finds it taken fails with a message to try
 # again (a queued comment then waits for the next run). When Deere asks for the SMS OTP, the RFQs page and the John

@@ -1,15 +1,18 @@
 module Rfqs
   # One RFQ's folder in the SOP's folder layout (Part C, per RFQ), written into a ZIP that Rfqs::FolderExport builds
-  # (the whole "RFQs/" tree). For RFQ users only (internal: it holds the Deere originals and standards):
+  # (the whole "RFQs/" tree). For RFQ users only (internal: it holds the Deere originals and standards). Every file with
+  # Deere's data is under INTERNAL (SASH feedback 22 Dec 2026, point 3); what may go to a supplier is the Supplier pack
+  # (Rfqs::SupplierPack), never this one:
   #
   #   <prefix>/RFQ <n>/
-  #     RFQ <n> Quote Line Items.xlsx     the file downloaded from JDSN (Rfq#line_items_file; its own extension kept)
-  #     RFQ <n> Working Sheet.xlsx        Rfqs::WorkingSheetExport
-  #     01 Deere Original/                each drawing as downloaded (its stored file name; a zip stays a zip)
-  #     02 JD Standards/                  each downloaded Deere standard the drawings reference, once
+  #     INTERNAL/
+  #       RFQ <n> Quote Line Items.xlsx   the file downloaded from JDSN (Rfq#line_items_file; its own extension kept)
+  #       RFQ <n> Working Sheet.xlsx      Rfqs::WorkingSheetExport (Deere PN next to SASH PN)
+  #       01 Deere Original/              each drawing as downloaded (its stored file name; a zip stays a zip)
+  #       02 JD Standards/                each downloaded Deere standard the drawings reference, once
   #     03 Sanitised/                     each sanitised drawing as <SASH PN>_<rev>.pdf (never the Deere PN)
   #
-  # The three folders are always there (a directory entry each), empty or not. Sanitised drawings go in whatever their
+  # The folders are always there (a directory entry each), empty or not. Sanitised drawings go in whatever their
   # status. A name used twice in a folder gets " (2)", " (3)" … What was left out comes back as notes (what and
   # why, by position, no Deere PN) for the caller's README.txt.
   #
@@ -17,8 +20,9 @@ module Rfqs
   #
   #   notes = Rfqs::Pack.new(rfq).write_into(zip, prefix: "RFQs/John Deere (JDSN)")
   class Pack
-    ORIGINALS = "01 Deere Original".freeze
-    STANDARDS = "02 JD Standards".freeze
+    INTERNAL = "INTERNAL".freeze
+    ORIGINALS = "#{INTERNAL}/01 Deere Original".freeze
+    STANDARDS = "#{INTERNAL}/02 JD Standards".freeze
     SANITISED = "03 Sanitised".freeze
 
     # "RFQ <n>": the RFQ's folder, the start of its files' names and the per-RFQ ZIP's name.
@@ -45,7 +49,7 @@ module Rfqs
                                                                           { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ]).to_a
       drawings = lines.flat_map { |line| line.drawings.sort_by(&:id).map { |d| [ line, d ] } }
 
-      [ ORIGINALS, STANDARDS, SANITISED ].each { |dir| zip.put_next_entry("#{@base}/#{dir}/") }
+      [ INTERNAL, ORIGINALS, STANDARDS, SANITISED ].each { |dir| zip.put_next_entry("#{@base}/#{dir}/") }
       add_line_items(zip)
       add_working_sheet(zip, lines)
       add_originals(zip, drawings)
@@ -61,13 +65,13 @@ module Rfqs
       return @notes << "Quote Line Items: not downloaded from JDSN yet (get the details from JDSN)." unless file.attached?
 
       ext = File.extname(file.filename.to_s).presence || ".xlsx"
-      add_file(zip, nil, "#{@name} Quote Line Items#{ext}", file, "Quote Line Items")
+      add_file(zip, INTERNAL, "#{@name} Quote Line Items#{ext}", file, "Quote Line Items")
     end
 
     def add_working_sheet(zip, lines)
       return @notes << "Working Sheet: the RFQ has no parts yet (get the details from JDSN)." if lines.empty?
 
-      add(zip, nil, "#{@name} Working Sheet.xlsx", WorkingSheetExport.call(@rfq))
+      add(zip, INTERNAL, "#{@name} Working Sheet.xlsx", WorkingSheetExport.call(@rfq))
     end
 
     def add_originals(zip, drawings)

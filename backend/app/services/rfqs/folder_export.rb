@@ -1,12 +1,14 @@
 require "zip"
 
 module Rfqs
-  # The SOP's whole RFQ folder tree (Part C) as one ZIP, for RFQ users only (internal: Deere originals and standards):
+  # The SOP's whole RFQ folder tree (Part C) as one ZIP, for RFQ users only (internal: Deere originals and standards).
+  # Deere's data sits under INTERNAL folders (SASH feedback 22 Dec 2026, point 3):
   #
   #   RFQs/
-  #     JDSN RFQ Master Working.xlsx                    Rfqs::MasterWorkingExport: every open RFQ of both entities
-  #     JDSN RFQ Dump - SASH India - YYYY-MM-DD.xlsx    the latest stored dump of each entity (the day it was read;
-  #     JDSN RFQ Dump - SASH Inc - YYYY-MM-DD.xlsx      its own extension kept)
+  #     INTERNAL/
+  #       JDSN RFQ Master Working.xlsx                  Rfqs::MasterWorkingExport: every open RFQ of both entities
+  #       JDSN RFQ Dump - SASH India - YYYY-MM-DD.xlsx  the latest stored dump of each entity (the day it was read;
+  #       JDSN RFQ Dump - SASH Inc - YYYY-MM-DD.xlsx    its own extension kept)
   #     John Deere (JDSN)/
   #       RFQ <n>/ …                                    Rfqs::Pack, one folder per RFQ given
   #     README.txt                                      only when something was left out: what and why, per RFQ by
@@ -22,6 +24,7 @@ module Rfqs
   #   Rfqs::FolderExport.tempfile(rfqs)   # => Tempfile holding the ZIP (rewound; the caller closes and unlinks it)
   class FolderExport
     ROOT = "RFQs".freeze
+    INTERNAL = "#{ROOT}/#{Pack::INTERNAL}".freeze
     JDSN = "John Deere (JDSN)".freeze
     DUMP_NAMES = { "india" => "SASH India", "inc" => "SASH Inc" }.freeze
 
@@ -46,6 +49,7 @@ module Rfqs
       @notes = []
       Zip::OutputStream.open(path) do |zip|
         zip.put_next_entry("#{ROOT}/")
+        zip.put_next_entry("#{INTERNAL}/")
         zip.put_next_entry("#{ROOT}/#{JDSN}/")
         add_master(zip)
         add_dumps(zip)
@@ -58,7 +62,7 @@ module Rfqs
     private
 
     def add_master(zip)
-      zip.put_next_entry("#{ROOT}/#{MasterWorkingExport::FILENAME}")
+      zip.put_next_entry("#{INTERNAL}/#{MasterWorkingExport::FILENAME}")
       zip.write(MasterWorkingExport.call(Rfq.open, latest_ids: latest.values.map(&:id)))
     end
 
@@ -75,7 +79,7 @@ module Rfqs
           next note(nil, "#{label}: the latest dump's file is missing from storage.")
         end
         ext = File.extname(dump.file.filename.to_s).presence || ".xlsx"
-        zip.put_next_entry("#{ROOT}/#{label} - #{dump.created_at.to_date.iso8601}#{ext}")
+        zip.put_next_entry("#{INTERNAL}/#{label} - #{dump.created_at.to_date.iso8601}#{ext}")
         zip.write(data)
       end
     end

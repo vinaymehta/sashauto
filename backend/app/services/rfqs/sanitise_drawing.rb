@@ -44,6 +44,9 @@ module Rfqs
 
       line = @drawing.rfq_line
       raise Error, "Give this part a SASH PN first, then sanitise." if line.sash_pn.blank?
+      if (deere = SashPartNumber.problem(line.sash_pn, line.part_number))
+        raise Error, "The SASH PN cannot go on a drawing: #{deere}. Correct it first, then sanitise."
+      end
 
       data = @drawing.file.download
 

@@ -183,6 +183,7 @@ module Api
     def update_line
       rfq = Rfq.find(params[:id])
       line = rfq.lines.find(params[:line_id])
+      number_was = line.sash_pn
       if params.key?(:commodity_letter)
         letter = params[:commodity_letter].to_s.strip.upcase
         return render_error("No commodity letter #{letter}: add it under Commodity letters first.", :unprocessable_content) if letter.present? && !RfqCommodity.exists?(letter: letter)
@@ -222,9 +223,11 @@ module Api
       end
       return render_error(line.errors.full_messages.to_sentence, :unprocessable_content) unless line.save
 
+      changes = line.previous_changes.except("updated_at").keys
       Rfqs::SashNumbers.call([ line ])
-      audit("rfq.line_updated", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number,
-                                changes: line.previous_changes.except("updated_at").keys)
+      resanitise(line.reload) if line.sash_pn != number_was
+      audit("rfq.line_updated", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number, changes: changes,
+                                sash_pn: [ number_was, line.sash_pn ])
       render json: { data: line_json(line.reload) }
     end
 
@@ -264,15 +267,38 @@ module Api
     end
 
     # GET /api/rfqs/:id/pack: "RFQ <n>.zip", the SOP's whole folder tree (Part C; Rfqs::FolderExport) with only this RFQ
-    # under "John Deere (JDSN)": the Master Working (every open RFQ), both entities' latest dumps, and the RFQ's folder
-    # (Quote Line Items, Working Sheet, 01 Deere Original, 02 JD Standards, 03 Sanitised as <SASH PN>_<rev>.pdf), with a
-    # README.txt naming what was left out. Internal: it holds the Deere originals and standards.
+    # under "John Deere (JDSN)": the Master Working (every open RFQ) and both entities' latest dumps under INTERNAL, and the
+    # RFQ's folder (INTERNAL with Quote Line Items, Working Sheet, 01 Deere Original, 02 JD Standards; 03 Sanitised as
+    # <SASH PN>_<rev>.pdf), with a README.txt naming what was left out. Internal only: what goes to a supplier is the
+    # Supplier pack (#supplier_pack).
     def pack
       rfq = Rfq.find(params[:id])
       refresh_sash_numbers(rfq)
       file = Rfqs::FolderExport.tempfile([ rfq ])
       audit("rfq.pack_downloaded", subject: rfq, rfq_number: rfq.rfq_number)
       send_zip(file, "#{Rfqs::Pack.root_name(rfq)}.zip")
+    end
+
+    # GET /api/rfqs/:id/supplier_pack/check: whether the Supplier pack can be made (Rfqs::SupplierPack#problems), how
+    # many drawings it holds and how many are left out (not sanitised).
+    def supplier_pack_check
+      rfq = Rfq.find(params[:id])
+      refresh_sash_numbers(rfq)
+      pack = Rfqs::SupplierPack.new(rfq)
+      render json: { data: { problems: pack.problems, files: pack.files.size, left_out: pack.left_out } }
+    end
+
+    # GET /api/rfqs/:id/supplier_pack: "Supplier pack <date>.zip", only the sanitised drawings named <SASH PN>_<rev>.pdf
+    # (Rfqs::SupplierPack): what may go to a supplier. Refused while a part's SASH PN is missing or a Deere number.
+    def supplier_pack
+      rfq = Rfq.find(params[:id])
+      refresh_sash_numbers(rfq)
+      pack = Rfqs::SupplierPack.new(rfq)
+      file = pack.tempfile
+      audit("rfq.supplier_pack_downloaded", subject: rfq, rfq_number: rfq.rfq_number, files: pack.files.map(&:last))
+      send_zip(file, pack.filename)
+    rescue Rfqs::SupplierPack::Blocked => e
+      render_error e.message, :unprocessable_content, details: { problems: e.problems }
     end
 
     # GET /api/rfqs/folder { entity }: "RFQs <date>.zip", the same tree with a folder for every open RFQ (of the entity
@@ -415,12 +441,29 @@ module Api
              .to_h { |id, lines, none, requested| [ id, { lines: lines, without_drawing: none, requested: requested } ] }
     end
 
+    # The part's SASH PN changed (a letter or number chosen on the sheet): a sanitised drawing made under the old number
+    # carries it in its name and title block, so it is taken back and sanitised again with the new one (a failure leaves
+    # it not sanitised, with the reasons, as the automatic run does).
+    def resanitise(line)
+      line.drawings.where.not(sanitised_filename: nil).find_each do |drawing|
+        drawing.sanitised_file.purge if drawing.sanitised_file.attached?
+        drawing.update!(sanitise_status: "none", sanitised_filename: nil, sanitised_at: nil)
+        next if line.sash_pn.blank?
+
+        begin
+          Rfqs::SanitiseDrawing.call(drawing, by: current_user)
+        rescue StandardError => e
+          Rails.logger.warn("RFQ drawing #{drawing.id} not sanitised again: #{e.message}")
+        end
+      end
+    end
+
     # Why a SASH PN typed by hand cannot be used, or nil: it must not show the Deere part number (suppliers would see it).
     def manual_number_problem(line, number)
       return "A SASH PN has letters, digits and - only (at most 40)." unless number.match?(/\A[A-Z0-9-]{2,40}\z/)
 
-      deere = line.part_number.to_s.upcase.gsub(/[^A-Z0-9]/, "")
-      "The SASH PN must not carry the Deere part number." if number.start_with?("JX") || (deere.present? && number.include?(deere.delete_prefix("JX")))
+      deere = SashPartNumber.problem(number, line.part_number)
+      "The SASH PN must be SASH's own number: #{deere}." if deere
     end
 
     # A decimal param: nil when blank, :invalid when not a number of 0 or more.

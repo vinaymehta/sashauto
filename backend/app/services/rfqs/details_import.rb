@@ -46,11 +46,9 @@ module Rfqs
         end
       end
       ZipDrawings.call(@rfq) # a part whose PDF is in another line's zip has a drawing
-      # SOP Part B step 6, automatic (SASH's decision: no confirmation step): every part still without a drawing gets the
-      # "no drawing" comment queued; the same RFQ sync posts it (RfqSyncJob#post_comments). JDSN is checked again when
-      # posting: a drawing that came meanwhile or a comment already there means nothing is posted.
-      @rfq.lines.listed.where(drawing_status: "none", comment_status: nil)
-          .update_all(comment_status: "queued", comment_requested_at: Time.current, comment_requested_by_id: nil, updated_at: Time.current)
+      # SOP Part B step 6 is never automatic (SASH, 22 Dec 2026): a part without a drawing only shows the "no drawing"
+      # comment ready to send; an RFQ user ticks the parts and confirms (Api::RfqsController#request_drawing, saved with
+      # who and when), and only then does an RFQ sync post it (RfqSyncJob#post_comments).
       SashNumbers.call(@rfq.lines.listed.to_a)
       AuditLog.record("rfq.details_synced", subject: @rfq, rfq_number: @rfq.rfq_number, lines: seen.size,
                                             without_drawing: @rfq.lines.without_drawing.count, errors: @errors.size)
