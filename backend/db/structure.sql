@@ -5250,6 +5250,7 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261224000001'),
 ('20261223200002'),
 ('20261223200001'),
 ('20261223100001'),

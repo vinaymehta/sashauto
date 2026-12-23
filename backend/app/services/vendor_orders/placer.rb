@@ -74,6 +74,8 @@ module VendorOrders
                               unit_price: line[:unit] == "pcs" ? link.price_amount : link.set_price_amount,
                               price_currency: link.price_currency, price_note: link.price_note, email_status: "not_sent")
         end
+        # Goods already received from these vendors for the part, beyond another vendor PO (VendorOrders::Rebalance).
+        Rebalance.after_new_orders(placement.vendor_orders.reload, user: @user)
       end
       # Each vendor's purchase order is saved as a PDF (not emailed), with the Intimation Letter for a vendor at the
       # concessional GST rate of 0.1%.

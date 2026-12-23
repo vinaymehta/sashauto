@@ -60,6 +60,7 @@ module VendorOrders
         VendorOrder.connection.execute("SELECT pg_advisory_xact_lock(#{VendorOrder::NUMBER_LOCK_KEY})")
         record = VendorPoImport.create!(business: @business, original_filename: @filename.first(255), uploaded_by: @user, rows_count: rows.size)
         added = Hash.new(0.to_d) # order key => sets recorded by this file so far
+        @created_orders = []
         seen = Set.new
         created = 0
         @conflicts = []
@@ -79,6 +80,8 @@ module VendorOrders
 
           PurchaseIssue.record!(record, row, reason, kind)
         end
+        # Goods received before these vendor POs were recorded, put on another of the part's (VendorOrders::Rebalance).
+        Rebalance.after_new_orders(@created_orders, user: @user)
         record.update!(created_count: created, skipped: skipped, conflicts: @conflicts)
         record.file.attach(io: File.open(@path), filename: @filename.first(255).presence || "vendor-pos.xlsx")
         AuditLog.record("vendor_po_import.uploaded", subject: record, user: @user, business: @business, rows: rows.size,
@@ -89,10 +92,12 @@ module VendorOrders
 
     # Applies a conflict of an upload (one row uploaded again with another vendor PO number or Qty): the vendor PO
     # recorded from the earlier upload takes the new values.
-    def self.override(conflict)
+    def self.override(conflict, user: nil)
       order = VendorOrder.find_by(id: conflict["vendor_order_id"], source: "file") or return "the vendor PO is no longer there"
       VendorOrder.where(id: order.id).update_all(number: conflict.dig("new", "number"), qty: BigDecimal(conflict.dig("new", "qty").to_s), updated_at: Time.current)
       VendorOrderPlacement.where(id: order.vendor_order_placement_id).update_all(allocated_qty: BigDecimal(conflict.dig("new", "sets").to_s), updated_at: Time.current)
+      # A larger Qty can take goods left on another vendor PO of the part (VendorOrders::Rebalance).
+      Rebalance.after_new_orders([ order.reload ], user: user)
       nil
     end
 
@@ -105,7 +110,10 @@ module VendorOrders
       row[:issued] = row[:issued] && BigDecimal(row[:issued].to_s)
       VendorOrderPlacement.transaction do
         VendorOrder.connection.execute("SELECT pg_advisory_xact_lock(#{VendorOrder::NUMBER_LOCK_KEY})")
-        place(row, issue.vendor_po_import, Hash.new(0.to_d), Set.new, vendor: vendor)
+        @created_orders = []
+        reason = place(row, issue.vendor_po_import, Hash.new(0.to_d), Set.new, vendor: vendor)
+        Rebalance.after_new_orders(@created_orders, user: @user)
+        reason
       end
     end
 
@@ -178,7 +186,7 @@ module VendorOrders
       links = product ? product.vendor_products.where(vendor: fresh).index_by(&:vendor_id) : {}
       fresh.each do |v|
         link = links[v.id]
-        VendorOrder.create!(vendor_order_placement: placement, vendor: v, number: numbers[v].first(255), qty: pieces[v],
+        (@created_orders ||= []) << VendorOrder.create!(vendor_order_placement: placement, vendor: v, number: numbers[v].first(255), qty: pieces[v],
                             unit: "pcs", source: "file", email_status: "no_email", order_placed_at: now, order_placed_by: @user,
                             order_date: row[:order_date], source_order_key: own_key,
                             unit_price: link&.price_amount, price_currency: link&.price_amount && (link.price_currency || "INR"))

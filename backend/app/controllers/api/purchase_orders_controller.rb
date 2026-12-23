@@ -18,11 +18,10 @@ module Api
         orders = orders.joins(:vendor).where("vendor_orders.number ILIKE :p OR vendors.name ILIKE :p OR vendor_order_placements.po_number ILIKE :p " \
                                              "OR vendor_order_placements.part_number ILIKE :p", p: pattern)
       end
-      source = params[:source].to_s
-      orders = orders.where(source: source) if VendorOrder::SOURCES.include?(source)
-      received = params[:received].to_s
-      orders = orders.where.not(goods_received_at: nil) if received == "yes"
-      orders = orders.where(goods_received_at: nil) if received == "no"
+      # The Filter panel's choices (several of a group: any of them), the vendors and order types of the view to pick from.
+      facets = { vendors: orders.joins(:vendor).distinct.order("vendors.name").pluck("vendors.id", "vendors.name").map { |id, name| { id: id, name: name } },
+                 order_types: orders.distinct.order("vendor_order_placements.order_type").pluck("vendor_order_placements.order_type").compact }
+      orders = filtered(orders)
       total = orders.count
       per_page = params[:per_page].to_i.positive? ? params[:per_page].to_i.clamp(1, 500) : 100
       page = [ params[:page].to_i, 1 ].max
@@ -31,7 +30,7 @@ module Api
       @came = came_on(list)
       render json: {
         data: list.map { |o| row(o) },
-        imports: imports.map { |i| import_json(i) }, counts: counts.merge(issues: PurchaseIssue.open.where(business: businesses).count),
+        imports: imports.map { |i| import_json(i) }, counts: counts.merge(issues: PurchaseIssue.open.where(business: businesses).count), facets: facets,
         meta: { page: page, per_page: per_page, total: total, total_pages: (total.to_f / per_page).ceil,
                 from: total.zero? ? 0 : ((page - 1) * per_page) + 1, to: [ page * per_page, total ].min }
       }
@@ -89,7 +88,7 @@ module Api
         reason = if record.kind == "received"
           VendorOrders::ReceivedImport.new(nil, nil, record.business, current_user).override(c, record)
         else
-          VendorOrders::FileImport.override(c)
+          VendorOrders::FileImport.override(c, user: current_user)
         end
         next c.merge("status" => "overridden") unless reason
 
@@ -104,6 +103,48 @@ module Api
     end
 
     private
+
+    # Pieces received on the vendor PO (its receipts), in SQL.
+    RECEIVED_SQL = "(SELECT COALESCE(SUM(r.qty), 0) FROM vendor_order_receipts r WHERE r.vendor_order_id = vendor_orders.id)".freeze
+    # Goods received: none yet, part of the Qty, all of it (Goods received ticked), more than the Qty. "no" / "yes":
+    # not / received in full (the cards above the list).
+    RECEIVED_FILTERS = {
+      "none" => "#{RECEIVED_SQL} = 0", "partial" => "#{RECEIVED_SQL} > 0 AND #{RECEIVED_SQL} < vendor_orders.qty",
+      "full" => "vendor_orders.goods_received_at IS NOT NULL", "over" => "#{RECEIVED_SQL} > vendor_orders.qty",
+      "no" => "vendor_orders.goods_received_at IS NULL", "yes" => "vendor_orders.goods_received_at IS NOT NULL"
+    }.freeze
+    PLACED_FILTERS = { "yes" => "vendor_orders.order_placed_at IS NOT NULL", "no" => "vendor_orders.order_placed_at IS NULL" }.freeze
+
+    # The list's filters: source, vendor, Order placed, Goods received, the Deere order's type, and dates (order date,
+    # Deere ship date, a receipt's date received; `<key>_from` / `<key>_to`, either may be left out).
+    def filtered(orders)
+      sources = multi_param(:source, VendorOrder::SOURCES)
+      orders = orders.where(source: sources) if sources.any?
+      vendor_ids = multi_param(:vendor).filter_map { |v| Integer(v, exception: false) }
+      orders = orders.where(vendor_id: vendor_ids) if vendor_ids.any?
+      types = multi_param(:order_type)
+      orders = orders.where(vendor_order_placements: { order_type: types }) if types.any?
+      orders = where_any(orders, :received, RECEIVED_FILTERS)
+      orders = where_any(orders, :placed, PLACED_FILTERS)
+      from, to = date_range(:order_date)
+      orders = orders.where("vendor_orders.order_date >= ?", from) if from
+      orders = orders.where("vendor_orders.order_date <= ?", to) if to
+      from, to = date_range(:ship_date)
+      orders = orders.where("vendor_order_placements.ship_date >= ?", from) if from
+      orders = orders.where("vendor_order_placements.ship_date <= ?", to) if to
+      from, to = date_range(:received_on)
+      if from || to
+        receipts = VendorOrderReceipt.where("vendor_order_receipts.vendor_order_id = vendor_orders.id")
+        receipts = receipts.where(received_on: from..) if from
+        receipts = receipts.where(received_on: ..to) if to
+        orders = orders.where(receipts.arel.exists)
+      end
+      orders
+    end
+
+    def date_range(key)
+      %w[from to].map { |end_| (Date.iso8601(params["#{key}_#{end_}"].to_s) rescue nil) if params["#{key}_#{end_}"].present? }
+    end
 
     def row(order)
       placement = order.vendor_order_placement

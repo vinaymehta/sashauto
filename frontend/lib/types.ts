@@ -1061,6 +1061,7 @@ export interface PurchaseConflict {
 export interface PurchaseOrdersPage extends Paginated<PurchaseOrderRow> {
   imports: VendorPoImportInfo[];
   counts: { total: number; file: number; app: number; awaiting: number; issues: number }; // awaiting: goods not received in full; issues: open
+  facets: { vendors: { id: number; name: string }[]; order_types: string[] }; // the Filter panel's choices (the business shown)
 }
 
 // Purchase orders → Import issues: a row of an uploaded vendor PO list or Purchase Received file not recorded.

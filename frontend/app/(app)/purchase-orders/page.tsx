@@ -18,7 +18,7 @@ import { useApi, useDebounced } from "@/components/use-api";
 import { useListQuery } from "@/components/use-list-query";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState } from "@/components/ui/feedback";
-import { Select } from "@/components/ui/field";
+import { FilterChips, FilterMenu, type FilterGroup } from "@/components/ui/filter-menu";
 import { ListToolbar } from "@/components/ui/list-toolbar";
 import { PageHeader, Panel } from "@/components/ui/panel";
 import { SearchInput } from "@/components/ui/search-input";
@@ -69,6 +69,24 @@ const CONFLICT_COLUMNS: ColumnDef[] = [
 
 const dash = <span className="text-neutral-300">—</span>;
 
+// The Filter panel, by section (as on Orders, Products and Vendors); Vendor and Order type list those of the business
+// shown (from the server). Several choices of a group: any of them.
+function poFilters(facets: PurchaseOrdersPage["facets"] | undefined): FilterGroup[] {
+  return [
+    { section: "Vendor PO", key: "vendor", label: "Vendor", options: (facets?.vendors ?? []).map((v) => ({ value: String(v.id), label: v.name })) },
+    { section: "Vendor PO", key: "source", label: "Source", options: [{ value: "app", label: "Generated here" }, { value: "file", label: "From uploaded list" }] },
+    { section: "Vendor PO", key: "placed", label: "Order placed", options: [{ value: "yes", label: "Order placed" }, { value: "no", label: "Not placed yet" }] },
+    { section: "Vendor PO", key: "order_date", label: "Order date", type: "date-range", options: [] },
+    { section: "Goods", key: "received", label: "Goods received", options: [
+      { value: "none", label: "Nothing received" }, { value: "partial", label: "Partly received" },
+      { value: "full", label: "Received in full" }, { value: "over", label: "More received than ordered" },
+    ] },
+    { section: "Goods", key: "received_on", label: "Date received", type: "date-range", options: [] },
+    { section: "Deere order", key: "order_type", label: "Order type", options: (facets?.order_types ?? []).map((t) => ({ value: t, label: t })) },
+    { section: "Deere order", key: "ship_date", label: "Ship date", type: "date-range", options: [] },
+  ];
+}
+
 // Purchase orders: every vendor PO (generated with Place order, or recorded from an uploaded vendor PO list) with its
 // order, Qty, Order placed and Goods received. Upload vendor PO list (Orders edit, one business): the Deere dump with
 // Vendor Name, PO Qty Issued and the vendor PO number; each listed order gets that vendor PO on the Orders page.
@@ -84,8 +102,10 @@ export default function PurchaseOrdersPage() {
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
   const { data, error, loading, reload } = useApi<PurchaseOrdersPage>("/api/purchase_orders", {
-    q, source: list.filters.source, received: list.filters.received, page: list.page, per_page: list.perPage,
+    q, ...list.filters, page: list.page, per_page: list.perPage,
   });
+  const filters = poFilters(data?.facets);
+  const filtered = !!q || Object.values(list.filters).some(Boolean);
   const [result, setResult] = useState<VendorPoImportInfo | null>(null);
   // Rows of an upload that came again with other values: the modal to override them or keep the earlier values.
   const [conflicts, setConflicts] = useState<VendorPoImportInfo | null>(null);
@@ -112,7 +132,7 @@ export default function PurchaseOrdersPage() {
           <Kpi label="Generated here" value={formatCount(data.counts.app)} hint="With Place order on the Orders page" icon={<TruckIcon size={16} />}
                tint="amber" onClick={() => list.setFilter("source", "app")} />
           <Kpi label="Goods not received in full" value={formatCount(data.counts.awaiting)} hint="Vendor material still to come to SASH Faridabad" icon={<CheckIcon size={16} />}
-               tint="dec" onClick={() => list.setFilter("received", "no")} />
+               tint="dec" onClick={() => list.setFilter("received", "none,partial")} />
         </dl>
       )}
       {result && <ImportResult result={result} onClose={() => setResult(null)} onReview={() => setConflicts(result)} />}
@@ -121,27 +141,20 @@ export default function PurchaseOrdersPage() {
         <ListToolbar summary={data ? `${formatCount(data.meta.total)} vendor PO${data.meta.total === 1 ? "" : "s"}` : ""}>
           <SearchInput label="Search purchase orders" placeholder="Search PO, vendor, Deere PO or part" value={search}
                        onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full sm:w-72" />
-          <Select aria-label="Source" value={list.filters.source ?? ""} onChange={(e) => list.setFilter("source", e.target.value)} className="h-9 w-40 text-sm">
-            <option value="">All sources</option>
-            <option value="app">Generated here</option>
-            <option value="file">From uploaded list</option>
-          </Select>
-          <Select aria-label="Goods received" value={list.filters.received ?? ""} onChange={(e) => list.setFilter("received", e.target.value)} className="h-9 w-44 text-sm">
-            <option value="">Goods: all</option>
-            <option value="no">Not received in full</option>
-            <option value="yes">Received in full</option>
-          </Select>
+          <FilterMenu groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
           <ColumnsMenu {...columns.menu} />
           <ExportMenu columns={columns.shown}
-            load={() => fetchAllRows<PurchaseOrderRow>("/api/purchase_orders", { q, source: list.filters.source, received: list.filters.received })} />
+            load={() => fetchAllRows<PurchaseOrderRow>("/api/purchase_orders", { q, ...list.filters })} />
         </ListToolbar>
+        <FilterChips groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
         {error ? (
           <div className="p-4"><Alert title="Could not load the purchase orders">{error.message}</Alert></div>
         ) : loading && !data ? (
           <TableSkeleton rows={8} columns={9} />
         ) : data && data.data.length === 0 ? (
-          <EmptyState title={q || list.filters.source || list.filters.received ? "No purchase orders match" : "No purchase orders yet"}
-                      description={q ? "Try a different search." : "Generate POs with Place order on the Orders page, or upload a vendor PO list."} />
+          <EmptyState title={filtered ? "No purchase orders match" : "No purchase orders yet"}
+                      description={filtered ? "Try a different search or clear the filters." : "Generate POs with Place order on the Orders page, or upload a vendor PO list."}
+                      action={filtered ? <Button size="sm" onClick={() => { list.clearFilters(); setSearch(""); }}>Clear search and filters</Button> : undefined} />
         ) : data && (<>
           <Table minWidth="min-w-[960px]" stickyHeader>
             <thead>
