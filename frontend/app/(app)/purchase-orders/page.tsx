@@ -10,7 +10,7 @@ import { RelatedLink } from "@/components/orders/related-popover";
 import { Dropdown } from "@/components/orders/orders-menu";
 import { Sheet } from "@/components/ui/sheet";
 import { BusinessPicker, useBusiness } from "@/components/business-switch";
-import { CheckIcon, ChevronDownIcon, FileIcon, TruckIcon, UploadIcon } from "@/components/icons";
+import { CheckIcon, ChevronDownIcon, DownloadIcon, FileIcon, TruckIcon, UploadIcon } from "@/components/icons";
 import { Kpi } from "@/components/upload-summary";
 import { useSession } from "@/components/session";
 import { useToast } from "@/components/toast";
@@ -26,7 +26,7 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Pagination, Table, Td, Th } from "@/components/ui/table";
 import { ColumnsMenu } from "@/components/ui/columns-menu";
 import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
-import { ExportButton, fetchAllRows } from "@/components/ui/export-button";
+import { downloadCsv, fetchAllRows } from "@/components/ui/export-button";
 import { ListUploadSheet } from "@/components/orders/list-upload-sheet";
 import { Tabs } from "@/components/ui/tabs";
 
@@ -132,19 +132,8 @@ export default function PurchaseOrdersPage() {
             <option value="yes">Received in full</option>
           </Select>
           <ColumnsMenu {...columns.menu} />
-          <ExportButton<PurchaseOrderRow> filename="vendor-pos" columns={columns.shown}
-            load={() => fetchAllRows<PurchaseOrderRow>("/api/purchase_orders", { q, source: list.filters.source, received: list.filters.received })}
-            value={(r, key) => {
-              const last = r.receipts[r.receipts.length - 1];
-              switch (key) {
-                case "number": return r.number;
-                case "vendor": return r.vendor_name;
-                case "order": return `${r.part_number} · PO ${r.po_number} · ${r.po_line_number} · ship ${formatDate(r.ship_date)}`;
-                case "order_date": return r.order_date ? formatDate(r.order_date) : "";
-                case "qty": return `${formatQty(r.qty)} ${r.unit ?? ""}`.trim();
-                default: return Number(r.received_qty) > 0 ? `${formatQty(r.received_qty)} of ${formatQty(r.qty)}${last ? ` · ${formatDate(last.received_on)} · inv ${last.invoice_number}` : ""}` : "Not received";
-              }
-            }} />
+          <ExportMenu columns={columns.shown}
+            load={() => fetchAllRows<PurchaseOrderRow>("/api/purchase_orders", { q, source: list.filters.source, received: list.filters.received })} />
         </ListToolbar>
         {error ? (
           <div className="p-4"><Alert title="Could not load the purchase orders">{error.message}</Alert></div>
@@ -169,6 +158,114 @@ export default function PurchaseOrdersPage() {
       </Panel>}
       {receipts && <Receipts row={receipts} editor={editor} admin={admin} onClose={() => setReceipts(null)} onChanged={reload} />}
     </>
+  );
+}
+
+// The quantities of a vendor PO for the exports: its Qty, the pieces received (its receipts) and what is still to come
+// (Qty less received, never below 0: as the Receipts sheet's Add receipt suggests it).
+const round = (n: number) => Math.round(n * 1000) / 1000;
+function poQty(r: PurchaseOrderRow) {
+  const ordered = Number(r.qty) || 0;
+  const received = Number(r.received_qty) || 0;
+  return { ordered, received, pending: Math.max(ordered - received, 0) };
+}
+
+// The three quantity columns both exports end with.
+const QTY_COLUMNS = [
+  { key: "total_order_qty", label: "Total order qty" },
+  { key: "received_qty", label: "Received qty" },
+  { key: "pending_qty", label: "Pending qty" },
+];
+
+// One part of the part-wise export: the vendor POs of the list for that part, totalled.
+type PartTotal = { part_number: string; units: Set<string>; vendors: Set<string>; pos: number; ordered: number; received: number; pending: number };
+
+const PART_COLUMNS = [
+  { key: "part_number", label: "Part" },
+  { key: "unit", label: "Unit" },
+  { key: "vendors", label: "Vendors" },
+  { key: "pos", label: "Vendor POs" },
+  ...QTY_COLUMNS,
+];
+
+// Export menu beside Columns: "Export" downloads the vendor POs as listed (the columns shown, in their order, then
+// Total order qty, Received qty and Pending qty of each vendor PO); "Part-wise export" one line per part, the vendor POs
+// of the list totalled. Both take every vendor PO of the search and filters, not only the page on screen.
+function ExportMenu({ columns, load }: { columns: ColumnDef[]; load: () => Promise<PurchaseOrderRow[]> }) {
+  const notify = useToast();
+  const [busy, setBusy] = useState(false);
+
+  async function run(kind: "list" | "parts") {
+    setBusy(true);
+    try {
+      const rows = await load();
+      if (kind === "list") {
+        downloadCsv<PurchaseOrderRow>("vendor-pos", [...columns, ...QTY_COLUMNS], rows, (r, key) => {
+          const last = r.receipts[r.receipts.length - 1];
+          const qty = poQty(r);
+          switch (key) {
+            case "number": return r.number;
+            case "vendor": return r.vendor_name;
+            case "order": return `${r.part_number} · PO ${r.po_number} · ${r.po_line_number} · ship ${formatDate(r.ship_date)}`;
+            case "order_date": return r.order_date ? formatDate(r.order_date) : "";
+            case "qty": return `${formatQty(r.qty)} ${r.unit ?? ""}`.trim();
+            case "total_order_qty": return round(qty.ordered);
+            case "received_qty": return round(qty.received);
+            case "pending_qty": return round(qty.pending);
+            default: return Number(r.received_qty) > 0 ? `${formatQty(r.received_qty)} of ${formatQty(r.qty)}${last ? ` · ${formatDate(last.received_on)} · inv ${last.invoice_number}` : ""}` : "Not received";
+          }
+        });
+      } else {
+        const parts = new Map<string, PartTotal>();
+        for (const r of rows) {
+          const p = parts.get(r.part_number) ?? { part_number: r.part_number, units: new Set(), vendors: new Set(), pos: 0, ordered: 0, received: 0, pending: 0 };
+          const qty = poQty(r);
+          if (r.unit) p.units.add(r.unit);
+          p.vendors.add(r.vendor_name);
+          p.pos += 1;
+          p.ordered += qty.ordered;
+          p.received += qty.received;
+          p.pending += qty.pending; // each vendor PO's own pending: more received on one PO does not cover another
+          parts.set(r.part_number, p);
+        }
+        const list = [...parts.values()].sort((a, b) => a.part_number.localeCompare(b.part_number));
+        downloadCsv<PartTotal>("vendor-pos-part-wise", PART_COLUMNS, list, (p, key) => {
+          switch (key) {
+            case "part_number": return p.part_number;
+            case "unit": return [...p.units].join(" / ");
+            case "vendors": return [...p.vendors].join("; ");
+            case "pos": return p.pos;
+            case "total_order_qty": return round(p.ordered);
+            case "received_qty": return round(p.received);
+            default: return round(p.pending);
+          }
+        });
+      }
+    } catch {
+      notify("The export failed. Try again.", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const items: { kind: "list" | "parts"; label: string; hint: string }[] = [
+    { kind: "list", label: "Export", hint: "Each vendor PO as listed, with Total order, Received and Pending qty" },
+    { kind: "parts", label: "Part-wise export", hint: "One line per part: the vendor POs of this list totalled" },
+  ];
+  return (
+    <Dropdown width="w-80" label={<span className="inline-flex items-center gap-1.5"><DownloadIcon size={15} className="text-ink-muted" />{busy ? "Exporting…" : "Export"}</span>}>
+      {(close) => (
+        <div className="py-1">
+          {items.map((i) => (
+            <button key={i.kind} type="button" role="menuitem" disabled={busy} onClick={() => { close(); void run(i.kind); }}
+                    className="flex w-full flex-col px-4 py-2.5 text-left transition-colors hover:bg-canvas disabled:opacity-60">
+              <span className="text-sm font-medium text-ink">{i.label}</span>
+              <span className="text-xs text-ink-muted">{i.hint}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </Dropdown>
   );
 }
 

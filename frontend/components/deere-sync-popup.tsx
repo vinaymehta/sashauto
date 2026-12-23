@@ -130,8 +130,9 @@ export function DeereSyncPopup() {
   );
 }
 
-// The SMS OTP the sync waits for: the code box and the time left, or "checking" once a code was sent.
-function OtpBox({ otp, onSubmit }: { otp: SyncOtp; onSubmit: (code: string) => Promise<string | null> }) {
+// The SMS OTP the sync waits for: the code box and the time left, or "checking" once a code was sent. Also the RFQs
+// page's own JDSN window (`again`: the button that asks for a new code there).
+export function OtpBox({ otp, onSubmit, again = "Sync again" }: { otp: SyncOtp; onSubmit: (code: string) => Promise<string | null>; again?: string }) {
   const [code, setCode] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -166,7 +167,7 @@ function OtpBox({ otp, onSubmit }: { otp: SyncOtp; onSubmit: (code: string) => P
       {error && <p className="mt-2 text-sm font-medium text-dec">{error}</p>}
       {left !== null && (
         <p className={`mt-2 text-xs ${left <= 60 ? "font-medium text-dec" : "text-ink-muted"}`}>
-          {left > 0 ? `The sync waits ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} more for the code.` : "Time is up: the sync stops. Click Sync again to get a new code."}
+          {left > 0 ? `The sync waits ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} more for the code.` : `Time is up: the sync stops. Click ${again} to get a new code.`}
         </p>
       )}
     </form>

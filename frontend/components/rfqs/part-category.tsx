@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "@/lib/api";
 import { formatCount } from "@/lib/format";
 import type { Rfq } from "@/lib/types";
-import { ChevronDownIcon, PlusIcon, TableIcon, TrashIcon } from "@/components/icons";
+import { CheckIcon, ChevronDownIcon, PlusIcon, SearchIcon, TableIcon, TrashIcon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import { useDismiss } from "@/components/use-dismiss";
 import { Button } from "@/components/ui/button";
@@ -40,40 +40,130 @@ export function useRfqCategories(): Store {
   return state;
 }
 
-const ADD = "__add_category__";
-
-// The Part category of one RFQ: a dropdown of the fixed list with "Add a new category…" at the end. The name shows in
-// full (it wraps in a narrow column); the native dropdown lies over it, so it opens with a click or the keyboard. A
-// saved value not in the list (before the clean-up) shows as such until one of the list is picked.
+// The Part category of one RFQ: a dropdown of the fixed list, with a search box, the chosen one ticked and "Add a new
+// category…" at the end. The name shows in full on the field (it wraps in a narrow column). A saved value not in the
+// list (before the clean-up) shows as such until one of the list is picked. Keyboard: ↑ ↓ to move, Enter to pick,
+// Escape to close, typing searches.
 export function PartCategoryPicker({ rfq, onSave }: { rfq: Rfq; onSave: SaveRfq }) {
   const { data } = useRfqCategories();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const current = rfq.part_category ?? "";
   const known = !current || !data || data.some((c) => c.name === current);
   const pick = (name: string) => {
+    setOpen(false);
+    trigger.current?.focus();
     if (name === current) return;
     onSave(rfq, { part_category: name }, name ? `RFQ ${rfq.rfq_number}: part category ${name}.` : `RFQ ${rfq.rfq_number}: part category cleared.`);
   };
   return (
-    <div className="relative">
-      <div className={`flex min-h-8 items-center gap-1.5 rounded-md border px-2 py-1 text-sm focus-within:border-neutral-400 focus-within:bg-white hover:border-neutral-300 ${
-        known ? "border-transparent" : "border-dashed border-neutral-400"}`}>
+    <>
+      {/* data-floating: a click on the field while the list is open only closes it (useDismiss leaves it to the field). */}
+      <button ref={trigger} type="button" data-floating onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open}
+              aria-label={`Part category of RFQ ${rfq.rfq_number}`} title={current || "Pick a category"}
+              className={`group flex min-h-8 w-full items-center gap-1.5 rounded-md border px-2 py-1 text-left text-sm transition-[border-color,box-shadow,background-color] duration-150 focus:outline-none ${
+                open ? "border-tint-violet-ink/60 bg-white ring-4 ring-tint-violet-ink/10"
+                  : known ? "border-transparent hover:border-neutral-300 hover:bg-white focus-visible:border-tint-violet-ink/60 focus-visible:ring-4 focus-visible:ring-tint-violet-ink/10"
+                  : "border-dashed border-neutral-400 hover:bg-white"}`}>
         <span className={`min-w-0 flex-1 break-words ${current ? "text-ink" : "text-ink-faint"}`}>
           {current || "Pick a category"}
           {!known && <span className="block text-xs text-dec">Not in the list: pick one</span>}
         </span>
-        <ChevronDownIcon size={14} className="shrink-0 text-ink-muted" />
-      </div>
-      <select value={current} onChange={(e) => (e.target.value === ADD ? setAdding(true) : pick(e.target.value))}
-              aria-label={`Part category of RFQ ${rfq.rfq_number}`} title={current || "Pick a category"}
-              className="absolute inset-0 h-full w-full cursor-pointer opacity-0">
-        <option value="">— No category —</option>
-        {!known && <option value={current}>{current} (not in the list)</option>}
-        {(data ?? []).map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-        <option value={ADD}>+ Add a new category…</option>
-      </select>
+        <ChevronDownIcon size={14} className={`shrink-0 text-ink-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <CategoryMenu trigger={trigger} current={current} known={known} categories={data ?? []}
+                      onPick={pick} onAdd={() => { setOpen(false); setAdding(true); }} onClose={() => setOpen(false)} />
+      )}
       {adding && <AddCategoryDialog onCancel={() => setAdding(false)} onAdded={(name) => { setAdding(false); pick(name); }} />}
-    </div>
+    </>
+  );
+}
+
+type MenuItem = { key: string; kind: "none" | "current" | "category" | "add"; name: string };
+
+// The open list, on <body> under the field (above it when there is no room below), kept inside the window.
+function CategoryMenu({ trigger, current, known, categories, onPick, onAdd, onClose }: {
+  trigger: RefObject<HTMLButtonElement | null>; current: string; known: boolean; categories: RfqCategory[];
+  onPick: (name: string) => void; onAdd: () => void; onClose: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const [query, setQuery] = useState("");
+  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const q = query.trim().toLowerCase();
+  const items: MenuItem[] = [
+    ...(q ? [] : [{ key: "none", kind: "none" as const, name: "" }]),
+    ...(!known && (!q || current.toLowerCase().includes(q)) ? [{ key: "current", kind: "current" as const, name: current }] : []),
+    ...categories.filter((c) => !q || c.name.toLowerCase().includes(q)).map((c) => ({ key: `c${c.id}`, kind: "category" as const, name: c.name })),
+    { key: "add", kind: "add", name: "" },
+  ];
+  const chosen = items.findIndex((i) => i.kind !== "add" && i.name === current);
+  const [active, setActive] = useState(Math.max(0, chosen));
+  const at = Math.min(active, items.length - 1);
+
+  useDismiss(box, true, onClose);
+  useLayoutEffect(() => {
+    const place = () => {
+      const r = trigger.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.max(r.width, 280);
+      const height = Math.min(360, (box.current?.offsetHeight ?? 360));
+      const top = r.bottom + 6 + height > window.innerHeight && r.top - 6 - height > 0 ? r.top - 6 - height : r.bottom + 6;
+      setPos({ top, left: Math.min(Math.max(8, r.left), window.innerWidth - width - 8), width });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+  }, [trigger]);
+  // The active row stays in view while moving with the keyboard.
+  useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-index="${at}"]`)?.scrollIntoView({ block: "nearest" }); }, [at]);
+
+  const choose = (item: MenuItem) => (item.kind === "add" ? onAdd() : onPick(item.name));
+  function onKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive((at + 1) % items.length); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((at - 1 + items.length) % items.length); }
+    else if (e.key === "Enter") { e.preventDefault(); choose(items[at]); }
+    else if (e.key === "Tab") onClose();
+  }
+
+  return createPortal(
+    <div ref={box} data-floating style={pos ? { top: pos.top, left: pos.left, width: pos.width } : { visibility: "hidden" }}
+         className="fixed z-[70] flex max-h-[360px] animate-pop-in flex-col overflow-hidden rounded-xl border border-line bg-white shadow-pop">
+      <div className="flex items-center gap-2 border-b border-line-soft px-3 py-2">
+        <SearchIcon size={15} className="shrink-0 text-ink-faint" />
+        <input autoFocus value={query} onChange={(e) => { setQuery(e.target.value); setActive(0); }} onKeyDown={onKey}
+               placeholder="Search categories" aria-label="Search categories" role="combobox" aria-expanded="true" aria-controls="part-category-list"
+               aria-activedescendant={`part-category-${items[at]?.key}`}
+               className="h-7 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint" />
+      </div>
+      <ul ref={list} id="part-category-list" role="listbox" aria-label="Part categories" className="min-h-0 flex-1 overflow-y-auto p-1">
+        {items.map((item, i) => {
+          const selected = item.kind !== "add" && item.name === current;
+          const add = item.kind === "add";
+          return (<Fragment key={item.key}>
+            {add && q && items.length === 1 && <li className="px-2.5 py-2 text-sm text-ink-muted">No category matches “{query.trim()}”.</li>}
+            <li id={`part-category-${item.key}`} data-index={i} role="option" aria-selected={selected}
+                onPointerEnter={() => setActive(i)} onPointerDown={(e) => e.preventDefault()} onClick={() => choose(item)}
+                className={`flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-sm ${
+                  add ? "mt-1 border-t border-line-soft pt-2.5 font-medium text-accent" : selected ? "font-medium text-ink" : "text-ink"} ${
+                  i === at ? "bg-subtle" : ""}`}>
+              {add ? <PlusIcon size={15} className="shrink-0" />
+                : <CheckIcon size={15} className={`shrink-0 text-tint-violet-ink ${selected ? "" : "invisible"}`} />}
+              <span className="min-w-0 flex-1 break-words">
+                {item.kind === "none" ? <span className="text-ink-muted">No category</span>
+                  : item.kind === "add" ? "Add a new category…"
+                  : item.name}
+                {item.kind === "current" && <span className="ml-1.5 text-xs text-dec">not in the list</span>}
+              </span>
+            </li>
+          </Fragment>);
+        })}
+      </ul>
+    </div>,
+    document.body,
   );
 }
 

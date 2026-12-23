@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayDeere } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
-import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, EyeIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, EyeIcon, FileIcon, FileSearchIcon, KeyIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { OtpBox as SmsOtpBox } from "@/components/deere-sync-popup";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
 import { useToast } from "@/components/toast";
@@ -611,58 +613,90 @@ function SyncStatus({ sync, problems, onShowProblems }: { sync: RfqSyncState; pr
   );
 }
 
-// Deere's SMS code, asked for while the RFQ sync waits for it: this page's own window in the middle of the page (so it
-// is not missed), and the same box in the sync line under the title after "Later". A separate JDSN session from the
-// John Deere order sync: never in the app's Deere sync window. Once Deere takes the code the JDSN sign-in is saved, so
-// the next syncs need no code until it expires again.
+// Deere's SMS code, asked for while the RFQ sync waits for it: this page's own JDSN window (the same look as the John
+// Deere sync window, but a separate JDSN sign-in: never that window), and after "Later" a small box in the sync line
+// under the title. Once Deere takes the code the JDSN sign-in is saved, so the next syncs need no code until it expires.
 function OtpBox({ otp, onSent }: { otp: NonNullable<RfqSyncStatus["otp"]>; onSent: () => void }) {
   const notify = useToast();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [later, setLater] = useState<string | null>(null); // the request the window was closed for
-  async function send() {
+  // Sends the code; returns the error message, or null when it was sent.
+  async function submit(value: string): Promise<string | null> {
     setBusy(true);
     try {
-      await api.post("/api/rfqs/sync/otp", { code });
+      await api.post("/api/rfqs/sync/otp", { code: value });
       notify("Code sent to Deere.");
       setCode("");
       onSent();
+      return null;
     } catch (err) {
-      notify(err instanceof ApiError ? err.message : "Could not send the code.", "error");
+      onSent();
+      return err instanceof ApiError ? err.message : "Could not send the code.";
     } finally {
       setBusy(false);
     }
   }
+  async function sendInline() {
+    const error = await submit(code.trim());
+    if (error) notify(error, "error");
+  }
   if (otp.status === "submitted") return <p className="flex items-center gap-2 text-sm text-ink"><Spinner className="h-4 w-4" />Checking the code with Deere…</p>;
   const message = otp.message || "Deere sent an SMS code. Enter it to continue the sync.";
-  const field = (big: boolean) => (
-    <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" placeholder="SMS code" aria-label="SMS code"
-           autoFocus={big} className={big ? "h-11 w-full rounded-md border border-neutral-300 px-3 text-center text-lg tracking-[0.3em]" : "h-9 w-32 rounded-md border border-neutral-300 px-2.5 text-sm"} />
-  );
   return (<>
-    <form onSubmit={(e) => { e.preventDefault(); void send(); }} className="flex flex-wrap items-center gap-2">
+    <form onSubmit={(e) => { e.preventDefault(); void sendInline(); }} className="flex flex-wrap items-center gap-2">
+      <AlertIcon size={15} className="shrink-0 text-warn" />
       <span className="text-sm text-ink">{message}</span>
-      {field(false)}
-      <Button type="submit" variant="primary" size="sm" disabled={busy || !code.trim()}>{busy ? "Sending…" : "Send code"}</Button>
+      <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={20}
+             placeholder="SMS code" aria-label="SMS code"
+             className="h-9 w-36 rounded-md border border-line-strong bg-white px-3 text-sm tracking-widest text-ink outline-none focus:border-accent" />
+      <Button type="submit" variant="primary" size="sm" disabled={busy || !code.trim()}>{busy ? "Sending…" : "Submit OTP"}</Button>
     </form>
-    {later !== otp.requested_at && (
-      <div className="fixed inset-0 z-[60] flex animate-fade-in items-center justify-center bg-neutral-950/30 p-4 backdrop-blur-sm">
-        <form role="dialog" aria-modal="true" aria-labelledby="otp-title" onSubmit={(e) => { e.preventDefault(); void send(); }}
-              className="w-full max-w-sm rounded-lg border border-line bg-white p-6 shadow-2xl">
-          <h2 id="otp-title" className="text-lg font-semibold text-ink">Deere sent an SMS code</h2>
-          <p className="mt-1 text-sm text-ink-muted">
-            {message} The JDSN sign-in is saved once Deere takes it, so the next syncs need no code.
-            {otp.expires_at && <> Type it before {formatDateTime(otp.expires_at)}.</>}
-          </p>
-          <div className="mt-4">{field(true)}</div>
-          <div className="mt-5 flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setLater(otp.requested_at)} disabled={busy}>Later</Button>
-            <Button type="submit" variant="primary" disabled={busy || !code.trim()}>{busy ? "Sending…" : "Send code"}</Button>
-          </div>
-        </form>
-      </div>
-    )}
+    {later !== otp.requested_at && <JdsnOtpWindow otp={otp} onSubmit={submit} onClose={() => setLater(otp.requested_at)} />}
   </>);
+}
+
+// The JDSN SMS code window, on the page's <body> so no part of the page can move or clip it.
+function JdsnOtpWindow({ otp, onSubmit, onClose }: {
+  otp: NonNullable<RfqSyncStatus["otp"]>; onSubmit: (code: string) => Promise<string | null>; onClose: () => void;
+}) {
+  // Escape closes it wherever the focus is (caught first, so a panel underneath stays open).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return createPortal(
+    <div data-floating className="fixed inset-0 z-[60] flex animate-fade-in items-center justify-center bg-neutral-950/30 p-4 backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-labelledby="jdsn-otp-title"
+           className="flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-line bg-white shadow-2xl">
+        <header className="flex items-start gap-3.5 border-b border-line px-6 py-5">
+          <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-tint-violet text-tint-violet-ink">
+            <KeyIcon size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="jdsn-otp-title" className="text-lg font-semibold text-ink">JDSN RFQ sync</h2>
+            <p className="mt-0.5 text-sm text-ink-muted">Reads the RFQ lists, quote lines and drawings from JDSN. Its own sign-in, separate from the John Deere order sync.</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-md p-1 text-ink-muted hover:bg-neutral-100 hover:text-ink">
+            <CloseIcon size={18} />
+          </button>
+        </header>
+        <div className="space-y-3 overflow-y-auto px-6 py-5">
+          <SmsOtpBox otp={otp} onSubmit={onSubmit} again="Sync from JDSN" />
+          <p className="text-xs text-ink-muted">Once Deere takes the code, the JDSN sign-in is saved: the next syncs need no code until it expires.</p>
+        </div>
+        <footer className="flex justify-end gap-2 border-t border-line bg-neutral-50 px-6 py-3">
+          <Button variant="ghost" onClick={onClose}>Later</Button>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 // Upload RFQ dump: one entity's RFQ list, downloaded from JDSN by hand.

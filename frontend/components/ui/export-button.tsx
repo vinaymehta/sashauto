@@ -23,6 +23,22 @@ const quote = (value: Cell) => {
   return /[",\r\n]/.test(text) || /^[=+\-@]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
+// Downloads `list` as a .csv file (opens in Excel) named `<filename>-<today>.csv`: a header of the column labels, then a
+// line per row with `value` of each column.
+export function downloadCsv<T>(filename: string, columns: { key: string; label: string }[], list: T[], value: (row: T, key: string) => Cell) {
+  const lines = [columns.map((c) => quote(c.label)), ...list.map((r) => columns.map((c) => quote(value(r, c.key))))];
+  // The BOM makes Excel read the file as UTF-8.
+  const blob = new Blob(["\uFEFF" + lines.map((l) => l.join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${filename}-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // "Export" button beside Columns: downloads the table as a .csv file (opens in Excel) with the columns the user shows,
 // in their order, and every row of the list as filtered — not only the page on screen. `rows` is the full list when the
 // page has it; else `load` fetches it (fetchAllRows). `value` gives the text of a column for a row.
@@ -40,17 +56,7 @@ export function ExportButton<T>({ filename, columns, value, rows, load }: {
     setBusy(true);
     try {
       const list = rows ?? (load ? await load() : []);
-      const lines = [columns.map((c) => quote(c.label)), ...list.map((r) => columns.map((c) => quote(value(r, c.key))))];
-      // The BOM makes Excel read the file as UTF-8.
-      const blob = new Blob(["﻿" + lines.map((l) => l.join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${filename}-${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadCsv(filename, columns, list, value);
     } catch {
       notify("The export failed. Try again.", "error");
     } finally {

@@ -10,6 +10,7 @@ import { PdfViewer } from "../ui/pdf-viewer";
 import { Alert } from "../ui/feedback";
 import { Skeleton } from "../ui/skeleton";
 import { ColumnsMenu } from "../ui/columns-menu";
+import { InfoTip } from "../ui/info-tip";
 import { useTableColumns, type ColumnDef } from "../use-table-columns";
 
 const dash = <span className="text-ink-faint">—</span>;
@@ -202,13 +203,20 @@ function LedgerTable({ part, uploadId }: { part: string; uploadId?: number }) {
   );
 }
 
-const KIND: Record<PartLedgerRow["kind"], { icon: string; label: string; row: string; tip: string }> = {
-  added: { icon: "✅", label: "Ordered by Deere", row: "hover:bg-neutral-50", tip: "Quantity added by Deere." },
-  sent_india: { icon: "🚚", label: "Sent from India to SASH Inc", row: "bg-violet-50/40 text-violet-900", tip: "Sent from India on a SASH India invoice." },
-  sent_deere: { icon: "📤", label: "Sent to Deere", row: "bg-indigo-50/50 text-indigo-900", tip: "Sent to Deere on a SASH Inc invoice." },
-  received: { icon: "📦", label: "Received by Deere", row: "bg-emerald-50/60 text-emerald-900", tip: "Received by Deere: already taken off at Sent to Deere." },
-  moved: { icon: "↔", label: "Moved by Deere", row: "bg-neutral-50/70 text-ink-muted", tip: "Moved by Deere to another ship date of the line: still ordered." },
-  removed: { icon: "❌", label: "Removed by Deere", row: "bg-red-50/60 text-red-800", tip: "" },
+// `meaning`: the status's info icon (Status column), what it means and what in the data makes it (Orders::PartLedger).
+const KIND: Record<PartLedgerRow["kind"], { icon: string; label: string; row: string; tip: string; meaning: string }> = {
+  added: { icon: "✅", label: "Ordered by Deere", row: "hover:bg-neutral-50", tip: "Quantity added by Deere.",
+    meaning: "Deere ordered this quantity: a new order, or more quantity on an order. A manual order made in the app also shows here." },
+  sent_india: { icon: "🚚", label: "Sent from India to SASH Inc", row: "bg-violet-50/40 text-violet-900", tip: "Sent from India on a SASH India invoice.",
+    meaning: "SASH India sent this quantity to SASH Inc (USA). Deere has not got it yet, so the open quantity does not change." },
+  sent_deere: { icon: "📤", label: "Sent to Deere", row: "bg-indigo-50/50 text-indigo-900", tip: "Sent to Deere on a SASH Inc invoice.",
+    meaning: "SASH Inc sent this quantity to Deere on an invoice. It is taken off the open quantity." },
+  received: { icon: "📦", label: "Received by Deere", row: "bg-emerald-50/60 text-emerald-900", tip: "Received by Deere: already taken off at Sent to Deere.",
+    meaning: "Deere confirmed it received this quantity. This order was already handled at \"Sent to Deere\" (the SASH Inc invoice)." },
+  moved: { icon: "↔", label: "Moved by Deere", row: "bg-neutral-50/70 text-ink-muted", tip: "Moved by Deere to another ship date of the line: still ordered.",
+    meaning: "Deere only changed the ship date: the quantity moved to another date of the same order. Nothing was added or cancelled." },
+  removed: { icon: "❌", label: "Removed by Deere", row: "bg-red-50/60 text-red-800", tip: "",
+    meaning: "Deere cancelled this quantity: it is gone from Deere's file and was not sent, received or moved to another date." },
 };
 
 function LedgerRow({ r, columns, onView, onInvoice }: { r: PartLedgerRow; columns: LedgerColumn[]; onView: (file: ViewedFile) => void; onInvoice: (i: Invoice) => void }) {
@@ -220,7 +228,14 @@ function LedgerRow({ r, columns, onView, onInvoice }: { r: PartLedgerRow; column
     switch (key) {
       case "business": return <td key={key} className="px-3 py-2 text-ink-muted">{r.business.toUpperCase()}</td>;
       case "date": return <td key={key} className="whitespace-nowrap px-3 py-2">{formatDate(r.firm_date)}</td>;
-      case "step": return <td key={key} className="px-3 py-2"><RowDetail r={r} label={kind.label} /></td>;
+      case "step": return (
+        <td key={key} className="px-3 py-2">
+          <span className="flex items-start gap-1">
+            <span><RowDetail r={r} label={kind.label} /></span>
+            <InfoTip label={`What ${kind.label} means`}>{r.kind === "received" ? receivedMeaning(r) : kind.meaning}</InfoTip>
+          </span>
+        </td>
+      );
       case "ship_date": return <td key={key} className="whitespace-nowrap px-3 py-2" title={r.po_number ? `PO ${r.po_number}${r.po_line_number ? ` · line ${r.po_line_number}` : ""}` : "Several orders on this invoice"}>{formatDate(r.ship_date)}</td>;
       case "qty": return (
         <td key={key} className={`px-3 py-2 text-right tabular ${deere ? "font-semibold" : ""} ${added ? "text-ink" : ""}`}>
@@ -247,6 +262,16 @@ function LedgerRow({ r, columns, onView, onInvoice }: { r: PartLedgerRow; column
     }
   };
   return <tr className={kind.row}>{columns.map((c) => cell(c.key))}</tr>;
+}
+
+// The "i" of a Received by Deere row: where the quantity was already handled, by the SASH Inc invoice number and date.
+function receivedMeaning(r: PartLedgerRow) {
+  const refs = r.sent_refs ?? [];
+  if (refs.length === 0) return "Deere confirmed it received this quantity. No SASH Inc invoice covers it, so it is taken off here.";
+  const invoices = refs.map((s) => `invoice ${s.invoice}${s.date ? ` of ${formatDate(s.date)}` : ""}`).join(", ");
+  const left = Number(r.deducted ?? 0);
+  return `Deere confirmed it received this quantity. This order was already handled at "Sent to Deere" (${invoices}).${
+    left < 0 ? ` ${formatQty(String(-left))} had no SASH Inc invoice and is taken off here.` : ""}`;
 }
 
 // Received by Deere: taken off already at Sent to Deere, so no minus here, with the SASH Inc invoices it was taken off
