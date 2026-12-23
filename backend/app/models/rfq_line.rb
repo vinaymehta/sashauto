@@ -3,15 +3,24 @@
 # (not read from JDSN yet), "found" or "none". With no drawing an RFQ user can confirm the SOP's "no drawing" comment:
 # comment_status "queued" until the RFQ sync posts it in JDSN ("posted"), or "failed" with comment_error.
 # Working sheet (SOP Part D): SASH PN (Rfqs::SashNumbers), Deere shop link and image (Rfqs::ShopLookup), the online
-# price with where it came from, and SASH's own MOQ, Price and Tooling Cost.
+# price with where it came from (price_looked_up_at: the last Deere shop price lookup of the part, found or not), and
+# SASH's own MOQ, Price and Tooling Cost.
 class RfqLine < ApplicationRecord
   DRAWING_STATUSES = %w[unknown found none].freeze
   COMMENT_STATUSES = %w[queued posted failed].freeze
+  # SASH's decision on the part (client feedback 22 Dec 2026, point 6): quote it or NQ (no quote); nil = not decided yet.
+  # decision_auto: NQ set because the RFQ's due date passed with no decision (Rfqs::DecisionReminderJob).
+  DECISIONS = %w[quote nq].freeze
 
   belongs_to :rfq
   belongs_to :comment_requested_by, class_name: "User", optional: true
   belongs_to :price_entered_by, class_name: "User", optional: true
+  belongs_to :decision_by, class_name: "User", optional: true
+  belongs_to :sash_entered_by, class_name: "User", optional: true # who last typed MOQ / Price / Tooling Cost (sash_entered_at)
   has_many :drawings, class_name: "RfqDrawing", dependent: :destroy
+  # Point 11: each time the part went to a supplier (Send to suppliers). Point 12: the supplier SASH's Price is based on.
+  has_many :supplier_sends, class_name: "RfqSupplierSend", dependent: :delete_all
+  belongs_to :quoted_vendor, class_name: "Vendor", optional: true
   # The part's photo from the Deere shop (shop.deere.com), for the working sheet's Image column (Rfqs::ShopLookup).
   has_one_attached :shop_image
 
@@ -24,6 +33,7 @@ class RfqLine < ApplicationRecord
 
   validates :quote_number, presence: true
   validates :drawing_status, inclusion: { in: DRAWING_STATUSES }
+  validates :decision, inclusion: { in: DECISIONS }, allow_nil: true
   validates :comment_status, inclusion: { in: COMMENT_STATUSES }, allow_nil: true
   validates :price_source, inclusion: { in: PRICE_SOURCES.keys }, allow_nil: true
   validates :sash_pn_source, inclusion: { in: SASH_PN_SOURCES }, allow_nil: true
@@ -37,4 +47,5 @@ class RfqLine < ApplicationRecord
 
   scope :listed, -> { where(listed: true) }
   scope :without_drawing, -> { listed.where(drawing_status: "none") }
+  scope :undecided, -> { listed.where(decision: nil) }
 end

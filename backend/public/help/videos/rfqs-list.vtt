@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:06.569
+On RFQ s, Last synced shows when the RFQ lists were last downloaded from JDSN.
+
+00:00:07.020 --> 00:00:13.321
+Sync from JDSN downloads both lists, and reads the parts and drawings of the new RFQ s.
+
+00:00:13.321 --> 00:00:18.752
+If Deere sends an SMS code, a box opens here: type it, and click Send code.
+
+00:00:19.205 --> 00:00:23.621
+Click a box, like Due in 7 days, to see only those RFQ s.
+
+00:00:23.621 --> 00:00:25.713
+Clear shows them all again.
+
+00:00:26.164 --> 00:00:30.425
+Or search an RFQ number, a description, a part, or a category.
+
+00:00:31.003 --> 00:00:35.125
+The tabs split the RFQ s into open, past due and archived.
+
+00:00:35.125 --> 00:00:38.892
+Sync problems lists what went wrong in the last sync.
+
+00:00:39.343 --> 00:00:43.818
+In each row you can pick the part category, and set Quote submitted.
+
+00:00:43.818 --> 00:00:45.398
+Click an RFQ to open it.

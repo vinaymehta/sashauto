@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import type { Vendor } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
+import { useVendorTagLabels } from "@/components/rfqs/vendor-tags-field";
 
 const GST_TREATMENT_LABEL: Record<string, string> = {
   registered_regular: "Registered Business - Regular", registered_composition: "Registered Business - Composition",
@@ -15,6 +16,7 @@ const GST_TREATMENT_LABEL: Record<string, string> = {
 export function VendorDetails({ vendor }: { vendor: Vendor }) {
   const contact = [vendor.salutation, vendor.first_name, vendor.last_name].filter(Boolean).join(" ") || null;
   const emails = vendor.email ? vendor.email.split(/\s*[,;]\s*/).filter(Boolean) : [];
+  const tags = useVendorTagLabels(vendor.commodity_tags ?? [], vendor.process_tags ?? []);
 
   return (
     <div className="space-y-4">
@@ -45,6 +47,11 @@ export function VendorDetails({ vendor }: { vendor: Vendor }) {
       <Section title="Address">
         <Item label="Address">{vendor.address}</Item>
         <Item label="Jurisdictional Tax Officer">{vendor.tax_officer_address}</Item>
+      </Section>
+
+      <Section title="Supplier tags">
+        <Item label="Commodities">{tags.commodities}</Item>
+        <Item label="Processes">{tags.processes}</Item>
       </Section>
 
       <Section title="Remarks">

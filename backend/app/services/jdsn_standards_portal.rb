@@ -12,7 +12,8 @@
 #
 # Withdrawn, or not in the list: the SOP says stop and ask SASH, so nothing is downloaded and the status says why.
 #
-# The saved Deere session only (the same file as the order sync and the RFQ sync): this job NEVER types the password and
+# The saved JDSN session only (tmp/browser_sessions/jdsn.json, the RFQ sync's, inherited from JdsnRfqPortal#session_key;
+# never the order sync's), through the same USA VPN (RfqStandardsJob): this job NEVER types the password and
 # NEVER asks Deere for an SMS code. When Deere shows its sign-in or code page, the run stops with NeedsSignIn: a person
 # signs in to JDSN in their own browser and the saved session is refreshed from it.
 #
@@ -36,8 +37,9 @@ class JdsnStandardsPortal < JdsnRfqPortal
   CELLS = "./td | ./*[@role='cell' or @role='gridcell']".freeze
   SCROLLS = 40 # times the list box is scrolled looking for a row (each time by one box height)
 
-  def initialize
-    super
+  # Never asks for an SMS code (`otp` from JdsnRfqPortal.session is ignored): the saved session only.
+  def initialize(**)
+    super()
     @download_to = DOWNLOAD_DIR
   end
 
@@ -48,6 +50,7 @@ class JdsnStandardsPortal < JdsnRfqPortal
     sign_in_to_jdsn
     step("Engineering Standards") { click_text("Engineering Standards") }
     step("Standards by Prefix") { click_text("Standards by Prefix") }
+    @signed_in_at = Time.current
   end
 
   def fetch(code)
@@ -63,6 +66,11 @@ class JdsnStandardsPortal < JdsnRfqPortal
   end
 
   private
+
+  # The saved session only (see the class comment): Deere's sign-in page during a long run stops it too.
+  def sign_in_again
+    login
+  end
 
   # The saved session only (see the class comment).
   def login

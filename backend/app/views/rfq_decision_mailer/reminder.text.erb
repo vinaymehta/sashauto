@@ -1,0 +1,9 @@
+RFQs waiting for a Quote / NQ decision
+<%= @today.strftime("%-d %b %Y") %>
+
+These RFQs have parts with no Quote / NQ decision yet. Decide each part on the RFQs page. Parts still without a decision after the due date become NQ and the RFQ goes to the archive.
+<% @items.each do |item| %>
+RFQ <%= item[:rfq_number] %> (<%= item[:entity] %>) · waiting <%= item[:days_waiting] %> days · due <%= item[:due_date] ? item[:due_date].strftime("%-d %b %Y") : "not known" %>
+<%= item[:read] ? "#{item[:parts].size} of #{item[:total]} parts with no decision" : "Parts not read from JDSN yet" %><%= ": #{item[:parts].join(', ')}" if item[:parts].any? %>
+<% end %>
+Open the RFQs: <%= @url %>

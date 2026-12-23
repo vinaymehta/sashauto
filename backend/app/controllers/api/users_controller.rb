@@ -97,8 +97,8 @@ module Api
 
     private
 
-    # `permissions`: { section => "none" | "view" | "edit" }, `deere_sync_alerts`, `rfq_access` and `assistant_access`
-    # (Users → a user → Permissions).
+    # `permissions`: { section => "none" | "view" | "edit" }, `deere_sync_alerts`, `rfq_access`, `rfq_reminders` (the Quote
+    # / NQ reminder email) and `assistant_access` (Users → a user → Permissions).
     def user_params
       attrs = params.permit(:name, :email, :role).to_h.symbolize_keys
       attrs[:permissions] = params.require(:permissions).permit(*User::SECTIONS).to_h if params.key?(:permissions)
@@ -107,6 +107,7 @@ module Api
       # anyone else, even an admin, both are ignored. Deere RFQ data must not reach anyone the manager has not chosen.
       if current_user.manages_access?
         attrs[:rfq_access] = ActiveModel::Type::Boolean.new.cast(params[:rfq_access]) == true if params.key?(:rfq_access)
+        attrs[:rfq_reminders] = ActiveModel::Type::Boolean.new.cast(params[:rfq_reminders]) == true if params.key?(:rfq_reminders)
         attrs[:assistant_access] = ActiveModel::Type::Boolean.new.cast(params[:assistant_access]) == true if params.key?(:assistant_access)
       end
       attrs

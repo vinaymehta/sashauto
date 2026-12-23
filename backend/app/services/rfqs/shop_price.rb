@@ -3,7 +3,8 @@ module Rfqs
   # from the Deere shop (DeereShopPrices: zip 60191, first dealer, USD). Run by hand (RfqShopPriceJob).
   #
   # `all: false` (the default) is incremental — only parts without an online price yet, so a manual or earlier price is
-  # never touched. `all: true` re-prices every part and overwrites. A part the dealer does not stock is left blank.
+  # never touched. `all: true` re-prices every part and overwrites. A part the dealer does not stock is left blank. Every
+  # part the shop answered for gets price_looked_up_at (found or not); one that failed keeps its last time.
   #
   # The finder is the mockable seam: pass any object with `price_for(part_number)` to price without a browser (SOP-based
   # mock data in tests); left nil, it opens a real browser via DeereShopPrices.session.
@@ -13,11 +14,13 @@ module Rfqs
   class ShopPrice
     MAX_FAILURES_IN_A_ROW = 5
 
-    def self.call(lines, all: false, finder: nil)
-      new.call(lines, all:, finder:)
+    # `tick`: called before each part (the RFQ sync keeps its JDSN sign-in alive with it, JdsnRfqPortal#refresh_sign_in_if_due).
+    def self.call(lines, all: false, finder: nil, tick: nil)
+      new.call(lines, all:, finder:, tick:)
     end
 
-    def call(lines, all: false, finder: nil)
+    def call(lines, all: false, finder: nil, tick: nil)
+      @tick = tick
       targets = lines.select { |line| line.part_number.present? }
       targets = targets.reject { |line| line.online_price.present? } unless all
       return { found: 0, not_found: 0, failed: 0 } if targets.empty?
@@ -43,13 +46,15 @@ module Rfqs
       counts = { found: 0, not_found: 0, failed: 0 }
       failures = 0
       lines.each do |line|
+        @tick&.call
         result = finder.price_for(line.part_number)
         if result
           dealer = finder.respond_to?(:dealer) ? finder.dealer.to_s.squish.presence : nil
           line.update!(online_price: result[:price], price_currency: result[:currency], price_source: source,
-                       price_note: dealer && "Dealer: #{dealer}")
+                       price_note: dealer && "Dealer: #{dealer}", price_looked_up_at: Time.current)
           counts[:found] += 1
         else
+          line.update!(price_looked_up_at: Time.current) # looked up, no price: the working sheet shows when
           counts[:not_found] += 1
         end
         failures = 0

@@ -4,7 +4,7 @@
 # so every check passes through Deere's main sign-in (sso.johndeere.com) and keeps it in use. When Deere shows its
 # sign-in page the password is typed (JdsnRfqPortal#sign_in_on_sso_page / SecurePortal#login); it never asks for an SMS
 # code: when Deere wants one (JdsnRfqPortal::NeedsOtp) the session has expired, and the people who look after the Deere
-# sync are alerted once (PortalAlerts) to renew it with bin/jdsn_otp_session.
+# sync are alerted once (PortalAlerts): the next Sync from JDSN a person starts asks for the code on the RFQs page.
 #
 # It never stops for good: every run checks again, so a check that failed for another reason (the VPN, a slow page) or a
 # session that works again is picked up at the next run, and expired_at is cleared once a check passes. Skipped while
@@ -67,15 +67,34 @@ class JdsnKeepAliveJob < ApplicationJob
     failed(e)
   end
 
+  # A person typed Deere's SMS code in a sync (JdsnRfqPortal#verify_otp): the sign-in works again.
+  def self.renewed!
+    job = new
+    status = job.send(:read_status)
+    job.send(:write_status, status.except("expired_at", "last_error").merge("last_ok" => Time.current.iso8601, "renewed_at" => Time.current.iso8601))
+  end
+
+  # A long Deere run refreshed the sign-in in its own browser (JdsnRfqPortal#refresh_sign_in): a good check.
+  def self.checked!(from)
+    job = new
+    job.send(:write_status, job.send(:read_status).except("expired_at", "last_error").merge("last_ok" => Time.current.iso8601))
+    job.send(:log, "ok #{from}")
+  end
+
+  # When the saved sign-in expired (Deere wants an SMS code), or nil.
+  def self.expired_at
+    new.send(:read_status)["expired_at"]
+  end
+
   # Deere wants an SMS code: alerted once, when it first happens; later runs only log it.
   def expired
     status = read_status
-    return log("Deere still asks for an SMS code (since #{status['expired_at']}): waiting for bin/jdsn_otp_session") if status["expired_at"]
+    return log("Deere still asks for an SMS code (since #{status['expired_at']}): waiting for a Sync from JDSN") if status["expired_at"]
 
     write_status(status.merge("expired_at" => Time.current.iso8601))
     message = "The saved JDSN sign-in has expired: Deere asks for an SMS code after the password (last good check " \
-              "#{status['last_ok'] || 'never'}). No code was requested. The RFQ sync and the standards download stop " \
-              "until it is renewed with bin/jdsn_otp_session (one SMS)."
+              "#{status['last_ok'] || 'never'}). No code was requested. Open RFQs and click Sync from JDSN: Deere sends " \
+              "an SMS code and a box opens there to type it. The standards download waits until then."
     log(message)
     PortalAlerts.failed(error: message)
   end

@@ -16,6 +16,8 @@ module Api
       "part_category" => "rfqs.part_category", "updated_at" => "rfqs.updated_at"
     }.freeze
     DUE_SOON_DAYS = 7
+    # Quote submitted: the person who changed it may undo it for this long (client feedback 22 Dec 2026, point 7).
+    UNDO_MINUTES = 30
 
     def index
       scope = Rfq.all
@@ -25,6 +27,14 @@ module Api
       when "closed" then scope.where(open: false)
       when "all" then scope
       else scope.open
+      end
+      # Client feedback 22 Dec 2026, point 5: the list's tabs. Open = due today or later (or no due date yet), the default;
+      # Past due = due date passed, not archived yet; Archived (Rfq scopes, Rfqs::Decisions).
+      scope = case params[:view]
+      when "past_due" then scope.past_due(request_today)
+      when "archived" then scope.archived
+      when "all" then scope
+      else scope.current(request_today)
       end
       latest = RfqDump.latest_by_entity
       latest_ids = latest.values.map(&:id)
@@ -42,7 +52,7 @@ module Api
         scope = scope.where("rfqs.rfq_number ILIKE :t OR rfqs.description ILIKE :t OR rfqs.program ILIKE :t OR rfqs.part_category ILIKE :t " \
                             "OR array_to_string(rfqs.part_numbers, ' ') ILIKE :t", t: term)
       end
-      scope, sort, direction = apply_sort(scope.includes(:quote_submitted_by), SORTS, default: "due_date")
+      scope, sort, direction = apply_sort(scope.includes(:quote_submitted_by, :quote_submitted_changed_by), SORTS, default: "due_date")
       rfqs, meta = paginate(scope)
       @line_counts = line_counts(rfqs.map(&:id))
       render json: { data: rfqs.map { |r| rfq_json(r, latest_ids) }, meta: meta.merge(sort: sort, direction: direction, counts: counts(entity, latest_ids)),
@@ -179,7 +189,8 @@ module Api
 
     # PATCH /api/rfqs/:id/lines/:line_id: a part's working sheet columns. `commodity_letter` (blank: chosen from the
     # description again), `sash_pn` (typed by hand; blank: worked out again), the online price (`online_price`,
-    # `price_currency`, `price_source`, `price_note`) and SASH's `sash_moq`, `sash_price`, `sash_tooling_cost`.
+    # `price_currency`, `price_source`, `price_note`), SASH's `sash_moq`, `sash_price`, `sash_tooling_cost` and the
+    # `quoted_vendor_id` (point 12).
     def update_line
       rfq = Rfq.find(params[:id])
       line = rfq.lines.find(params[:line_id])
@@ -213,21 +224,31 @@ module Api
                                price_source: price ? source : nil, price_note: price ? params[:price_note].to_s.squish.first(500).presence : nil,
                                price_entered_by: price ? current_user : nil, price_entered_at: price ? Time.current : nil)
       end
-      %i[sash_moq sash_price sash_tooling_cost].each do |field|
+      if params.key?(:quoted_vendor_id) # point 12: the supplier the Price is based on (blank: not known)
+        vendor_id = params[:quoted_vendor_id].presence&.to_i
+        return render_error("No such vendor.", :unprocessable_content) if vendor_id && !Vendor.exists?(vendor_id)
+
+        line.quoted_vendor_id = vendor_id
+      end
+      { sash_moq: "MOQ", sash_price: "Price", sash_tooling_cost: "Tooling cost" }.each do |field, name|
         next unless params.key?(field)
 
         value = decimal_param(field)
-        return render_error("#{field.to_s.delete_prefix('sash_').humanize} must be a number of 0 or more.", :unprocessable_content) if value == :invalid
+        return render_error("#{name} must be a number of 0 or more.", :unprocessable_content) if value == :invalid
 
         line[field] = value
       end
+      # SASH's own columns: who typed them last and when.
+      line.assign_attributes(sash_entered_by: current_user, sash_entered_at: Time.current) if line.changed.intersect?(%w[sash_moq sash_price sash_tooling_cost])
       return render_error(line.errors.full_messages.to_sentence, :unprocessable_content) unless line.save
 
       changes = line.previous_changes.except("updated_at").keys
+      sash_values = line.previous_changes.slice("sash_moq", "sash_price", "sash_tooling_cost").transform_values { |pair| pair.map { |v| v&.to_s("F") } }
+      # A drawing already sanitised keeps its copy under the old SASH PN: the working sheet and the RFQ show a warning on
+      # it until someone presses Sanitise again (the Supplier pack and Send to suppliers refuse it meanwhile).
       Rfqs::SashNumbers.call([ line ])
-      resanitise(line.reload) if line.sash_pn != number_was
       audit("rfq.line_updated", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number, changes: changes,
-                                sash_pn: [ number_was, line.sash_pn ])
+                                sash_pn: [ number_was, line.sash_pn ], **sash_values.symbolize_keys)
       render json: { data: line_json(line.reload) }
     end
 
@@ -316,15 +337,47 @@ module Api
     def update
       rfq = Rfq.find(params[:id])
       rfq.part_category = params[:part_category].to_s.squish.presence if params.key?(:part_category)
-      if params.key?(:quote_submitted)
-        submitted = ActiveModel::Type::Boolean.new.cast(params[:quote_submitted]) == true
-        rfq.assign_attributes(quote_submitted: submitted, quote_submitted_at: submitted ? Time.current : nil,
-                              quote_submitted_by: submitted ? current_user : nil)
-      end
+      change_quote_submitted(rfq, ActiveModel::Type::Boolean.new.cast(params[:quote_submitted]) == true) if params.key?(:quote_submitted)
       return render_error(rfq.errors.full_messages.to_sentence, :unprocessable_content) unless rfq.save
 
       audit("rfq.updated", subject: rfq, rfq_number: rfq.rfq_number, changes: rfq.previous_changes.slice("part_category", "quote_submitted"))
       render json: { data: rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)) }
+    end
+
+    # POST /api/rfqs/:id/undo_quote_submitted: takes back the last Quote submitted change (client feedback 22 Dec 2026,
+    # point 7), for the person who made it within UNDO_MINUTES: the value comes back with its submitted by / at and changed
+    # by / at as they were. Audited like the change.
+    def undo_quote_submitted
+      rfq = Rfq.find(params[:id])
+      return render_error("Nothing to undo: only your own change of the last #{UNDO_MINUTES} minutes can be undone.", :unprocessable_content) unless quote_undo?(rfq)
+
+      was = rfq.quote_submitted
+      before = rfq.quote_submitted_undo
+      rfq.update!(quote_submitted: before["quote_submitted"] == true, quote_submitted_at: before["quote_submitted_at"],
+                  quote_submitted_by_id: before["quote_submitted_by_id"], quote_submitted_changed_at: before["quote_submitted_changed_at"],
+                  quote_submitted_changed_by_id: before["quote_submitted_changed_by_id"], quote_submitted_undo: nil)
+      audit("rfq.quote_submitted_undone", subject: rfq, rfq_number: rfq.rfq_number, quote_submitted: [ was, rfq.quote_submitted ])
+      render json: { data: rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)) }
+    end
+
+    # POST /api/rfqs/:id/decisions { line_ids, decision }: Quote or NQ for these parts (client feedback 22 Dec 2026, point
+    # 6): "quote", "nq", or blank to clear. Who and when are kept on each part and the change is audited. An RFQ past its
+    # due date with every part decided goes to the archive (Rfqs::Decisions).
+    def decisions
+      rfq = Rfq.find(params[:id])
+      decision = params[:decision].presence
+      return render_error("Choose Quote or NQ.", :unprocessable_content) if decision && !RfqLine::DECISIONS.include?(decision)
+
+      lines = rfq.lines.listed.where(id: Array(params[:line_ids]).map(&:to_i).uniq.first(500)).order(:quote_number).to_a
+      return render_error("None of these parts is on this RFQ.", :unprocessable_content) if lines.empty?
+
+      changed = Rfqs::Decisions.set(lines, decision, user: current_user)
+      if changed.any?
+        audit("rfq.part_decision", subject: rfq, rfq_number: rfq.rfq_number, decision: decision,
+                                   parts: changed.map { |line, was| { quote_number: line.quote_number, part_number: line.part_number, was: was } })
+      end
+      audit("rfq.archived", subject: rfq, rfq_number: rfq.rfq_number, due_date: rfq.due_date) if Rfqs::Decisions.archive_if_done(rfq, today: request_today)
+      render json: { data: detail_json(rfq.reload) }
     end
 
     # POST /api/rfqs/import { file, entity }: an RFQ dump downloaded from JDSN by hand.
@@ -430,32 +483,23 @@ module Api
       { open: base.count, new: base.where(new_in_dump_id: latest_ids).count, due_changed: base.where(due_changed_in_dump_id: latest_ids).count,
         due_soon: base.where(quote_submitted: false, due_date: request_today..(request_today + DUE_SOON_DAYS)).count,
         not_submitted: base.where(quote_submitted: false).count, closed: (entity ? Rfq.where(entity: entity) : Rfq).where(open: false).count,
-        no_drawing: base.where(id: RfqLine.without_drawing.select(:rfq_id)).count, no_details: base.where(details_synced_at: nil).count }
+        no_drawing: base.where(id: RfqLine.without_drawing.select(:rfq_id)).count, no_details: base.where(details_synced_at: nil).count,
+        **view_counts(base) }
     end
 
-    # { rfq id => { lines:, without_drawing:, requested: } } of the listed quote lines.
+    # The list's tabs (point 5): Open (due today or later), Past due and Archived, of the open RFQs.
+    def view_counts(base)
+      { current: base.current(request_today).count, past_due: base.past_due(request_today).count, archived: base.archived.count }
+    end
+
+    # { rfq id => { lines:, without_drawing:, requested:, quote:, nq: } } of the listed quote lines (quote / nq: parts
+    # decided Quote / NQ, point 6).
     def line_counts(ids)
       RfqLine.listed.where(rfq_id: ids).group(:rfq_id)
              .pluck(:rfq_id, Arel.sql("count(*)"), Arel.sql("count(*) FILTER (WHERE drawing_status = 'none')"),
-                    Arel.sql("count(*) FILTER (WHERE comment_status IN ('queued', 'posted'))"))
-             .to_h { |id, lines, none, requested| [ id, { lines: lines, without_drawing: none, requested: requested } ] }
-    end
-
-    # The part's SASH PN changed (a letter or number chosen on the sheet): a sanitised drawing made under the old number
-    # carries it in its name and title block, so it is taken back and sanitised again with the new one (a failure leaves
-    # it not sanitised, with the reasons, as the automatic run does).
-    def resanitise(line)
-      line.drawings.where.not(sanitised_filename: nil).find_each do |drawing|
-        drawing.sanitised_file.purge if drawing.sanitised_file.attached?
-        drawing.update!(sanitise_status: "none", sanitised_filename: nil, sanitised_at: nil)
-        next if line.sash_pn.blank?
-
-        begin
-          Rfqs::SanitiseDrawing.call(drawing, by: current_user)
-        rescue StandardError => e
-          Rails.logger.warn("RFQ drawing #{drawing.id} not sanitised again: #{e.message}")
-        end
-      end
+                    Arel.sql("count(*) FILTER (WHERE comment_status IN ('queued', 'posted'))"),
+                    Arel.sql("count(*) FILTER (WHERE decision = 'quote')"), Arel.sql("count(*) FILTER (WHERE decision = 'nq')"))
+             .to_h { |id, lines, none, requested, quote, nq| [ id, { lines: lines, without_drawing: none, requested: requested, quote: quote, nq: nq } ] }
     end
 
     # Why a SASH PN typed by hand cannot be used, or nil: it must not show the Deere part number (suppliers would see it).
@@ -478,7 +522,7 @@ module Api
     end
 
     def line_json(l)
-      { id: l.id, quote_number: l.quote_number, part_number: l.part_number, revision: l.revision, description: l.description, unit: l.unit,
+      { id: l.id, **decision_json(l), quote_number: l.quote_number, part_number: l.part_number, revision: l.revision, description: l.description, unit: l.unit,
         eau: l.eau && Serializers.qty(l.eau), usage: l.usage, moq: l.moq && Serializers.qty(l.moq), first_use_date: l.first_use_date, buyer: l.buyer,
         request_purpose: l.request_purpose, parts_usage_type: l.parts_usage_type, drawing_status: l.drawing_status, drawing_checked_at: l.drawing_checked_at,
         comment_status: l.comment_status, comment_requested_by: l.comment_requested_by&.name, comment_requested_at: l.comment_requested_at,
@@ -490,9 +534,19 @@ module Api
         commodity_letter: l.commodity_letter, commodity_manual: l.commodity_manual, sash_pn: l.sash_pn, sash_pn_source: l.sash_pn_source,
         sash_pn_note: l.sash_pn_note, shop_url: l.shop_url, shop_description: l.shop_description, shop_checked_at: l.shop_checked_at,
         has_image: l.shop_image.attached?, online_price: Serializers.qty(l.online_price), price_currency: l.price_currency, price_source: l.price_source,
-        price_note: l.price_note, price_entered_by: l.price_entered_by&.name, price_entered_at: l.price_entered_at,
+        price_note: l.price_note, price_entered_by: l.price_entered_by&.name, price_entered_at: l.price_entered_at, price_looked_up_at: l.price_looked_up_at,
         value: Serializers.qty(l.value&.round(2)), sash_moq: Serializers.qty(l.sash_moq), **sash_price_json(l),
-        sash_tooling_cost: Serializers.qty(l.sash_tooling_cost) }
+        sash_tooling_cost: Serializers.qty(l.sash_tooling_cost), sash_entered_by: l.sash_entered_by&.name, sash_entered_at: l.sash_entered_at,
+        **supplier_json(l) }
+    end
+
+    # Points 11 and 12: the quoted supplier (picked next to Price), the suppliers the part was sent to (latest first) and
+    # our last quote of the exact same Deere PN on another RFQ (Rfqs::LastQuotes).
+    def supplier_json(line)
+      last = (@last_quotes ||= Rfqs::LastQuotes.call([ line ]))[line.id]
+      { quoted_vendor_id: line.quoted_vendor_id, quoted_vendor_name: line.quoted_vendor&.name,
+        supplier_sends: line.supplier_sends.sort_by(&:sent_at).reverse.map { |s| { vendor_id: s.vendor_id, vendor_name: s.vendor.name, sent_at: s.sent_at, sent_by: s.sent_by&.name } },
+        last_quote: last && last.merge(price: Serializers.qty(last[:price])) }
     end
 
     # SASH's Price: as typed in, else from the part's latest invoice or the Product table (Rfqs::SashPrice), with where it
@@ -506,10 +560,11 @@ module Api
     end
 
     def detail_json(rfq)
-      lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
+      lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, :decision_by, :sash_entered_by, :quoted_vendor, { supplier_sends: %i[vendor sent_by] }, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
                  .order(:quote_number)
       @line_counts = line_counts([ rfq.id ])
       @sash_prices = Rfqs::SashPrice.call(lines.map(&:part_number))
+      @last_quotes = Rfqs::LastQuotes.call(lines.to_a)
       rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)).merge(
         line_items_file: rfq.line_items_file.attached? ? rfq.line_items_file.filename.to_s : nil,
         comment_text: JdsnRfqPortal::NO_DRAWING_COMMENT, price_sources: RfqLine::PRICE_SOURCES,
@@ -517,12 +572,48 @@ module Api
       )
     end
 
+    # Quote / NQ of a part (point 6): who chose it and when; auto = made NQ because the due date passed undecided.
+    def decision_json(line)
+      { decision: line.decision, decision_by: line.decision_by&.name, decision_at: line.decision_at, decision_auto: line.decision_auto }
+    end
+
+    # Quote submitted (point 7): who last changed it (to Y or N) and when, and whether this user may undo it now.
+    def quote_change_json(rfq)
+      { quote_submitted_changed_at: rfq.quote_submitted_changed_at, quote_submitted_changed_by: rfq.quote_submitted_changed_by&.name,
+        quote_submitted_can_undo: quote_undo?(rfq) }
+    end
+
+    # Points 5 and 6: archived (and when), the day the RFQ arrived (first seen in a dump; reminders count from it) and the
+    # day the last Quote / NQ reminder went.
+    def archive_json(rfq)
+      { archived_at: rfq.archived_at, arrived_on: rfq.arrived_on, decision_reminded_on: rfq.decision_reminded_on }
+    end
+
+    # Point 7: a Quote submitted change keeps who and when, and the value before it for Undo (#undo_quote_submitted).
+    # Submitted by / at stay those of the Y: who said the quote went to Deere. Setting the value it already has changes
+    # nothing.
+    def change_quote_submitted(rfq, submitted)
+      return if submitted == rfq.quote_submitted
+
+      now = Time.current
+      before = rfq.slice(:quote_submitted, :quote_submitted_at, :quote_submitted_by_id, :quote_submitted_changed_at, :quote_submitted_changed_by_id)
+      rfq.assign_attributes(quote_submitted_undo: before.transform_values { |v| v.respond_to?(:iso8601) ? v.iso8601(6) : v },
+                            quote_submitted: submitted, quote_submitted_at: submitted ? now : nil, quote_submitted_by: submitted ? current_user : nil,
+                            quote_submitted_changed_at: now, quote_submitted_changed_by: current_user)
+    end
+
+    # The current user made the last Quote submitted change, less than UNDO_MINUTES ago, and it was not undone yet.
+    def quote_undo?(rfq)
+      rfq.quote_submitted_undo.present? && rfq.quote_submitted_changed_by_id == current_user&.id &&
+        rfq.quote_submitted_changed_at.present? && rfq.quote_submitted_changed_at > UNDO_MINUTES.minutes.ago
+    end
+
     def rfq_json(rfq, latest_ids)
       { id: rfq.id, entity: rfq.entity, entity_label: Rfq.entity_label(rfq.entity), rfq_number: rfq.rfq_number, description: rfq.description,
         program: rfq.program, part_numbers: rfq.part_numbers, parts_cut_short: Rfqs::DumpImport.parts_cut_short?(rfq.row_data), units: rfq.units, rfq_type: rfq.rfq_type, request_purpose: rfq.request_purpose,
         quote_status: rfq.quote_status, due_date: rfq.due_date, previous_due_date: rfq.previous_due_date, due_date_changed_at: rfq.due_date_changed_at,
         part_category: rfq.part_category, quote_submitted: rfq.quote_submitted, quote_submitted_at: rfq.quote_submitted_at,
-        quote_submitted_by: rfq.quote_submitted_by&.name, open: rfq.open, closed_at: rfq.closed_at,
+        quote_submitted_by: rfq.quote_submitted_by&.name, **quote_change_json(rfq), **archive_json(rfq), open: rfq.open, closed_at: rfq.closed_at,
         new: rfq.open && latest_ids.include?(rfq.new_in_dump_id), due_changed: rfq.open && latest_ids.include?(rfq.due_changed_in_dump_id),
         first_seen_at: rfq.created_at, row_data: rfq.row_data, details_synced_at: rfq.details_synced_at, details_error: rfq.details_error, no_quote: rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE),
         line_counts: @line_counts&.[](rfq.id) || { lines: 0, without_drawing: 0, requested: 0 } }
@@ -535,7 +626,9 @@ module Api
 
     def sync_json
       status = RfqSync.status
-      status.merge("running" => status["state"] == "running" && PortalSync.running?, "otp" => OtpHandoff.request(SecurePortal::OTP_KEY)&.except("label"))
+      status.merge("running" => status["state"] == "running" && PortalSync.running?, "otp" => OtpHandoff.request(SecurePortal::OTP_KEY)&.except("label"),
+                   "not_read" => RfqSync.not_read(status), "last_synced" => RfqSync.last_synced,
+                   "session_expired_at" => JdsnKeepAliveJob.expired_at)
     end
   end
 end

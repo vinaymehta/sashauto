@@ -37,6 +37,18 @@ module PortalSync
     REDIS_POOL.with { |r| r.expire(LOCK_KEY, LOCK_TTL) if r.get(LOCK_KEY) == token }
   end
 
+  # For a run that may hold the lock longer than LOCK_TTL (the RFQ sync: up to 2 hours of RFQs, then the prices; the
+  # standards; the order sync): a thread renewing the lock every 10 minutes, so no other Deere run (the keep-alive
+  # cron) starts in the middle of it. Kill it when the run ends: `keeper = PortalSync.keeper(token) … ensure keeper.kill`.
+  def self.keeper(token)
+    Thread.new do
+      loop do
+        sleep 10.minutes
+        refresh(token)
+      end
+    end
+  end
+
   def write(attrs)
     REDIS_POOL.with { |r| r.set(STATUS_KEY, attrs.to_json) }
   end

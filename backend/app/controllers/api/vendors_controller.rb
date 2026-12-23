@@ -6,6 +6,8 @@ module Api
     DETAILS = %i[code vendor_type salutation first_name last_name company_name email phone mobile language address gst
                  gst_treatment place_of_supply pan tax_preference currency payment_terms lead_days gst_rate tax_officer_address
                  portal_enabled remarks].freeze
+    # Supplier tags (point 11): RFQ commodity letters and free process words.
+    TAGS = { commodity_tags: [], process_tags: [] }.freeze
 
     SORTS = {
       "name" => "vendors.name", "product_count" => "product_count", "available_count" => "available_count",
@@ -57,7 +59,7 @@ module Api
     end
 
     def create
-      vendor = Vendor.new(name: params.require(:name), **params.permit(*DETAILS).to_h.symbolize_keys)
+      vendor = Vendor.new(name: params.require(:name), **params.permit(*DETAILS, **TAGS).to_h.symbolize_keys)
       if vendor.save
         audit("vendor.created", subject: vendor, name: vendor.name)
         render json: { data: Serializers.vendor(vendor, product_count: 0) }, status: :created
@@ -71,15 +73,23 @@ module Api
     def update
       vendor = Vendor.find(params[:id])
       before = vendor.name
-      attrs = { name: params.require(:name), **params.permit(*DETAILS).to_h.symbolize_keys }
+      attrs = { name: params.require(:name), **params.permit(*DETAILS, **TAGS).to_h.symbolize_keys }
       if vendor.update(attrs)
-        audit("vendor.updated", subject: vendor, name_before: before, name_after: vendor.name, email: vendor.email)
+        audit("vendor.updated", subject: vendor, name_before: before, name_after: vendor.name, email: vendor.email,
+                                **vendor.previous_changes.slice("commodity_tags", "process_tags").symbolize_keys)
         render json: { data: Serializers.vendor(vendor) }
       else
         render_validation_errors(vendor)
       end
     rescue ActiveRecord::RecordNotUnique
       render_error "A vendor with this name already exists.", :unprocessable_content
+    end
+
+    # GET /api/vendors/tags: the supplier tags to choose from (point 11): the RFQ commodity letters with their names, and
+    # the process tags vendors have already.
+    def tags
+      render json: { data: { commodities: RfqCommodity.order(:letter).map { |c| { letter: c.letter, name: c.name } },
+                             processes: Vendor.pluck(Arel.sql("DISTINCT unnest(process_tags)")).sort_by(&:downcase) } }
     end
 
     def import

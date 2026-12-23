@@ -15,6 +15,16 @@ class Vendor < ApplicationRecord
   has_many :vendor_products, dependent: :delete_all
   has_many :products, through: :vendor_products
   has_many :vendor_orders, dependent: :restrict_with_error
+  has_many :rfq_supplier_sends, dependent: :restrict_with_error
+
+  # Supplier tags (client feedback 22 Dec 2026, point 11; Rfqs::SupplierSuggestions): commodity tags are RFQ commodity
+  # letters (RfqCommodity, e.g. H = Hardware), process tags free words (Machining, Casting, …).
+  MAX_PROCESS_TAGS = 20
+  before_validation do
+    self.commodity_tags = Array(commodity_tags).map { |t| t.to_s.strip.upcase }.reject(&:empty?).uniq.sort
+    self.process_tags = Array(process_tags).map { |t| t.to_s.squish }.reject(&:empty?).uniq(&:downcase)
+  end
+  validate :supplier_tags_valid, if: -> { commodity_tags_changed? || process_tags_changed? }
 
   normalizes :name, with: ->(value) { value.to_s.squish }
   normalizes :email, with: ->(value) { value.to_s.strip.downcase.presence }
@@ -42,6 +52,11 @@ class Vendor < ApplicationRecord
   validates :lead_days, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
   validates :gst_rate, numericality: { greater_than_or_equal_to: 0 }, allow_nil: true
 
+  # The addresses of `email` (one or several, separated by commas or semicolons).
+  def email_list
+    email.to_s.split(/\s*[,;]\s*/).map(&:strip).reject(&:empty?)
+  end
+
   # Primary contact, e.g. "Mr. Amarjit Singh".
   def contact_name
     [ salutation, first_name, last_name ].compact.join(" ").presence
@@ -50,5 +65,14 @@ class Vendor < ApplicationRecord
   # Supplies at the concessional GST rate of 0.1%, so its POs come with an Intimation Letter.
   def intimation_letter?
     gst_rate.present? && gst_rate.to_d == LETTER_GST_RATE
+  end
+
+  private
+
+  def supplier_tags_valid
+    unknown = commodity_tags - RfqCommodity.where(letter: commodity_tags).pluck(:letter)
+    errors.add(:commodity_tags, "has no commodity letter #{unknown.join(', ')}") if unknown.any?
+    errors.add(:process_tags, "can be at most #{MAX_PROCESS_TAGS}") if process_tags.size > MAX_PROCESS_TAGS
+    errors.add(:process_tags, "are each at most 40 characters") if process_tags.any? { |t| t.length > 40 }
   end
 end

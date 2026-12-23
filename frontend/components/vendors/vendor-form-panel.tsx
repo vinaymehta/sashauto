@@ -9,6 +9,7 @@ import { Button } from "../ui/button";
 import { Field, Input, Select, Textarea } from "../ui/field";
 import { Sheet } from "../ui/sheet";
 import { Tabs } from "../ui/tabs";
+import { VendorTagsField } from "../rfqs/vendor-tags-field";
 
 const SALUTATIONS = ["Mr.", "Mrs.", "Ms.", "Miss", "Dr."];
 const LANGUAGES = ["English", "Hindi", "Punjabi", "Gujarati", "Marathi", "Tamil", "Chinese", "Spanish"];
@@ -31,7 +32,7 @@ const STATES = [
 ];
 const PAYMENT_TERMS = ["Due on Receipt", "60 days from date of Dispatch", "90 days from date of Dispatch", "Advance 100 % against Proforma Dispatch"];
 
-type Tab = "other" | "address" | "remarks";
+type Tab = "other" | "address" | "remarks" | "tags";
 
 // Every editable field, as text for the inputs (blank = not set).
 type Form = {
@@ -39,6 +40,7 @@ type Form = {
   company_name: string; email: string; phone: string; mobile: string; language: string; address: string; gst: string;
   gst_treatment: string; place_of_supply: string; pan: string; tax_preference: "taxable" | "tax_exempt"; currency: Currency;
   payment_terms: string; lead_days: string; gst_rate: string; tax_officer_address: string; portal_enabled: boolean; remarks: string;
+  commodity_tags: string[]; process_tags: string[]; // supplier tags (RFQ point 11)
 };
 
 function formOf(vendor?: Vendor): Form {
@@ -51,6 +53,7 @@ function formOf(vendor?: Vendor): Form {
     tax_preference: vendor?.tax_preference ?? "taxable", currency: vendor?.currency ?? "INR", payment_terms: vendor?.payment_terms ?? "",
     lead_days: vendor?.lead_days?.toString() ?? "", gst_rate: vendor?.gst_rate ?? "", tax_officer_address: vendor?.tax_officer_address ?? "",
     portal_enabled: vendor?.portal_enabled ?? false, remarks: vendor?.remarks ?? "",
+    commodity_tags: vendor?.commodity_tags ?? [], process_tags: vendor?.process_tags ?? [],
   };
 }
 
@@ -190,7 +193,8 @@ export function VendorFormPanel({ vendor, onClose, onSaved }: { vendor?: Vendor;
         </div>
 
         <div className="border-b border-line pt-2">
-          <Tabs<Tab> tabs={[{ key: "other", label: "Other Details" }, { key: "address", label: "Address" }, { key: "remarks", label: "Remarks" }]}
+          <Tabs<Tab> tabs={[{ key: "other", label: "Other Details" }, { key: "address", label: "Address" }, { key: "remarks", label: "Remarks" },
+                             { key: "tags", label: "Supplier Tags" }]}
                      active={tab} onChange={setTab} />
         </div>
 
@@ -284,6 +288,13 @@ export function VendorFormPanel({ vendor, onClose, onSaved }: { vendor?: Vendor;
           <Field label="Remarks" htmlFor="vendor-remarks" optional>
             <Textarea id="vendor-remarks" maxLength={2000} rows={5} className="w-full" {...text("remarks")} />
           </Field>
+        )}
+        {tab === "tags" && (
+          <VendorTagsField commodity={form.commodity_tags} process={form.process_tags}
+                           onChange={(tags) => setForm((f) => ({ ...f, ...tags }))} />
+        )}
+        {(errors.commodity_tags || errors.process_tags) && (
+          <p className="text-sm font-medium text-dec">Supplier tags: {[errors.commodity_tags, errors.process_tags].filter(Boolean).join("; ")}</p>
         )}
         <button type="submit" hidden />
       </form>

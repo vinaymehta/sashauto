@@ -1,0 +1,25 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:06.167
+The working sheet has one row per part, with the Deere PN and the SASH PN side by side.
+
+00:00:06.167 --> 00:00:07.516
+It is internal only.
+
+00:00:07.969 --> 00:00:11.034
+A part with no SASH PN shows Choose letter in red.
+
+00:00:11.034 --> 00:00:14.651
+Click it, pick the commodity letter, and click Save letter.
+
+00:00:16.611 --> 00:00:20.918
+Look up finds each part's photo, link and online price on the Deere shop.
+
+00:00:21.370 --> 00:00:24.352
+Type SASH's MOQ, price, and tooling cost.
+
+00:00:24.352 --> 00:00:26.752
+Each box saves when you leave it.
+
+00:00:27.204 --> 00:00:32.986
+Download gives the working sheet as Excel, the Supplier pack, and the internal RFQ pack.

@@ -32,17 +32,22 @@ class RfqStandardsJob < ApplicationJob
     token = SecureRandom.hex(8)
     return log("another Deere sync is running: try again in a few minutes") unless PortalSync.lock(token)
 
+    keeper = PortalSync.keeper(token) # many standards can take longer than the lock's hour
     begin
       # Through the USA New York VPN, as the RFQ sync (RfqSyncJob::VPN_CONFIG).
       VpnSplitRouter.with_vpn(config: RfqSyncJob::VPN_CONFIG) do
         JdsnStandardsPortal.session do |portal|
-          standards.each { |standard| fetch(portal, standard) }
+          standards.each do |standard|
+            portal.refresh_sign_in_if_due # the keep-alive cron skips while this run holds the lock
+            fetch(portal, standard)
+          end
         end
       end
       drop_ocr_misreads
     rescue JdsnStandardsPortal::NeedsSignIn => e
       log(e.message)
     ensure
+      keeper.kill
       PortalSync.unlock(token)
     end
   end

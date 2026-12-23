@@ -1,0 +1,37 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:02.273
+Click an RFQ to open its panel.
+
+00:00:02.273 --> 00:00:08.572
+The top shows the due date, and how many parts have a SASH PN, a sanitised drawing, and a decision.
+
+00:00:09.025 --> 00:00:12.314
+On the Parts tab, click Quote or NQ for each part.
+
+00:00:12.314 --> 00:00:15.602
+Quote all and NQ all decide every part still open.
+
+00:00:16.054 --> 00:00:19.158
+The Drawing column shows where each drawing stands.
+
+00:00:19.158 --> 00:00:21.227
+Click it to open the Drawings tab.
+
+00:00:21.677 --> 00:00:29.479
+Each drawing shows if it is sanitised, with its JD standards, and the buttons View sanitised, Original, and Sanitise again.
+
+00:00:29.930 --> 00:00:32.299
+A part with no drawing can be ticked.
+
+00:00:32.299 --> 00:00:36.333
+Request drawing then asks Deere for it, only after you confirm.
+
+00:00:36.784 --> 00:00:42.670
+RFQ details shows the RFQ's facts, its part category, and Quote submitted.
+
+00:00:43.122 --> 00:00:50.088
+At the bottom, Download holds the Supplier pack, the only file for a supplier, and the internal RFQ pack.
+
+00:00:51.364 --> 00:00:55.311
+Read again from JDSN reads the parts and drawings once more.

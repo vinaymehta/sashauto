@@ -27,8 +27,10 @@ module Rfqs
 
     SANITISED = %w[ready approved].freeze
 
-    def initialize(rfq)
+    # line_ids: only these parts (Send to suppliers, point 11: the parts going to one supplier); nil = every listed part.
+    def initialize(rfq, line_ids: nil)
       @rfq = rfq
+      @line_ids = line_ids
     end
 
     def filename
@@ -90,7 +92,11 @@ module Rfqs
     private
 
     def lines
-      @lines ||= @rfq.lines.listed.order(:quote_number).includes(drawings: { sanitised_file_attachment: :blob }).to_a
+      @lines ||= begin
+        scope = @rfq.lines.listed
+        scope = scope.where(id: @line_ids) if @line_ids
+        scope.order(:quote_number).includes(drawings: { sanitised_file_attachment: :blob }).to_a
+      end
     end
 
     def sanitised?(drawing)

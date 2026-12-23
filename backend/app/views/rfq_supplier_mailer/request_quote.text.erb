@@ -1,0 +1,14 @@
+Request for quotation
+<%= @company %> · <%= @sends.first.sent_at.to_date.strftime("%-d %b %Y") %>
+
+Dear <%= @vendor.contact_name || @vendor.name %>,
+
+Please quote for the parts below. The drawing of each part is attached, named by our part number.
+<% @sends.each do |send| %>
+<%= send.sash_pn %> · <%= send.category || "—" %> · annual quantity <%= send.eau ? format_qty(send.eau) : "—" %> · drawings: <%= send.file_names.join(", ") %>
+<% end %>
+For each part, please reply with the unit price (and currency), MOQ, tooling cost if any, and lead time.
+
+Regards,
+<%= @sender&.name || @company %>
+<%= @company %>

@@ -37,12 +37,16 @@ class RfqSyncJob < ApplicationJob
     error = nil
     failure = nil
     finished = false
+    # The run can hold the lock past its hour (up to DETAILS_BUDGET of RFQs, then the prices): renewed while it goes.
+    keeper = PortalSync.keeper(token)
     begin
       with_vpn do
-        JdsnRfqPortal.session do |portal|
+        # Started by a person (Sync from JDSN, Read again from JDSN): Deere's SMS code, when it asks, is typed in the
+        # RFQs page's OTP box. The daily run never asks for one.
+        JdsnRfqPortal.session(otp: trigger == "manual") do |portal|
           dumps(portal) unless only
           details(portal, only)
-          prices
+          prices(portal)
         end
       end
       finished = true
@@ -54,6 +58,7 @@ class RfqSyncJob < ApplicationJob
     ensure
       error ||= "Stopped before it finished." unless finished # Sidekiq shutting down
       RfqSync.write(@run.merge(state: error ? "failed" : "done", finished_at: Time.current, results: @results, details: @details, error: error))
+      keeper.kill
       PortalSync.unlock(token)
     end
     raise failure if failure
@@ -102,6 +107,7 @@ class RfqSyncJob < ApplicationJob
         next
       end
       progress("Reading RFQ #{rfq.rfq_number} (#{i + 1} of #{targets.size})")
+      portal.refresh_sign_in_if_due # the keep-alive cron skips while this run holds the lock
       read_rfq(portal, rfq)
     end
     post_comments(portal)
@@ -116,12 +122,16 @@ class RfqSyncJob < ApplicationJob
     rfqs.each_with_index do |rfq, i|
       progress("Posting the no-drawing comments on RFQ #{rfq.rfq_number} (#{i + 1} of #{rfqs.size})")
       @details.reject! { |d| d[:rfq_number] == rfq.rfq_number && d[:entity] == rfq.entity }
+      portal.refresh_sign_in_if_due
       read_rfq(portal, rfq)
     end
   end
 
+  # Saves on the RFQ when it was tried (details_tried_at) and, when it could not be read, why (details_error): the Sync
+  # problems tab lists every open RFQ not read yet with both (RfqSync.not_read), not only this run's.
   def read_rfq(portal, rfq)
     queued = rfq.lines.where(comment_status: "queued").pluck(:quote_number)
+    rfq.update_columns(details_tried_at: Time.current)
     Rfqs::DetailsImport.call(rfq, portal.fetch_rfq(rfq.entity, rfq.rfq_number, comment_on: queued))
     lines = rfq.lines.listed
     @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "read", lines: lines.count,
@@ -129,7 +139,7 @@ class RfqSyncJob < ApplicationJob
                   comments_posted: rfq.lines.where(quote_number: queued, comment_status: "posted").count, message: rfq.details_error }
   rescue StandardError => e
     message = e.message.lines.first&.strip
-    rfq.update_columns(details_error: message.to_s.first(2000), updated_at: Time.current)
+    rfq.update_columns(details_error: message.to_s.presence&.first(2000) || e.class.name, updated_at: Time.current)
     @details << { rfq_number: rfq.rfq_number, entity: rfq.entity, status: "failed", message: message }
     Rails.logger.warn("[jdsn_rfq] RFQ #{rfq.rfq_number}: #{e.class}: #{message}")
   end
@@ -139,10 +149,11 @@ class RfqSyncJob < ApplicationJob
     with_comments = Rfq.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
     return (with_comments + Rfq.where(id: only).order(:due_date).to_a).uniq if only
 
-    # An RFQ whose Bulk Quote page had no quote line (JdsnRfqPortal::EmptyGrid) is tried once a day only.
+    # Every open RFQ not read yet, past due or not, and also one whose Bulk Quote page had no quote line last time
+    # (JdsnRfqPortal::EmptyGrid; it used to wait a day): the sync runs only by hand, so each run tries them all again.
     never = Rfq.open.where(details_synced_at: nil).order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
-    never.reject! { |rfq| rfq.details_error.to_s.include?("no quote lines") && rfq.details_error.include?("checked #{Date.current.iso8601}") }
     # SASH answered No Quote on every line (Rfqs::DueDates, refreshed by every sync just before this): nothing to read.
+    # Not silent: the Sync problems tab lists it with that reason (RfqSync.not_read).
     never.reject! { |rfq| rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE) }
     (with_comments + never).uniq
   end
@@ -150,13 +161,13 @@ class RfqSyncJob < ApplicationJob
   # The online price of every part without one (Rfqs::ShopPrice: Deere shop, then RDO), through this run's VPN: the
   # Deere shop blocks the server's own address for good (CloudFront 403 since 8 Dec 2026). After the RFQs are read and
   # before the standards download (RfqStandardsJob). A failure here only leaves those prices empty.
-  def prices
+  def prices(portal)
     lines = RfqLine.listed.joins(:rfq).where(rfqs: { open: true }).where.not(rfqs: { details_synced_at: nil })
                    .where(online_price: nil).order("rfqs.due_date ASC NULLS LAST", :quote_number).to_a
     return if lines.empty?
 
     progress("Online prices for #{lines.size} parts (Deere shop, through the VPN)")
-    counts = Rfqs::ShopPrice.call(lines)
+    counts = Rfqs::ShopPrice.call(lines, tick: -> { portal.refresh_sign_in_if_due })
     Rails.logger.info("[jdsn_rfq] online prices: #{counts.inspect}")
   rescue StandardError => e
     Rails.logger.warn("[jdsn_rfq] online prices failed: #{e.class}: #{e.message.lines.first&.strip}")

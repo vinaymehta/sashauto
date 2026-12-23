@@ -4,7 +4,9 @@ module Rfqs
   # "RFQ <number> Working Sheet.xlsx" (SOP Part D): one row per part with exactly the SOP's columns — Deere PN, SASH PN,
   # Description, Image (the Deere shop photo, in the cell), Deere Shop Link (a link), EAU, Value (EAU × online price), MOQ,
   # Price, Tooling Cost (blank unless SASH filled them in). When the price did not come from shop.deere.com, Value has a
-  # cell comment saying where it came from; a price in another currency keeps its currency (shown in the cell).
+  # cell comment saying where it came from; a price in another currency keeps its currency (shown in the cell). Under the
+  # parts: the RFQ's total Value (one row per currency, USD never added to another currency) and when the online prices
+  # were last looked up on the Deere shop.
   #
   # Internal only: the one file where the Deere PN and the SASH PN sit side by side (never for a supplier).
   #
@@ -13,8 +15,10 @@ module Rfqs
   #
   #   Rfqs::WorkingSheetExport.call(rfq)   # => binary String
   class WorkingSheetExport
-    HEADERS = [ "Deere PN", "SASH PN", "Description", "Image", "Deere Shop Link", "EAU", "Value", "MOQ", "Price", "Tooling Cost" ].freeze
-    WIDTHS = [ 16, 16, 34, 12, 30, 10, 14, 10, 12, 14 ].freeze
+    # The last four: our last quote of the exact same Deere PN on another RFQ (point 12, Rfqs::LastQuotes).
+    HEADERS = [ "Deere PN", "SASH PN", "Description", "Image", "Deere Shop Link", "EAU", "Value", "MOQ", "Price", "Tooling Cost",
+                "Last Quoted Price", "Last Quoted Date", "Last Quoted RFQ", "Last Quoted Supplier" ].freeze
+    WIDTHS = [ 16, 16, 34, 12, 30, 10, 14, 10, 12, 14, 16, 14, 14, 24 ].freeze
     IMAGE_PX = 60
     EMU_PER_PX = 9525
     ROW_HEIGHT_PT = 50
@@ -27,7 +31,8 @@ module Rfqs
       @rfq = rfq
       @lines = rfq.lines.listed.includes(shop_image_attachment: :blob).order(:quote_number).to_a
       @sash_prices = Rfqs::SashPrice.call(@lines.map(&:part_number)) # Price not typed in: from invoices / Product table
-      @currencies = (@lines.filter_map(&:price_currency) - [ "USD" ]).uniq
+      @last_quotes = Rfqs::LastQuotes.call(@lines)
+      @currencies = (@lines.filter_map(&:price_currency) + @last_quotes.values.pluck(:currency) - [ "USD" ]).uniq
     end
 
     def call
@@ -76,10 +81,12 @@ module Rfqs
         cells = [
           text_cell(line.part_number, 2), text_cell(line.sash_pn, 2), text_cell(line.description, 2), text_cell(nil, 2),
           text_cell(line.shop_url, 4), number_cell(line.eau, 5), number_cell(line.value, value_style),
-          number_cell(line.sash_moq, 5), number_cell(line.sash_price || @sash_prices.dig(line.part_number, :price), 3), number_cell(line.sash_tooling_cost, 3)
+          number_cell(line.sash_moq, 5), number_cell(line.sash_price || @sash_prices.dig(line.part_number, :price), 3), number_cell(line.sash_tooling_cost, 3),
+          *last_quote_cells(@last_quotes[line.id])
         ]
         rows << row_xml(r, cells, height: image ? ROW_HEIGHT_PT : nil)
       end
+      rows.concat(total_rows(@lines.size + 3))
       cols = WIDTHS.each_with_index.map { |w, i| %(<col min="#{i + 1}" max="#{i + 1}" width="#{w}" customWidth="1"/>) }.join
       links = @links.each_with_index.map { |l, i| %(<hyperlink ref="#{l[:ref]}" r:id="rIdL#{i + 1}"/>) }.join
       <<~XML
@@ -97,6 +104,27 @@ module Rfqs
           #{'<legacyDrawing r:id="rIdV"/>' if @comments.any?}
         </worksheet>
       XML
+    end
+
+    # Below the parts, a row apart: "Total value" per currency (Value is in the price's currency) and the last price lookup.
+    def total_rows(first)
+      totals = @lines.select(&:value).group_by { |l| l.price_currency.presence || "USD" }.transform_values { |ls| ls.sum(&:value).round(2) }
+      rows = totals.sort_by { |currency, _| currency == "USD" ? "" : currency }.each_with_index.map do |(currency, total), i|
+        style = currency == "USD" ? 3 : 6 + @currencies.index(currency)
+        row_xml(first + i, [ text_cell(i.zero? ? "Total value (EAU × online price)" : nil, 1), *Array.new(5) { text_cell(nil, 0) }, number_cell(total, style) ])
+      end
+      looked_up = @lines.filter_map(&:price_looked_up_at).max
+      note = looked_up ? "Online prices last looked up #{looked_up.in_time_zone.strftime('%-d %b %Y %H:%M')} IST" : "Online prices not looked up on the Deere shop yet"
+      rows << row_xml(first + rows.size, [ text_cell(note, 0) ])
+    end
+
+    # Last quoted price (in its currency), date, RFQ no. and supplier; blank when the part was not quoted before.
+    def last_quote_cells(quote)
+      return Array.new(4) { text_cell(nil, 2) } unless quote
+
+      style = quote[:currency] == "USD" ? 3 : 6 + @currencies.index(quote[:currency])
+      [ number_cell(quote[:price], style), text_cell(quote[:date].in_time_zone.strftime("%-d %b %Y"), 2), text_cell(quote[:rfq_number], 2),
+        text_cell(quote[:vendor_name], 2) ]
     end
 
     def price_note(line)

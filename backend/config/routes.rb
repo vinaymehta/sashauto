@@ -106,6 +106,7 @@ Rails.application.routes.draw do
     delete "vendor_order_placements/:id", to: "vendor_orders#destroy_placement"
     resources :vendors, only: %i[index show create update] do
       post :import, on: :collection
+      get :tags, on: :collection # supplier tags to choose from (point 11)
       resources :products, only: %i[index create update destroy], controller: :vendor_products
     end
     # Every vendor's parts with their "Available" tick, vendor-wise (Products page, Available parts tab).
@@ -163,6 +164,12 @@ Rails.application.routes.draw do
     end
     # Commodity letters for new SASH part numbers (RFQs page, users with RFQ access).
     resources :rfq_commodities, only: %i[index create update destroy]
+    # Part categories of the RFQ tracker: the fixed list an RFQ's Part category is picked from.
+    resources :rfq_categories, only: %i[index create update destroy]
+    # Suppliers of an RFQ's parts (point 11): suggestions, what each supplier would get, Send to suppliers.
+    get "rfqs/:id/suppliers", to: "rfq_suppliers#show", as: :rfq_suppliers
+    post "rfqs/:id/suppliers/preview", to: "rfq_suppliers#preview", as: :rfq_suppliers_preview
+    post "rfqs/:id/suppliers/send", to: "rfq_suppliers#deliver", as: :rfq_suppliers_send
     resources :rfqs, only: %i[index show update] do
       member do
         post :details
@@ -183,6 +190,8 @@ Rails.application.routes.draw do
         get :pack
         get :supplier_pack
         get "supplier_pack/check", action: :supplier_pack_check, as: :supplier_pack_check
+        post :decisions
+        post :undo_quote_submitted
       end
       collection do
         post :import

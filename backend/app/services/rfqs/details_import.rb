@@ -173,7 +173,8 @@ module Rfqs
     def date(value)
       return nil if value.blank?
 
-      %w[%d %b %Y %m/%d/%Y %Y-%m-%d %d-%b-%Y].each do |format|
+      # Not %w[]: "%d %b %Y" has spaces, and split into "%d" it read "01 Apr 2027" as the 1st of the current month.
+      [ "%d %b %Y", "%m/%d/%Y", "%Y-%m-%d", "%d-%b-%Y" ].each do |format|
         return Date.strptime(value.strip, format)
       rescue Date::Error
         next

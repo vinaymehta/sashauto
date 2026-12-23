@@ -228,7 +228,8 @@ module Rfqs
         str = value.to_s.strip
         return nil if str.empty?
 
-        %w[%m/%d/%Y %d-%b-%Y %Y-%m-%d %b %d, %Y %d %b %Y %m/%d/%y %d.%m.%Y].each do |format|
+        # Not %w[]: "%b %d, %Y" and "%d %b %Y" have spaces (split, "%b" read "Apr 15, 2027" as 1 Apr this year).
+        [ "%m/%d/%Y", "%d-%b-%Y", "%Y-%m-%d", "%b %d, %Y", "%d %b %Y", "%m/%d/%y", "%d.%m.%Y" ].each do |format|
           return Date.strptime(str, format)
         rescue Date::Error
           next

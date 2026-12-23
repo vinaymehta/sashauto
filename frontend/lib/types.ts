@@ -15,6 +15,7 @@ export interface User {
   table_columns: Record<string, string[]>; // keys of the columns this user shows in each other table, by table name (a table not in it: the default ones)
   deere_sync_alerts: boolean; // gets the John Deere sync popup, bell items and emails (ticked in Users → Permissions, admins too)
   rfq_access: boolean; // sees the RFQs page (only the people the RFQ SOP names; admins only when ticked)
+  rfq_reminders: boolean; // gets the Quote / NQ reminder email (ticked in Users → Permissions → RFQs; needs RFQ access)
   assistant_access: boolean; // an admin ticked Ask AI for this user (Users → Permissions; admins only when ticked)
   manages_access: boolean; // may see and change Ask AI access and RFQ access in Users → Permissions (a hard-coded list on the server)
   assistant: boolean; // sees Ask AI: ticked, the AI assistant is set up, and this user can see data it reads
@@ -605,6 +606,8 @@ export interface Vendor {
   tax_officer_address: string | null; // jurisdictional tax officer, for the Intimation Letter
   portal_enabled: boolean;
   remarks: string | null;
+  commodity_tags: string[]; // RFQ commodity letters (e.g. H = Hardware): suppliers suggested for RFQ parts of these
+  process_tags: string[]; // free words, e.g. Machining, Casting (matched against the RFQ part's description)
   product_count: number;
   available_count: number; // parts with an "Current Inventory" quantity (pieces the vendor has now)
   created_at: string;
@@ -1133,6 +1136,12 @@ export interface Rfq {
   quote_submitted: boolean;
   quote_submitted_at: string | null;
   quote_submitted_by: string | null;
+  quote_submitted_changed_at: string | null; // who last changed Quote submitted (to Y or N) and when
+  quote_submitted_changed_by: string | null;
+  quote_submitted_can_undo: boolean; // this user made that change in the last 30 minutes: Undo is offered
+  archived_at: string | null; // due date passed and every part decided (undecided ones became NQ): in the Archived tab
+  arrived_on: string; // first seen in a JDSN dump: the Quote / NQ reminder counts the days waiting from it
+  decision_reminded_on: string | null; // the day the last Quote / NQ reminder email named it
   open: boolean; // listed in the entity's latest dump
   closed_at: string | null;
   new: boolean; // first listed (or back) in the entity's latest dump
@@ -1142,12 +1151,18 @@ export interface Rfq {
   details_synced_at: string | null; // parts and drawings last read from the RFQ in JDSN (null: not yet)
   details_error: string | null; // what went wrong on that read
   no_quote: boolean; // SASH answered No Quote on every line in JDSN (details_error says so): nothing to read or prepare
-  line_counts: { lines: number; without_drawing: number; requested: number }; // its parts: all, without drawing, comment confirmed or posted
+  line_counts: { lines: number; without_drawing: number; requested: number; quote?: number; nq?: number }; // its parts: all, without drawing, comment confirmed or posted, decided Quote / NQ
 }
 
 // One part of an RFQ (a quote line in JDSN) with its Deere drawings and the "no drawing" comment's state.
+export type RfqDecision = "quote" | "nq";
+
 export interface RfqLine {
   id: number;
+  decision: RfqDecision | null; // Quote / NQ for this part (null: not decided yet)
+  decision_by: string | null;
+  decision_at: string | null;
+  decision_auto: boolean; // made NQ because the due date passed with no decision
   quote_number: string;
   part_number: string | null;
   revision: string | null;
@@ -1190,12 +1205,23 @@ export interface RfqLine {
   price_note: string | null;
   price_entered_by: string | null;
   price_entered_at: string | null;
+  price_looked_up_at: string | null; // last Deere shop price lookup of the part (found a price or not)
   value: string | null; // EAU × online price, in the price's currency
   sash_moq: string | null;
   sash_price: string | null;
   // Where SASH's Price came from: typed in, the part's latest invoice, or the Product table (null: no price anywhere).
   sash_price_source: { source: "entered" | "invoice" | "product"; invoice?: string; invoice_date?: string; kind?: "inc" | "india" } | null;
   sash_tooling_cost: string | null;
+  sash_entered_by: string | null; // who last typed MOQ / Price / Tooling Cost, and when
+  sash_entered_at: string | null;
+  quoted_vendor_id: number | null; // the supplier SASH's Price is based on (point 12)
+  quoted_vendor_name: string | null;
+  supplier_sends: { vendor_id: number; vendor_name: string; sent_at: string; sent_by: string | null }[]; // latest first (point 11)
+  // Our last quote of the exact same Deere PN on another RFQ (point 12); null: never quoted before.
+  last_quote: {
+    price: string; currency: string; date: string; rfq_id: number; rfq_number: string; quote_number: string;
+    vendor_id: number | null; vendor_name: string | null;
+  } | null;
 }
 
 export interface RfqDetail extends Rfq {
@@ -1220,7 +1246,10 @@ export interface RfqDumpInfo {
   closed: number;
 }
 
-export interface RfqCounts { open: number; new: number; due_changed: number; due_soon: number; not_submitted: number; closed: number; no_drawing: number; no_details: number }
+export interface RfqCounts {
+  open: number; new: number; due_changed: number; due_soon: number; not_submitted: number; closed: number; no_drawing: number; no_details: number;
+  current: number; past_due: number; archived: number; // the list's tabs: Open (due today or later), Past due, Archived
+}
 
 export interface RfqsPage {
   data: Rfq[];
@@ -1265,6 +1294,7 @@ export interface RfqSyncStatus {
   results?: RfqSyncResult[];
   error?: string | null;
   otp?: { status: "waiting" | "submitted"; message: string; requested_at: string; expires_at?: string } | null;
+  session_expired_at?: string | null; // the saved JDSN sign-in expired (the keep-alive found Deere asking for an SMS code)
 }
 
 // Ask AI: a query the assistant ran to find an answer.

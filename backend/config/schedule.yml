@@ -27,3 +27,12 @@ dashboard_ai_summary:
   queue: "default"
   active_job: true
   description: "Dashboard AI analysis: regenerate per-business summaries, at 08:30 IST"
+# RFQ Quote / NQ upkeep (Rfqs::DecisionReminderJob): internal email job, never signs in to Deere or JDSN. Past-due RFQs:
+# parts without a decision become NQ and the RFQ is archived; then the reminder email for open RFQs 7+ days old with
+# parts not decided (every 3 days until the due date).
+rfq_decision_reminders:
+  cron: "0 9 * * * Asia/Kolkata"
+  class: "Rfqs::DecisionReminderJob"
+  queue: "default"
+  active_job: true
+  description: "RFQs: archive past-due RFQs (undecided parts become NQ) and send the Quote / NQ reminder, at 09:00 IST"

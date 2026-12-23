@@ -1,7 +1,9 @@
 module Help
   # The Help page's topics, written in config/help_topics.yml (English). Each topic:
   #   key, title, category, summary
-  #   access    all (every signed-in user), admin, or a section (User::SECTIONS: dashboard, orders, …) the user needs
+  #   access    all (every signed-in user), admin, rfqs (users with RFQ access, users.rfq_access: admins too only when
+  #             ticked, so nobody else learns the RFQs exist), or a section (User::SECTIONS: dashboard, orders, …) the
+  #             user needs
   #   hide_for  roles that never see it (e.g. warehouse_manager: they cannot upload order files)
   #   sections  [{ heading, text, steps (numbered), bullets, table: { columns, rows } }] in reading order; a step is its
   #             text, or { text, image (a screenshot: public/help/<image>.jpg), page (the app page it happens on) }
@@ -13,7 +15,7 @@ module Help
     FILE = Rails.root.join("config/help_topics.yml")
     IMAGES = Rails.root.join("public/help")
     VIDEOS = Rails.root.join("public/help/videos")
-    ACCESS = ([ "all", "admin" ] + User::SECTIONS).freeze
+    ACCESS = ([ "all", "admin", "rfqs" ] + User::SECTIONS).freeze
 
     module_function
 
@@ -33,6 +35,7 @@ module Help
       case topic[:access]
       when "all" then true
       when "admin" then user.admin?
+      when "rfqs" then user.rfq_access?
       else user.can?(topic[:access])
       end
     end

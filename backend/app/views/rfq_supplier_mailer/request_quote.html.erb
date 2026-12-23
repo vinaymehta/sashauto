@@ -1,0 +1,32 @@
+<div>
+  <h1 style="font-size:20px;font-weight:700;margin:0 0 4px;color:#1d2636;">Request for quotation</h1>
+  <p style="margin:0 0 16px;color:#737373;"><%= @company %> · <%= @sends.first.sent_at.to_date.strftime("%-d %b %Y") %></p>
+  <p style="margin:0 0 12px;color:#171717;">Dear <%= @vendor.contact_name || @vendor.name %>,</p>
+  <p style="margin:0 0 12px;color:#171717;">
+    Please quote for the parts below. The drawing of each part is attached, named by our part number.
+  </p>
+  <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:13px;">
+    <thead>
+      <tr style="text-align:left;color:#404040;background:#fafafa;border-bottom:1px solid #e5e5e5;">
+        <th style="padding:8px 10px;font-weight:600;">Part number</th>
+        <th style="padding:8px 10px;font-weight:600;">Category</th>
+        <th style="padding:8px 10px;font-weight:600;text-align:right;">Annual quantity</th>
+        <th style="padding:8px 10px;font-weight:600;">Drawings attached</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @sends.each do |send| %>
+        <tr style="border-bottom:1px solid #f5f5f5;vertical-align:top;">
+          <td style="padding:8px 10px;color:#171717;white-space:nowrap;"><strong><%= send.sash_pn %></strong></td>
+          <td style="padding:8px 10px;color:#171717;"><%= send.category || "—" %></td>
+          <td style="padding:8px 10px;color:#171717;text-align:right;white-space:nowrap;"><%= send.eau ? format_qty(send.eau) : "—" %></td>
+          <td style="padding:8px 10px;color:#171717;"><%= send.file_names.join(", ") %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+  <p style="margin:16px 0 12px;color:#171717;">
+    For each part, please reply with the unit price (and currency), MOQ, tooling cost if any, and lead time.
+  </p>
+  <p style="margin:16px 0 0;color:#171717;">Regards,<br><%= @sender&.name || @company %><br><%= @company %></p>
+</div>

@@ -36,8 +36,8 @@
 class JdsnRfqPortal < SecurePortal
   # Quote Search (HomeController) answered with an error page (403 …).
   class Forbidden < StandardError; end
-  # Deere asked for an SMS code: the JDSN jobs never ask for one by themselves (the client's phone gets it). The session
-  # is renewed by hand (bin/jdsn_otp_session), see JdsnKeepAliveJob.
+  # Deere asked for an SMS code in a run nobody is watching (the keep-alive, the standards download, the daily run): it
+  # never asks for one by itself. A sync started by a person (`otp: true`) asks instead (#verify_otp).
   class NeedsOtp < StandardError; end
   # The Bulk Quote page opened with no quote line for this supplier (#wait_for_quote_grid).
   class EmptyGrid < StandardError; end
@@ -69,17 +69,23 @@ class JdsnRfqPortal < SecurePortal
   # The comment the SOP has typed on a quote line without a drawing (Part B step 6), exactly.
   NO_DRAWING_COMMENT = "No drawing available, please share drawing for quotation purposes".freeze
 
-  # Signs in, opens Quote Search, yields the portal and always closes the browser.
-  def self.session
-    portal = new
+  # Signs in, opens Quote Search, yields the portal and always closes the browser. `otp`: a person started the run and
+  # can type Deere's SMS code (the RFQs page's OTP box), see #verify_otp.
+  def self.session(otp: false)
+    portal = new(otp: otp)
     portal.start
     yield portal
   ensure
     portal&.quit
   end
 
-  def initialize
-    super
+  # How often a long run refreshes Deere's main sign-in in its own browser (#refresh_sign_in_if_due): the keep-alive cron
+  # (every 20 minutes) skips while a run holds the Deere lock, and an idle main sign-in ends after a while.
+  SIGN_IN_REFRESH = 15.minutes
+
+  def initialize(otp: false)
+    super()
+    @otp = otp
     @download_to = DUMP_DIR
   end
 
@@ -87,6 +93,41 @@ class JdsnRfqPortal < SecurePortal
   def start
     ensure_logged_in
     open_quote_search
+    @signed_in_at = Time.current
+  end
+
+  # Called by a long run between two of its steps (an RFQ, a standard, a part's price): every SIGN_IN_REFRESH, the
+  # sign-in is refreshed (#refresh_sign_in), as the keep-alive cron would do if the run did not hold the lock.
+  def refresh_sign_in_if_due
+    return if @signed_in_at && @signed_in_at > SIGN_IN_REFRESH.ago
+
+    refresh_sign_in
+  end
+
+  # In a new tab of this same browser (the run's own tab, on Quote Search, is left as it is): the page behind Deere's
+  # sign-in (JdsnKeepAliveJob::CHECK_URL), Deere's sign-in passed again if it shows (#sign_in_again), the refreshed
+  # cookies saved; then the tab is closed and the run goes on where it was. Deere asking for an SMS code stops the run
+  # (NeedsOtp) unless a person started it (#verify_otp); any other failure is only logged, and tried again later.
+  def refresh_sign_in
+    main = @driver.window_handle
+    @driver.switch_to.new_window(:tab)
+    begin
+      open_page(JdsnKeepAliveJob::CHECK_URL)
+      sign_in_again if sso_page?
+      @session_store.capture_storage(@driver)
+      @session_store.save(@driver)
+      JdsnKeepAliveJob.checked!("during a long JDSN run")
+      puts "[jdsn_rfq] sign-in refreshed during the run"
+    ensure
+      @driver.close
+      @driver.switch_to.window(main)
+    end
+  rescue NeedsOtp, OtpHandoff::TimedOut, OtpRejected
+    raise
+  rescue StandardError => e
+    puts "[jdsn_rfq] sign-in refresh failed (#{e.class}: #{e.message.lines.first&.strip}): tried again later"
+  ensure
+    @signed_in_at = Time.current
   end
 
   def quit
@@ -149,10 +190,37 @@ class JdsnRfqPortal < SecurePortal
     result
   end
 
-  # Never sends an SMS: stops the run instead (see NeedsOtp).
+  # Deere asks for an SMS code: the saved JDSN sign-in has expired. In a run a person started (Sync from JDSN, Read
+  # again from JDSN): "Remember this device" ticked, the SMS sent, and the run waits for the code in the RFQs page's OTP
+  # box (OtpHandoff; the people ticked in Users → Permissions are told at once, PortalAlerts.otp_needed). Once Deere
+  # takes it, the sign-in is saved (tmp/browser_sessions/jdsn.json) and the keep-alive's "expired" mark is cleared, so
+  # the next runs need no code until Deere asks again. Any other run stops instead (NeedsOtp): no SMS is ever sent with
+  # nobody there to type it.
   def verify_otp(*)
-    raise NeedsOtp, "Deere asks for an SMS code: the saved JDSN session has expired. No code was requested. " \
-                    "Renew it with bin/jdsn_otp_session (sends one SMS)."
+    raise NeedsOtp, "Deere asks for an SMS code: the saved JDSN sign-in has expired. No code was requested. " \
+                    "On RFQs, click Sync from JDSN and type the code Deere sends." unless @otp
+    raise "Deere's sign-in shows a page the app does not know (#{@driver.title}): no code was requested." unless otp_form?
+
+    handoff = OtpHandoff.new(OTP_KEY, label: "John Deere (JDSN)")
+    deadline = Time.now + OtpHandoff::WAIT_TIMEOUT
+    tick_remember_device
+    unless visible_element(OTP_INPUT_CSS) # the page with "Receive a code via SMS" first
+      visible_element(OTP_SEND_CODE_CSS)&.click
+      sleep 4
+    end
+    puts "[jdsn_rfq] Deere sent an SMS code: waiting for it on the RFQs page"
+    code = handoff.wait_for_code(deadline: deadline, alert: true)
+    raise OtpHandoff::TimedOut, "No SMS code was entered within #{OtpHandoff::WAIT_TIMEOUT / 60} minutes." unless code
+
+    enter_otp(code)
+    handoff.finish
+    settle
+    raise OtpRejected, "Deere rejected the SMS code. Click Sync from JDSN again to get a new code." if otp_form?
+
+    @session_store.capture_storage(@driver)
+    @session_store.save(@driver) # the renewed sign-in, with Deere's "remember this device" cookie
+    JdsnKeepAliveJob.renewed!
+    puts "[jdsn_rfq] SMS code accepted: JDSN sign-in saved"
   end
 
   private
@@ -227,8 +295,8 @@ class JdsnRfqPortal < SecurePortal
   # When Deere's main sign-in has ended, Quote Search opens on Deere's sign-in page (sso.johndeere.com) instead: signs in
   # there with the password only, so Deere goes on to Quote Search (the "remember this device" cookie from the last SMS
   # check usually spares a code). It types only in the username and password fields and clicks only their Next / Verify
-  # button; any other page there (an SMS code, a choice of how to verify) stops the run with NeedsOtp, so no SMS is ever
-  # requested. Saves the session once signed in.
+  # button; any other page there (an SMS code, a choice of how to verify) goes to #verify_otp: in a run a person started
+  # it asks for the code, else it stops the run with NeedsOtp. Saves the session once signed in.
   def sign_in_on_sso_page
     settle
     return unless sso_page?
@@ -243,7 +311,10 @@ class JdsnRfqPortal < SecurePortal
       elsif (field = visible_element(SSO_PASSWORD_CSS))
         field.send_keys(AppConfig.portal_password)
       else
-        verify_otp # not a username or password page: stop, never ask for a code
+        verify_otp # not a username or password page: the SMS code (a person's run), else the run stops
+        break unless sso_page?
+
+        next
       end
       (visible_element(SSO_SUBMIT_CSS) or raise "no Next / Verify button on Deere's sign-in page (#{@driver.title})").click
       sleep 6
@@ -255,6 +326,11 @@ class JdsnRfqPortal < SecurePortal
     puts "[jdsn_rfq] signed in: #{@driver.title}"
     @session_store.capture_storage(@driver)
     @session_store.save(@driver)
+  end
+
+  # Deere's sign-in page shown again during a run (#refresh_sign_in): the password (and the SMS code, in a person's run).
+  def sign_in_again
+    sign_in_on_sso_page
   end
 
   def sso_page?

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertIcon, BoxIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DashboardIcon, DownloadIcon, FileIcon, HelpIcon,
+import { AlertIcon, BoxIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DashboardIcon, DownloadIcon, FileIcon, FileSearchIcon, HelpIcon,
   PencilIcon, PlayIcon,
   SearchIcon, TableIcon, TruckIcon, UploadIcon } from "@/components/icons";
 import { TINTS, type Tint } from "@/components/ui/tint";
@@ -41,6 +41,7 @@ const CATEGORY_STYLE: Record<string, { icon: typeof BoxIcon; tint: Tint; left: s
   "Shipping and invoices": { icon: TruckIcon, tint: "dec", left: "border-l-dec", soft: "bg-dec-bg", text: "text-dec" },
   Purchasing: { icon: FileIcon, tint: "violet", left: "border-l-tint-violet-ink", soft: "bg-tint-violet", text: "text-tint-violet-ink" },
   "Products and vendors": { icon: BoxIcon, tint: "aqua", left: "border-l-tint-aqua-ink", soft: "bg-tint-aqua", text: "text-tint-aqua-ink" },
+  RFQs: { icon: FileSearchIcon, tint: "inc", left: "border-l-inc", soft: "bg-inc-bg", text: "text-inc" },
 };
 const styleOf = (category: string) => CATEGORY_STYLE[category] ?? CATEGORY_STYLE.Orders!;
 // The guide menu (left) and "On this page" (right): the same width, each held in place while the guide scrolls.

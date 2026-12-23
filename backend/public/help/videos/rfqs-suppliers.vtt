@@ -1,0 +1,19 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:07.487
+To send an RFQ to suppliers, open its working sheet, and check every part has a SASH PN and a sanitised drawing.
+
+00:00:07.939 --> 00:00:09.541
+Click Send to suppliers.
+
+00:00:11.071 --> 00:00:17.006
+For each part, the top three suppliers tagged with its commodity letter are suggested and ticked.
+
+00:00:17.006 --> 00:00:18.658
+Untick one, or add another.
+
+00:00:19.110 --> 00:00:25.368
+A part without a SASH PN, or without a sanitised drawing, cannot be sent yet, and the box says why.
+
+00:00:25.818 --> 00:00:32.761
+Each supplier gets one email with only its parts: the SASH PN, the yearly quantity and the sanitised drawings.

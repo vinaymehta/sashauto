@@ -4,7 +4,7 @@ module Serializers
 
   def user(user)
     user.slice(:id, :name, :email, :role, :active, :must_change_password, :last_login_at, :last_login_ip, :created_at)
-        .merge(permissions: user.effective_permissions, orders_columns: user.orders_columns, table_columns: user.table_columns, deere_sync_alerts: user.deere_sync_alerts?, rfq_access: user.rfq_access?,
+        .merge(permissions: user.effective_permissions, orders_columns: user.orders_columns, table_columns: user.table_columns, deere_sync_alerts: user.deere_sync_alerts?, rfq_access: user.rfq_access?, rfq_reminders: user.rfq_reminders?,
                assistant_access: user.assistant_access?, manages_access: user.manages_access?,
                assistant: user.assistant_access? && AppConfig.ai_assistant_enabled? && Ai::Catalog.views_for(user).any?)
   end
@@ -70,7 +70,7 @@ module Serializers
   def vendor(vendor, product_count: nil)
     vendor.slice(:id, :name, :code, :vendor_type, :salutation, :first_name, :last_name, :company_name, :email, :phone, :mobile,
                  :language, :address, :gst, :gst_treatment, :place_of_supply, :pan, :tax_preference, :currency, :payment_terms,
-                 :lead_days, :tax_officer_address, :portal_enabled, :remarks, :created_at, :updated_at)
+                 :lead_days, :tax_officer_address, :portal_enabled, :remarks, :commodity_tags, :process_tags, :created_at, :updated_at)
           .merge(gst_rate: qty(vendor.gst_rate), product_count: product_count || (vendor.has_attribute?(:product_count) ? vendor[:product_count] : vendor.vendor_products.count),
                  available_count: vendor.has_attribute?(:available_count) ? vendor[:available_count] : vendor.vendor_products.where("available_qty > 0").count)
   end

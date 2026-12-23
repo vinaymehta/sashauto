@@ -1,0 +1,25 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:05.745
+The RFQ s page brings in John Deere's requests for quotation from JDSN.
+
+00:00:06.198 --> 00:00:11.457
+Click Sync from JDSN to download the RFQ lists of SASH India and SASH Inc.
+
+00:00:11.909 --> 00:00:16.123
+Click an RFQ to open it, and pick Quote or NQ for each part.
+
+00:00:18.714 --> 00:00:21.667
+The Drawings tab shows each part's drawing.
+
+00:00:21.667 --> 00:00:26.336
+Only the sanitised copy, named by the SASH PN, may go to a supplier.
+
+00:00:26.790 --> 00:00:32.560
+Open working sheet gives each part its SASH PN, with the online price and SASH's own price.
+
+00:00:33.036 --> 00:00:39.712
+Send to suppliers sends only the SASH PN, the yearly quantity and the sanitised drawings, never Deere data.
+
+00:00:40.164 --> 00:00:44.808
+When the quote has gone to Deere, set Quote submitted to Y on the RFQ list.

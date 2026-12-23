@@ -40,6 +40,7 @@ class SecurePortalSyncJob < ApplicationJob
     error = nil
     failure = nil
     finished = false
+    keeper = PortalSync.keeper(token) # a slow order download must not let another Deere run start in the middle
     begin
       suppliers = Business::KEYS.to_h { |business| [ business, AppConfig.portal_supplier(business) ] }
       portal = SecurePortal.new
@@ -60,6 +61,7 @@ class SecurePortalSyncJob < ApplicationJob
       error ||= "Stopped before it finished." unless finished
       failed = error.present? || results.any? { |r| r[:status] == "failed" }
       PortalSync.write(run.merge(state: error ? "failed" : "done", finished_at: Time.current, results: results, error: error, attention: failed))
+      keeper.kill
       PortalSync.unlock(token)
     end
 

@@ -1,0 +1,36 @@
+<div>
+  <h1 style="font-size:20px;font-weight:700;margin:0 0 4px;color:#1d2636;">RFQs waiting for a Quote / NQ decision</h1>
+  <p style="margin:0 0 16px;color:#737373;"><%= @today.strftime("%-d %b %Y") %></p>
+  <p style="margin:0 0 12px;color:#171717;">
+    These RFQs have parts with no Quote / NQ decision yet. Decide each part on the RFQs page. Parts still without a
+    decision after the due date become NQ and the RFQ goes to the archive.
+  </p>
+  <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:13px;">
+    <thead>
+      <tr style="text-align:left;color:#404040;background:#fafafa;border-bottom:1px solid #e5e5e5;">
+        <th style="padding:8px 10px;font-weight:600;">RFQ No.</th>
+        <th style="padding:8px 10px;font-weight:600;text-align:right;">Days waiting</th>
+        <th style="padding:8px 10px;font-weight:600;">Due date</th>
+        <th style="padding:8px 10px;font-weight:600;">Parts with no decision</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @items.each do |item| %>
+        <tr style="border-bottom:1px solid #f5f5f5;vertical-align:top;">
+          <td style="padding:8px 10px;color:#171717;white-space:nowrap;"><strong><%= item[:rfq_number] %></strong><br><span style="color:#737373;"><%= item[:entity] %></span></td>
+          <td style="padding:8px 10px;color:#a8321f;text-align:right;font-weight:600;"><%= item[:days_waiting] %></td>
+          <td style="padding:8px 10px;color:#171717;white-space:nowrap;"><%= item[:due_date] ? item[:due_date].strftime("%-d %b %Y") : "Not known" %></td>
+          <td style="padding:8px 10px;color:#171717;">
+            <% if item[:read] %>
+              <%= item[:parts].size %> of <%= item[:total] %>:
+            <% else %>
+              Parts not read from JDSN yet<%= ":" if item[:parts].any? %>
+            <% end %>
+            <%= item[:parts].join(", ") %>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+  <p style="margin:24px 0 0;"><a href="<%= @url %>" style="display:inline-block;background:#1d2636;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600;">Open the RFQs</a></p>
+</div>

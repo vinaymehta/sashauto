@@ -39,6 +39,9 @@ class User < ApplicationRecord
   scope :admins, -> { where(role: "admin") }
   # Get the Deere portal sync alerts (#deere_sync_alerts?): the active users ticked for them, admins included.
   scope :deere_sync_recipients, -> { active.where(deleted_at: nil, deere_sync_alerts: true) }
+  # Get the "parts without a Quote / NQ decision" reminder email (Rfqs::DecisionReminderJob): the active users an access
+  # manager ticked for it (Users → Permissions → RFQs) who also have RFQ access, since it carries Deere RFQ data.
+  scope :rfq_reminder_recipients, -> { active.where(deleted_at: nil, rfq_access: true, rfq_reminders: true) }
 
   def admin?
     role == "admin"
