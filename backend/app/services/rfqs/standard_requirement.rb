@@ -31,7 +31,8 @@ module Rfqs
     end
 
     # Extract the requirement from a downloaded standard and write it onto every drawing that references it (the way a
-    # person pastes it in by hand). No-op if the standard has no file or nothing extractable.
+    # person pastes it in by hand), except where a person wrote the note. No-op if the standard has no file or nothing
+    # extractable.
     def self.apply!(standard)
       return "" unless standard&.file&.attached?
       # A drawing-practice standard (JDS-G113, how Deere draws its drawings): nothing in it for a supplier to make (SOP
@@ -40,18 +41,26 @@ module Rfqs
 
       data = standard.file.download
       text = call(data, code: standard.code)
-      refs = RfqDrawingStandard.where(rfq_standard_id: standard.id)
+      # A note a person wrote or cleared (Edit note: requirement_manual) is theirs: never written over.
+      refs = RfqDrawingStandard.where(rfq_standard_id: standard.id, requirement_manual: false).to_a
+      changed = []
+      write = lambda do |ds, note|
+        next if note.blank? || ds.requirement == note
+
+        ds.update_columns(requirement: note, updated_at: Time.current)
+        changed << ds.rfq_drawing_id
+      end
       # A steel grade written the JDM way ("JDM 5160H HRS"): the grade itself, with the public equivalents JDM A0's table
       # lists for it (ASTM A322 5160 …), not the standard's scope.
       grades, others = refs.partition { |ds| StandardReferences.steel_grade(ds.reference) }
-      grades.each { |ds| ds.update_columns(requirement: grade_note(data, StandardReferences.steel_grade(ds.reference)), updated_at: Time.current) }
+      grades.each { |ds| write.(ds, grade_note(data, StandardReferences.steel_grade(ds.reference))) }
       # A paint call-out ("JDM F11T1X"): the colour and quality class it codes, not the paint standard's scope.
       paints, others = others.partition { |ds| StandardReferences.paint_callout(ds.reference) }
-      paints.each do |ds|
-        note = paint_note(ds.reference)
-        ds.update_columns(requirement: note, updated_at: Time.current) if note
-      end
-      RfqDrawingStandard.where(id: others.map(&:id)).update_all(requirement: text) if text.present?
+      paints.each { |ds| write.(ds, paint_note(ds.reference)) }
+      others.each { |ds| write.(ds, text) }
+      # A drawing already sanitised without this note (or with an older one) is sanitised again to carry it
+      # (RfqPrepareJob takes "none"), as after Edit note.
+      RfqDrawing.where(id: changed.uniq, sanitise_status: %w[ready approved]).update_all(sanitise_status: "none", updated_at: Time.current)
       text
     end
 

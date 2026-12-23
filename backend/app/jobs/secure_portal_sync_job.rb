@@ -17,15 +17,22 @@ class SecurePortalSyncJob < ApplicationJob
   # `attempt`: a scheduled run that found another Deere run going (the keep-alive check, the RFQ sync) waits and tries
   # again, up to LOCK_RETRIES times, instead of skipping the day's sync (9 Dec 2026: the 08:00 run met the keep-alive in
   # the same second and was skipped).
-  LOCK_RETRIES = 5
+  # A long RFQ run (reading RFQs for up to 2 hours, then prices) can hold the lock much longer than the keep-alive: the
+  # first tries are quick, then every 10 minutes, for about 4 hours in all. A scheduled run that still cannot start is
+  # not skipped in silence: the status says why and the people who look after the sync are alerted.
+  LOCK_RETRIES = 28
   LOCK_WAIT = 2.minutes
+  LOCK_WAIT_LONG = 10.minutes
 
   def perform(trigger = "schedule", user_id = nil, attempt = 0)
     token = SecureRandom.hex(8)
     unless PortalSync.lock(token)
       if trigger == "schedule" && attempt < LOCK_RETRIES
-        Rails.logger.info("[secure_portal] a Deere run is going; this scheduled run tries again in #{LOCK_WAIT.inspect} (#{attempt + 1}/#{LOCK_RETRIES})")
-        self.class.set(wait: LOCK_WAIT).perform_later(trigger, user_id, attempt + 1)
+        wait = attempt < 5 ? LOCK_WAIT : LOCK_WAIT_LONG
+        Rails.logger.info("[secure_portal] a Deere run is going; this scheduled run tries again in #{wait.inspect} (#{attempt + 1}/#{LOCK_RETRIES})")
+        self.class.set(wait: wait).perform_later(trigger, user_id, attempt + 1)
+      elsif trigger == "schedule"
+        skipped_for_lock
       else
         Rails.logger.info("[secure_portal] a sync is already running; this #{trigger} run is skipped")
       end
@@ -103,5 +110,15 @@ class SecurePortalSyncJob < ApplicationJob
     result.merge(status: "uploaded", upload_id: batch.id)
   rescue StandardError => e
     result.merge(status: "failed", message: "Upload failed: #{e.message.lines.first&.strip}")
+  end
+
+  # The day's order download could not start: another Deere run held the sign-in all along.
+  def skipped_for_lock
+    error = "Today's order download did not run: another Deere run (an RFQ sync or price lookup) held the Deere sign-in " \
+            "for about 4 hours. Run it from Admin Settings → Deere portal."
+    Rails.logger.warn("[secure_portal] #{error}")
+    PortalSync.write(PortalSync.status.merge("state" => "failed", "trigger" => "schedule", "finished_at" => Time.current,
+                                             "results" => [], "error" => error, "attention" => true))
+    PortalAlerts.failed(error: error)
   end
 end

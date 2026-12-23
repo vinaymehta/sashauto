@@ -28,14 +28,11 @@ module Api
       when "all" then scope
       else scope.open
       end
+      # The tabs and cards count what the list shows: this entity and Status (#counts).
+      by_status = scope
       # Client feedback 22 Dec 2026, point 5: the list's tabs. Open = due today or later (or no due date yet), the default;
       # Past due = due date passed, not archived yet; Archived (Rfq scopes, Rfqs::Decisions).
-      scope = case params[:view]
-      when "past_due" then scope.past_due(request_today)
-      when "archived" then scope.archived
-      when "all" then scope
-      else scope.current(request_today)
-      end
+      scope = in_view(scope, params[:view])
       latest = RfqDump.latest_by_entity
       latest_ids = latest.values.map(&:id)
       scope = case params[:flag]
@@ -55,7 +52,7 @@ module Api
       scope, sort, direction = apply_sort(scope.includes(:quote_submitted_by, :quote_submitted_changed_by), SORTS, default: "due_date")
       rfqs, meta = paginate(scope)
       @line_counts = line_counts(rfqs.map(&:id))
-      render json: { data: rfqs.map { |r| rfq_json(r, latest_ids) }, meta: meta.merge(sort: sort, direction: direction, counts: counts(entity, latest_ids)),
+      render json: { data: rfqs.map { |r| rfq_json(r, latest_ids) }, meta: meta.merge(sort: sort, direction: direction, counts: counts(by_status, entity, latest_ids)),
                      dumps: Rfq::ENTITY_KEYS.to_h { |e| [ e, latest[e] && dump_json(latest[e]) ] } }
     end
 
@@ -85,13 +82,17 @@ module Api
       lines = rfq.lines.without_drawing.where(id: ids).where(comment_status: [ nil, "failed" ])
       return render_error("None of these parts can get the comment: each must be without drawing and not requested yet.", :unprocessable_content) if lines.none?
 
-      count = lines.update_all(comment_status: "queued", comment_requested_by_id: current_user.id, comment_requested_at: Time.current,
-                               comment_error: nil, updated_at: Time.current)
-      audit("rfq.drawing_comment_confirmed", subject: rfq, rfq_number: rfq.rfq_number, quote_numbers: rfq.lines.where(id: ids).pluck(:quote_number),
+      chosen = lines.order(:quote_number).pluck(:id, :quote_number)
+      count = RfqLine.where(id: chosen.map(&:first)).update_all(comment_status: "queued", comment_requested_by_id: current_user.id,
+                                                                comment_requested_at: Time.current, comment_error: nil, updated_at: Time.current)
+      audit("rfq.drawing_comment_confirmed", subject: rfq, rfq_number: rfq.rfq_number, quote_numbers: chosen.map(&:last),
                                              comment: JdsnRfqPortal::NO_DRAWING_COMMENT)
+      # Posted now, or, while another Deere run holds the sign-in (the keep-alive, the standards download, a price
+      # lookup, another sync), as soon as it ends: the job waits for the lock (RfqSyncJob::LOCK_WAIT) instead of failing.
+      # A run already queued for comments and not at them yet posts these too: no second run (RfqSync.claim_comment_run).
       started = !PortalSync.running?
-      if started
-        RfqSync.write(state: "queued", trigger: "manual", by: current_user.name, requested_at: Time.current, scope: "details")
+      if RfqSync.claim_comment_run
+        RfqSync.write(state: "queued", trigger: "manual", by: current_user.name, requested_at: Time.current, scope: "details") if started
         RfqSyncJob.perform_later("manual", current_user.id, [ rfq.id ])
       end
       render json: { data: detail_json(rfq.reload), queued: count, started: started }
@@ -171,11 +172,13 @@ module Api
         return render_error("The note may not name Deere or a Deere standard/part number: write the requirement only.", :unprocessable_content)
       end
 
-      ds.update!(requirement: text.presence)
+      # The person's note (or a deliberate blank: no note needed) is kept from now on: the standards download never
+      # writes over it (Rfqs::StandardRequirement.apply!).
+      ds.update!(requirement: text.presence, requirement_manual: true)
       # The drawing needs sanitising again to carry the new note.
       drawing = ds.rfq_drawing
       drawing.update!(sanitise_status: "none") if drawing.sanitise_status.in?(%w[ready approved])
-      audit("rfq.requirement_edited", subject: rfq, rfq_number: rfq.rfq_number, reference: ds.reference)
+      audit("rfq.requirement_edited", subject: rfq, rfq_number: rfq.rfq_number, reference: ds.reference, drawing: drawing.filename)
       render json: { data: detail_json(rfq) }
     end
 
@@ -200,17 +203,20 @@ module Api
         return render_error("No commodity letter #{letter}: add it under Commodity letters first.", :unprocessable_content) if letter.present? && !RfqCommodity.exists?(letter: letter)
 
         line.assign_attributes(commodity_letter: letter.presence, commodity_manual: letter.present?)
-        line.sash_pn_source = nil if line.sash_pn_source == "manual"
+        # The number is made again with the letter: chosen, or cleared (picked from the description again)
+        # (Rfqs::SashNumbers), in place of one made by the rule or typed by hand, so it never keeps a letter the part no
+        # longer records.
+        line.assign_attributes(sash_pn: nil, sash_pn_source: nil, sash_pn_copied: false) if line.sash_pn_source.in?(%w[rule manual])
       end
       if params.key?(:sash_pn)
         number = params[:sash_pn].to_s.upcase.gsub(/\s+/, "")
         if number.empty?
-          line.assign_attributes(sash_pn: nil, sash_pn_source: nil)
+          line.assign_attributes(sash_pn: nil, sash_pn_source: nil, sash_pn_copied: false)
         else
           problem = manual_number_problem(line, number)
           return render_error(problem, :unprocessable_content) if problem
 
-          line.assign_attributes(sash_pn: number, sash_pn_source: "manual")
+          line.assign_attributes(sash_pn: number, sash_pn_source: "manual", sash_pn_copied: false)
         end
       end
       if params.key?(:online_price)
@@ -370,6 +376,10 @@ module Api
 
       lines = rfq.lines.listed.where(id: Array(params[:line_ids]).map(&:to_i).uniq.first(500)).order(:quote_number).to_a
       return render_error("None of these parts is on this RFQ.", :unprocessable_content) if lines.empty?
+      # An archived RFQ has every part decided (Rfqs::Decisions.close_out): a decision there can change, not be cleared.
+      if decision.nil? && rfq.archived_at
+        return render_error("RFQ #{rfq.rfq_number} is archived: choose Quote or NQ for the part instead of clearing it.", :unprocessable_content)
+      end
 
       changed = Rfqs::Decisions.set(lines, decision, user: current_user)
       if changed.any?
@@ -412,13 +422,13 @@ module Api
       render json: { data: sync_json }, status: :accepted
     end
 
-    # POST /api/rfqs/sync/otp { code }: the SMS code the sync waits for at Deere's OTP screen (the same box as the John
-    # Deere sync popup's: one Deere account, one code).
+    # POST /api/rfqs/sync/otp { code }: the SMS code the RFQ sync waits for at Deere's OTP screen (its own request,
+    # JdsnRfqPortal::OTP_KEY, never the John Deere order sync's).
     def otp
       code = params[:code].to_s.gsub(/\s+/, "")
       return render_error("Enter the code from the SMS.", :unprocessable_content) if code.empty?
       return render_error("The code is too long.", :unprocessable_content) if code.length > 20
-      unless OtpHandoff.request(SecurePortal::OTP_KEY)&.dig("status") == "waiting" && OtpHandoff.submit(SecurePortal::OTP_KEY, code)
+      unless OtpHandoff.request(JdsnRfqPortal::OTP_KEY)&.dig("status") == "waiting" && OtpHandoff.submit(JdsnRfqPortal::OTP_KEY, code)
         return render_error("The sync is not waiting for a code any more.", :unprocessable_content)
       end
 
@@ -477,19 +487,31 @@ module Api
       RfqDrawing.joins(:rfq_line).where(rfq_lines: { rfq_id: rfq.id }).find(params[:drawing_id])
     end
 
-    def counts(entity, latest_ids)
-      base = Rfq.open
-      base = base.where(entity: entity) if entity
+    # The list's tab (point 5): Open (due today or later, or no due date yet), Past due (not archived yet), Archived.
+    def in_view(scope, view)
+      case view
+      when "past_due" then scope.past_due(request_today)
+      when "archived" then scope.archived
+      when "all" then scope
+      else scope.current(request_today)
+      end
+    end
+
+    # The cards count the RFQs of the tab shown (`by_status`: the entity and Status chosen, in that tab), so a card's
+    # number is what clicking it lists; the tabs count each tab of the same RFQs.
+    def counts(by_status, entity, latest_ids)
+      base = in_view(by_status, params[:view])
       { open: base.count, new: base.where(new_in_dump_id: latest_ids).count, due_changed: base.where(due_changed_in_dump_id: latest_ids).count,
         due_soon: base.where(quote_submitted: false, due_date: request_today..(request_today + DUE_SOON_DAYS)).count,
         not_submitted: base.where(quote_submitted: false).count, closed: (entity ? Rfq.where(entity: entity) : Rfq).where(open: false).count,
         no_drawing: base.where(id: RfqLine.without_drawing.select(:rfq_id)).count, no_details: base.where(details_synced_at: nil).count,
-        **view_counts(base) }
+        current: by_status.current(request_today).count, past_due: by_status.past_due(request_today).count, archived: by_status.archived.count }
     end
 
-    # The list's tabs (point 5): Open (due today or later), Past due and Archived, of the open RFQs.
-    def view_counts(base)
-      { current: base.current(request_today).count, past_due: base.past_due(request_today).count, archived: base.archived.count }
+    # A quote due date is Deere's: the RFQ list's tabs, cards and archive use today at Deere (US Central), whatever day
+    # the browser sends.
+    def request_today
+      Rfq.deere_today
     end
 
     # { rfq id => { lines:, without_drawing:, requested:, quote:, nq: } } of the listed quote lines (quote / nq: parts
@@ -502,12 +524,16 @@ module Api
              .to_h { |id, lines, none, requested, quote, nq| [ id, { lines: lines, without_drawing: none, requested: requested, quote: quote, nq: nq } ] }
     end
 
-    # Why a SASH PN typed by hand cannot be used, or nil: it must not show the Deere part number (suppliers would see it).
+    # Why a SASH PN typed by hand cannot be used, or nil: it must not show the Deere part number (suppliers would see it),
+    # and it must not be another Deere part's SASH PN already (on any RFQ, or in Products).
     def manual_number_problem(line, number)
       return "A SASH PN has letters, digits and - only (at most 40)." unless number.match?(/\A[A-Z0-9-]{2,40}\z/)
 
       deere = SashPartNumber.problem(number, line.part_number)
-      "The SASH PN must be SASH's own number: #{deere}." if deere
+      return "The SASH PN must be SASH's own number: #{deere}." if deere
+
+      other = Rfqs::SashNumbers.taken_by(number, line.part_number)
+      "#{number} is already the SASH PN of #{other}: each part needs its own number." if other
     end
 
     # A decimal param: nil when blank, :invalid when not a number of 0 or more.
@@ -554,7 +580,7 @@ module Api
     def sash_price_json(line)
       return { sash_price: Serializers.qty(line.sash_price), sash_price_source: { source: "entered" } } if line.sash_price
 
-      found = (@sash_prices ||= Rfqs::SashPrice.call([ line.part_number ]))[line.part_number]
+      found = (@sash_prices ||= Rfqs::SashPrice.call([ line.part_number ], entity: line.rfq.entity))[line.part_number]
       { sash_price: found && Serializers.qty(found[:price]),
         sash_price_source: found && found.except(:price) }
     end
@@ -563,7 +589,7 @@ module Api
       lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, :decision_by, :sash_entered_by, :quoted_vendor, { supplier_sends: %i[vendor sent_by] }, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
                  .order(:quote_number)
       @line_counts = line_counts([ rfq.id ])
-      @sash_prices = Rfqs::SashPrice.call(lines.map(&:part_number))
+      @sash_prices = Rfqs::SashPrice.call(lines.map(&:part_number), entity: rfq.entity)
       @last_quotes = Rfqs::LastQuotes.call(lines.to_a)
       rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)).merge(
         line_items_file: rfq.line_items_file.attached? ? rfq.line_items_file.filename.to_s : nil,
@@ -626,7 +652,7 @@ module Api
 
     def sync_json
       status = RfqSync.status
-      status.merge("running" => status["state"] == "running" && PortalSync.running?, "otp" => OtpHandoff.request(SecurePortal::OTP_KEY)&.except("label"),
+      status.merge("running" => status["state"] == "running" && PortalSync.running?, "otp" => OtpHandoff.request(JdsnRfqPortal::OTP_KEY)&.except("label"),
                    "not_read" => RfqSync.not_read(status), "last_synced" => RfqSync.last_synced,
                    "session_expired_at" => JdsnKeepAliveJob.expired_at)
     end

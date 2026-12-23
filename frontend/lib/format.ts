@@ -69,6 +69,12 @@ export function todayIst(now: Date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(now);
 }
 
+// Today's date at John Deere (US Central time), as YYYY-MM-DD. An RFQ's quote due date is Deere's: it is past due only
+// once that day has ended there (the server's Rfq.deere_today).
+export function todayDeere(now: Date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(now);
+}
+
 // Compact two-part label for an upload, e.g. ["29 Sept", "16:05"] (chart axes).
 export function formatUploadParts(value: string) {
   const d = new Date(value);

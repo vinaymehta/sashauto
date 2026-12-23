@@ -11,8 +11,8 @@ module Rfqs
   #       JDSN RFQ Dump - SASH Inc - YYYY-MM-DD.xlsx    its own extension kept)
   #     John Deere (JDSN)/
   #       RFQ <n>/ …                                    Rfqs::Pack, one folder per RFQ given
-  #     README.txt                                      only when something was left out: what and why, per RFQ by
-  #                                                     position (no Deere PN)
+  #     INTERNAL/README.txt                             only when something was left out: what and why, per RFQ by
+  #                                                     position (it names JD standards: internal)
   #
   # The RFQ folders are only those of the RFQs given (one for the per-RFQ download); the Master Working always lists
   # every open RFQ. Two RFQ folders of the same name get " (2)" …
@@ -102,7 +102,7 @@ module Rfqs
       sections = @notes.group_by(&:first).map do |section, notes|
         "#{section || ROOT}:\n#{notes.map { |(_, text)| "- #{text}" }.join("\n")}"
       end
-      zip.put_next_entry("#{ROOT}/README.txt")
+      zip.put_next_entry("#{INTERNAL}/README.txt")
       zip.write("Left out of this download:\n\n#{sections.join("\n\n")}\n")
     end
 

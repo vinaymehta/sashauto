@@ -42,6 +42,10 @@ class JdsnRfqPortal < SecurePortal
   # The Bulk Quote page opened with no quote line for this supplier (#wait_for_quote_grid).
   class EmptyGrid < StandardError; end
 
+  # The RFQ sync's own SMS code request, apart from the John Deere order sync's (SecurePortal::OTP_KEY): it is asked
+  # for only in the RFQs page's own window, never in the Deere sync popup, and nobody else is messaged about it.
+  OTP_KEY = "jdsn_rfq".freeze
+
   HOME_URL = "https://jdsn.deere.com/".freeze
   # The JDSN Collaboration application that "Launch Application" opens (SOP Part A step 5's page).
   COLLAB_URL = "https://jdsn-collab.deere.com/sc/servlet/com.deere.u90242.sc.view.servlet.SupplierCollaborationServlet".freeze
@@ -191,8 +195,8 @@ class JdsnRfqPortal < SecurePortal
   end
 
   # Deere asks for an SMS code: the saved JDSN sign-in has expired. In a run a person started (Sync from JDSN, Read
-  # again from JDSN): "Remember this device" ticked, the SMS sent, and the run waits for the code in the RFQs page's OTP
-  # box (OtpHandoff; the people ticked in Users → Permissions are told at once, PortalAlerts.otp_needed). Once Deere
+  # again from JDSN): "Remember this device" ticked, the SMS sent, and the run waits for the code in the RFQs page's own
+  # OTP window (OtpHandoff under OTP_KEY; no email, Slack or bell to anyone). Once Deere
   # takes it, the sign-in is saved (tmp/browser_sessions/jdsn.json) and the keep-alive's "expired" mark is cleared, so
   # the next runs need no code until Deere asks again. Any other run stops instead (NeedsOtp): no SMS is ever sent with
   # nobody there to type it.
@@ -209,7 +213,7 @@ class JdsnRfqPortal < SecurePortal
       sleep 4
     end
     puts "[jdsn_rfq] Deere sent an SMS code: waiting for it on the RFQs page"
-    code = handoff.wait_for_code(deadline: deadline, alert: true)
+    code = handoff.wait_for_code(deadline: deadline)
     raise OtpHandoff::TimedOut, "No SMS code was entered within #{OtpHandoff::WAIT_TIMEOUT / 60} minutes." unless code
 
     enter_otp(code)
@@ -484,12 +488,69 @@ class JdsnRfqPortal < SecurePortal
   end
 
   # The Quote # links of the Bulk Quote page's grid: the links that open a quote line's pop-up (openQuoteNumberScreen).
-  # The grid draws each one twice (a fixed and a scrolling copy), so the numbers are made unique.
+  # The grid draws each one twice (a fixed and a scrolling copy), so the numbers are made unique. It draws only the rows
+  # in view (RFQ 718718: 9 of its 37 quote lines), so the grid is scrolled down to the end and every number seen is kept;
+  # the Quote Line Items file is the check (Rfqs::DetailsImport keeps a line it lists but this did not find).
   def quote_links
-    links = @driver.find_elements(xpath: QUOTE_LINK_XPATH)
-    raise "no Quote # links on the Bulk Quote page" if links.empty?
+    found = visible_quote_numbers
+    raise "no Quote # links on the Bulk Quote page" if found.empty?
 
-    links.map { |a| a.attribute("textContent").to_s.squish }.select { |t| t.match?(/\A\d{4,}\z/) }.uniq
+    scroll_grid do
+      found |= visible_quote_numbers
+      false
+    end
+    scroll_grid_to_top
+    found
+  end
+
+  def visible_quote_numbers
+    @driver.find_elements(xpath: QUOTE_LINK_XPATH).map { |a| a.attribute("textContent").to_s.squish }.select { |t| t.match?(/\A\d{4,}\z/) }.uniq
+  rescue Selenium::WebDriver::Error::StaleElementReferenceError
+    []
+  end
+
+  # The box the quote grid scrolls in: the nearest parent of a Quote # link whose content is taller than it.
+  GRID_HOLDER_JS = <<~JS.freeze
+    var link = document.evaluate(arguments[0], document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+    for (var el = link && link.parentElement; el; el = el.parentElement) {
+      var style = getComputedStyle(el);
+      if (el.scrollHeight > el.clientHeight + 4 && /(auto|scroll)/.test(style.overflowY)) return el;
+    }
+    return null;
+  JS
+
+  # Scrolls the grid down a screen at a time from the top, yielding after each step until the block returns true or
+  # the end is reached. Returns the block's last answer. Without a scrolling grid (every row drawn) it yields once.
+  def scroll_grid
+    holder = @driver.execute_script(GRID_HOLDER_JS, QUOTE_LINK_XPATH)
+    return yield unless holder
+
+    @driver.execute_script("arguments[0].scrollTop = 0;", holder)
+    sleep 0.5
+    200.times do
+      return true if yield
+
+      before = @driver.execute_script("return arguments[0].scrollTop;", holder)
+      @driver.execute_script("arguments[0].scrollTop = arguments[0].scrollTop + Math.max(arguments[0].clientHeight * 0.8, 40);", holder)
+      sleep 0.7 # the grid draws the rows now in view
+      return yield if @driver.execute_script("return arguments[0].scrollTop;", holder) == before
+    end
+    false
+  end
+
+  def scroll_grid_to_top
+    holder = @driver.execute_script(GRID_HOLDER_JS, QUOTE_LINK_XPATH)
+    @driver.execute_script("arguments[0].scrollTop = 0;", holder) if holder
+  end
+
+  # Brings a Quote # into the grid's view (the grid only draws the rows in view), so it can be clicked.
+  def reveal_quote(quote)
+    shown = -> { @driver.find_elements(xpath: QUOTE_LINK_XPATH).any? { |a| a.attribute("textContent").to_s.squish == quote && a.displayed? } }
+    return if shown.call
+
+    scroll_grid { shown.call }
+  rescue Selenium::WebDriver::Error::StaleElementReferenceError
+    nil
   end
 
   # Part B steps 3 to 7 for one quote line: open its pop-up, read it, download its attached files, post the comment
@@ -525,6 +586,8 @@ class JdsnRfqPortal < SecurePortal
     attempts = 0
     begin
       attempts += 1
+      @driver.switch_to.default_content
+      reveal_quote(quote)
       step("Quote # #{quote}") { click_text(quote, links_only: true) }
       step("pop-up of #{quote}") { popup }
     rescue Selenium::WebDriver::Error::TimeoutError
@@ -647,14 +710,29 @@ class JdsnRfqPortal < SecurePortal
     label.match?(/save|submit|delete|remove|upload|no.?quote|paste/i)
   end
 
-  # Runs the block (a click that downloads) and waits for the file in `dir`; returns its path.
+  # Runs the block (a click that downloads) and waits for the file in `dir`; returns its path. Only a file that was not
+  # in `dir` before the click counts (not one merely changed in the last second): a part's second attached file, clicked
+  # right after the first, is never taken for the first (Chrome writes a repeated name as "name (1).pdf", a new file).
   def download_file(dir)
     FileUtils.mkdir_p(dir)
     @download_to = dir
-    clicked_at = Time.now - 1
+    before = Dir.glob(File.join(dir, "*")).to_set
     @driver.execute_cdp("Browser.setDownloadBehavior", behavior: "allow", downloadPath: dir)
     yield
-    wait_for_download(clicked_at)
+    wait_for_new_file(dir, before)
+  end
+
+  def wait_for_new_file(dir, before)
+    deadline = Time.now + DOWNLOAD_TIMEOUT
+    loop do
+      files = Dir.glob(File.join(dir, "*")).reject { |f| before.include?(f) }
+      partial = files.any? { |f| f.end_with?(".crdownload", ".tmp") }
+      done = files.reject { |f| f.end_with?(".crdownload", ".tmp") || File.basename(f).start_with?(".") }
+      return done.max_by { |f| File.mtime(f) } if done.any? && !partial
+      raise "SecurePortal: Excel download didn't finish within #{DOWNLOAD_TIMEOUT}s" if Time.now > deadline
+
+      sleep 1
+    end
   end
 
   # Runs one SOP step; a failure names the step and the page it was on, so a JDSN screen that changed is found at once.

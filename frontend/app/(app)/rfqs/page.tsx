@@ -2,13 +2,12 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
-import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayIst } from "@/lib/format";
+import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayDeere } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
 import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, EyeIcon, FileIcon, FileSearchIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
-import { useSession } from "@/components/session";
 import { useToast } from "@/components/toast";
 import { useApi, useDebounced } from "@/components/use-api";
 import { useListQuery } from "@/components/use-list-query";
@@ -76,13 +75,16 @@ const COMMODITY_COLUMNS: ColumnDef[] = [
 
 // The list filters. Status is applied by the server (it chooses the RFQs loaded); the others pick from the RFQs loaded.
 // Part category lists the categories in use (a value is "c:" + the category, encoded, so a comma in it is safe).
-function rfqFilters(categories: string[]): FilterGroup[] {
+// "Past due, not submitted" only where past-due RFQs are listed (not on the Open tab: due today or later).
+function rfqFilters(categories: string[], view: string): FilterGroup[] {
   return [
     { section: "RFQ list", key: "status", label: "Status", defaultValue: "open", options: [
       { value: "open", label: "Open in JDSN" }, { value: "closed", label: "No longer listed" }, { value: "all", label: "All" },
     ] },
     { section: "RFQ list", key: "change", label: "Latest dump", options: [{ value: "new", label: "New in the latest dump" }, { value: "due_changed", label: "Due date changed" }] },
-    { section: "Quote", key: "due", label: "Due date", options: [{ value: "soon", label: "Due in 7 days" }, { value: "overdue", label: "Past due, not submitted" }] },
+    { section: "Quote", key: "due", label: "Due date", options: [
+      { value: "soon", label: "Due in 7 days" }, ...(view === "current" ? [] : [{ value: "overdue", label: "Past due, not submitted" }]),
+    ] },
     { section: "Quote", key: "submitted", label: "Quote submitted", options: [{ value: "yes", label: "Submitted" }, { value: "no", label: "Not submitted" }] },
     { section: "Parts", key: "category", label: "Part category", options: [
       { value: "none", label: "No category" }, ...categories.map((c) => ({ value: `c:${encodeURIComponent(c)}`, label: c })),
@@ -129,7 +131,7 @@ export default function RfqsPage() {
   const q = useDebounced(search.trim());
   const [entity, setEntity] = useState<RfqEntity | "">("");
   const status = list.filters.status || "open";
-  const today = todayIst();
+  const today = todayDeere();
   // The list's tabs (client feedback 22 Dec 2026, point 5): Open (due today or later, nearest due date first), Past due,
   // Archived (due date passed, every part decided). `view`: the last list tab, kept while Sync problems is open.
   const [view, setView] = useState<"current" | "past_due" | "archived">("current");
@@ -146,6 +148,10 @@ export default function RfqsPage() {
   const pickTab = (key: typeof tab) => {
     setTab(key);
     if (key !== "problems" && key !== view) { setView(key); list.resetPage(); }
+    // The Open tab lists no past-due RFQ: its "Past due, not submitted" filter goes.
+    if (key === "current" && list.filters.due?.includes("overdue")) {
+      list.setFilter("due", list.filters.due.split(",").filter((v) => v !== "overdue").join(","));
+    }
   };
   const problems = syncProblems(sync);
   const columns = useTableColumns("rfqs", RFQ_COLUMNS);
@@ -169,17 +175,20 @@ export default function RfqsPage() {
 
   const counts = data?.meta.counts;
   const categories = [...new Set((data?.data ?? []).flatMap((r) => r.part_category?.trim() || []))].sort((a, b) => a.localeCompare(b));
-  const filters = rfqFilters(categories);
+  const filters = rfqFilters(categories, view);
   const picking = PICK_FILTERS.some((k) => list.filters[k]);
   const rows = data ? (picking ? data.data.filter((r) => matches(r, list.filters, today)) : data.data) : [];
   const filtered = !!(q || entity || picking || status !== "open");
   const clearAll = () => { list.clearFilters(); setSearch(""); };
-  // A KPI card shows its RFQs: the open list with only that card's filters.
+  // A KPI card shows its RFQs: the tab it counts (the list's tab and Status, as the server counts them) with only that
+  // card's filters.
   const show = (picked: FilterValues) => {
     list.clearFilters();
+    if (status !== "open") list.setFilter("status", status);
     Object.entries(picked).forEach(([k, v]) => list.setFilter(k, v));
-    pickTab("current");
+    if (tab === "problems") pickTab(view);
   };
+  const viewLabel = { current: "Open (due today or later)", past_due: "Past due", archived: "Archived" }[view];
   return (
     <>
       <PageHeader title="RFQs"
@@ -201,7 +210,7 @@ export default function RfqsPage() {
       {tab === "problems" ? <SyncProblems problems={problems} sync={sync} /> : <>
       {counts && (
         <dl className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5">
-          <Kpi label="Open RFQs" value={formatCount(counts.open)} hint={entity ? SHORT[entity] : "Both entities"} icon={<FileSearchIcon size={16} />}
+          <Kpi label="RFQs" value={formatCount(counts.open)} hint={`${viewLabel} · ${entity ? SHORT[entity] : "Both entities"}`} icon={<FileSearchIcon size={16} />}
                tint="violet" onClick={() => show({})} />
           <Kpi label="New in the latest dump" value={formatCount(counts.new)} hint="First listed in the last download" icon={<PlusIcon size={16} />}
                tint="inc" onClick={() => show({ change: "new" })} />
@@ -306,7 +315,7 @@ function EntityPicker({ value, dumps, onChange }: {
 function Row({ rfq, columns, onOpen, onSave, onSaved }: {
   rfq: Rfq; columns: RfqColumn[]; onOpen: () => void; onSave: (rfq: Rfq, body: object, done: string) => void; onSaved: (rfq: Rfq) => void;
 }) {
-  const today = todayIst();
+  const today = todayDeere();
   const overdue = !!rfq.due_date && rfq.due_date < today && !rfq.quote_submitted && rfq.open;
   const tint = !rfq.open ? "opacity-60" : rfq.new ? "bg-inc-bg/40" : rfq.due_changed ? "bg-tint-amber/40" : "";
   const cell = (key: string): ReactNode => {
@@ -602,16 +611,15 @@ function SyncStatus({ sync, problems, onShowProblems }: { sync: RfqSyncState; pr
   );
 }
 
-// Deere's SMS code, asked for while a sync waits for it: a window in the middle of the page (so it is not missed), and
-// the same box in the sync line under the title after "Later". The people ticked for John Deere sync alerts get the
-// app's own Deere sync window with the same box instead (one window, not two). Once Deere takes the code the JDSN
-// sign-in is saved, so the next syncs need no code until it expires again.
+// Deere's SMS code, asked for while the RFQ sync waits for it: this page's own window in the middle of the page (so it
+// is not missed), and the same box in the sync line under the title after "Later". A separate JDSN session from the
+// John Deere order sync: never in the app's Deere sync window. Once Deere takes the code the JDSN sign-in is saved, so
+// the next syncs need no code until it expires again.
 function OtpBox({ otp, onSent }: { otp: NonNullable<RfqSyncStatus["otp"]>; onSent: () => void }) {
   const notify = useToast();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [later, setLater] = useState<string | null>(null); // the request the window was closed for
-  const ownWindow = !useSession().user?.deere_sync_alerts; // else the app's Deere sync window asks for it
   async function send() {
     setBusy(true);
     try {
@@ -637,7 +645,7 @@ function OtpBox({ otp, onSent }: { otp: NonNullable<RfqSyncStatus["otp"]>; onSen
       {field(false)}
       <Button type="submit" variant="primary" size="sm" disabled={busy || !code.trim()}>{busy ? "Sending…" : "Send code"}</Button>
     </form>
-    {ownWindow && later !== otp.requested_at && (
+    {later !== otp.requested_at && (
       <div className="fixed inset-0 z-[60] flex animate-fade-in items-center justify-center bg-neutral-950/30 p-4 backdrop-blur-sm">
         <form role="dialog" aria-modal="true" aria-labelledby="otp-title" onSubmit={(e) => { e.preventDefault(); void send(); }}
               className="w-full max-w-sm rounded-lg border border-line bg-white p-6 shadow-2xl">
@@ -756,7 +764,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
     try {
       const res = await api.post<{ data: RfqDetail; queued: number; started: boolean }>(`/api/rfqs/${rfq.id}/request_drawing`, { line_ids: chosen.map((l) => l.id) });
       notify(res.started ? `Confirmed for ${res.queued} part${res.queued === 1 ? "" : "s"}: the sync is posting the comment in JDSN now.`
-        : `Confirmed for ${res.queued} part${res.queued === 1 ? "" : "s"}: a sync is running, so the comment is posted on the next JDSN run.`);
+        : `Confirmed for ${res.queued} part${res.queued === 1 ? "" : "s"}: another Deere run is going, so the comment is posted as soon as it ends.`);
       setConfirming(false);
       setPicked([]);
       reload();
@@ -1031,7 +1039,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
 
 // The RFQ panel's first line: how long until it is due, and where its parts stand (SASH PN, drawings, Quote / NQ).
 function RfqSummary({ rfq, lines }: { rfq: Rfq; lines?: RfqLine[] }) {
-  const today = todayIst();
+  const today = todayDeere();
   const days = rfq.due_date ? Math.round((Date.parse(rfq.due_date) - Date.parse(today)) / 86_400_000) : null;
   const due = days === null ? "No due date" : days < 0 ? `${formatCount(-days)} day${days === -1 ? "" : "s"} past due` : days === 0 ? "Due today" : `Due in ${formatCount(days)} day${days === 1 ? "" : "s"}`;
   const drawings = (lines ?? []).flatMap((l) => l.drawings);

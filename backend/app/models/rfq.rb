@@ -10,6 +10,14 @@ class Rfq < ApplicationRecord
     "inc" => { code: "0000383803", label: "SASH Autotech Inc (US)", name: "SASH Autotech, Inc." }
   }.freeze
   ENTITY_KEYS = ENTITIES.keys.freeze
+  # A quote due date is Deere's (JDSN shows a date only): the RFQ is past due once that day has ended in Deere's own time
+  # (Moline, US Central), not at midnight in India, 10 to 11.5 hours earlier.
+  DEERE_TIME_ZONE = "America/Chicago".freeze
+
+  # Today at Deere: an RFQ due before this day is past due (the RFQ list's tabs, the archive, the reminders).
+  def self.deere_today(now = Time.current)
+    now.in_time_zone(DEERE_TIME_ZONE).to_date
+  end
 
   belongs_to :new_in_dump, class_name: "RfqDump", optional: true
   belongs_to :due_changed_in_dump, class_name: "RfqDump", optional: true

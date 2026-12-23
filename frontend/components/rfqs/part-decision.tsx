@@ -56,7 +56,7 @@ export function PartDecision({ rfqId, line, onSaved }: { rfqId: number; line: Rf
       </div>
       {line.decision ? (
         <span className="mt-1 block text-2xs text-ink-faint" title={line.decision_at ? formatDateTime(line.decision_at) : undefined}>
-          {line.decision_auto ? "NQ by itself: due date passed" : `${line.decision_by ?? "—"} · ${formatDateOnly(line.decision_at)}`}
+          {line.decision_auto ? (line.decision === "quote" ? "Quote by itself: quote submitted, price typed" : "NQ by itself: due date passed") : `${line.decision_by ?? "—"} · ${formatDateOnly(line.decision_at)}`}
         </span>
       ) : <span className="mt-1 block text-2xs text-ink-faint">Not decided yet</span>}
     </div>

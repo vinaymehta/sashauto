@@ -1,3 +1,7 @@
+test:
+  service: Disk
+  root: <%= Rails.root.join("tmp/storage_test") %>
+
 # Original uploaded workbooks are retained permanently. Pick the service with
 # ACTIVE_STORAGE_SERVICE. The local disk service must sit on a persistent,
 # backed-up volume in production.

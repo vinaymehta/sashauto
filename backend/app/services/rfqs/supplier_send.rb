@@ -112,14 +112,19 @@ module Rfqs
       RfqSupplierSend.transaction do
         batches.each do |batch|
           key = SecureRandom.uuid
-          batch[:parts].each do |part|
+          sends = batch[:parts].map do |part|
             line = part[:line]
-            records << RfqSupplierSend.create!(
+            RfqSupplierSend.create!(
               rfq_line: line, vendor: batch[:vendor], sent_by: @user, sent_at: now, batch: key, sash_pn: line.sash_pn,
               category: part[:category], eau: line.eau, unit: nil, recipients: batch[:recipients].join(", "),
               files: part[:files].map { |drawing, name| { "drawing_id" => drawing.id, "name" => name } }
             )
           end
+          # The email's own checks, now, on what was just recorded: a send the email would refuse is not saved as sent.
+          refused = RfqSupplierMailer.problems(sends)
+          raise Blocked, refused if refused.any?
+
+          records.concat(sends)
           batch[:batch] = key
         end
       end

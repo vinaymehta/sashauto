@@ -120,7 +120,7 @@ module Rfqs
               else
                 call(drawing.file.download)
               end
-      found.map do |written, code|
+      standards = found.map do |written, code|
         # A steel grade written the JDM way ("JDM 5160H"): it is defined in JDM A0 (carbon, alloy and stainless steels),
         # not a standard of its own on JDSN.
         code = STEEL_STANDARD if steel_grade(written)
@@ -128,6 +128,11 @@ module Rfqs
         RfqDrawingStandard.create_with(reference: written).find_or_create_by!(rfq_drawing: drawing, rfq_standard: standard)
         standard
       end
+      # A link the drawing no longer gives (an older reading, an old spelling of the code such as "JDS G113", a file Deere
+      # replaced) goes with its note, so no note of a standard the drawing does not name is printed on it. Only when the
+      # reading found references: an empty one may be a reading that failed.
+      RfqDrawingStandard.where(rfq_drawing: drawing).where.not(rfq_standard_id: standards.map(&:id)).delete_all if standards.any?
+      standards
     rescue ActiveRecord::RecordNotUnique
       retry # two runs linking the same standard at once: the second finds the first's row
     end

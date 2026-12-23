@@ -15,7 +15,8 @@ class RfqPrepareJob < ApplicationJob
   sidekiq_options retry: false
 
   def perform(rfq_ids = nil)
-    rfqs = Rfq.open.where.not(details_synced_at: nil).where("details_error IS NULL OR details_error NOT LIKE ?", "#{Rfqs::DueDates::NO_QUOTE}%")
+    # Not an archived RFQ (past its due date, every part decided): nothing more to prepare for it.
+    rfqs = Rfq.open.not_archived.where.not(details_synced_at: nil).where("details_error IS NULL OR details_error NOT LIKE ?", "#{Rfqs::DueDates::NO_QUOTE}%")
     rfqs = rfqs.where(id: rfq_ids) if rfq_ids
     lines = RfqLine.listed.where(rfq_id: rfqs.select(:id)).order(:rfq_id, :quote_number).to_a
     log("#{rfqs.count} RFQs, #{lines.size} parts")

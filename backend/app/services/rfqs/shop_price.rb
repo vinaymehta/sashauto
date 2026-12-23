@@ -21,6 +21,7 @@ module Rfqs
 
     def call(lines, all: false, finder: nil, tick: nil)
       @tick = tick
+      @all = all
       targets = lines.select { |line| line.part_number.present? }
       targets = targets.reject { |line| line.online_price.present? } unless all
       return { found: 0, not_found: 0, failed: 0 } if targets.empty?
@@ -54,7 +55,11 @@ module Rfqs
                        price_note: dealer && "Dealer: #{dealer}", price_looked_up_at: Time.current)
           counts[:found] += 1
         else
-          line.update!(price_looked_up_at: Time.current) # looked up, no price: the working sheet shows when
+          # Looked up, no price: the working sheet shows when. Re-pricing all, an online price the shop no longer has is
+          # taken off (not left with today's lookup date as if it were current), so the next step (RDO) tries the part;
+          # a price a person typed in stays.
+          stale = @all && line.online_price && RfqLine::LOOKED_UP_SOURCES.include?(line.price_source) && line.price_entered_by_id.nil?
+          line.update!({ price_looked_up_at: Time.current }.merge(stale ? { online_price: nil, price_currency: nil, price_source: nil, price_note: nil } : {}))
           counts[:not_found] += 1
         end
         failures = 0

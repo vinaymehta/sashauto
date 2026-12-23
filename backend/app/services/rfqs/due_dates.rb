@@ -46,6 +46,7 @@ module Rfqs
         rfq.update!(due_date: date)
         counts[:set] += 1
       end
+      Decisions.reopen_moved # an archived RFQ whose due date Deere moved out is back at once
       counts
     end
 

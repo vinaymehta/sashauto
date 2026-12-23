@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatDateOnly, formatDateTime } from "@/lib/format";
 import type { Rfq } from "@/lib/types";
@@ -11,11 +11,22 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 // confirm before it changes; below the switch, who last changed it and when; for 30 minutes the person who changed it
 // gets Undo (the server restores the value as it was). Every change and undo is in the audit log. The Quote / NQ of
 // each part is separate (PartDecision).
+const UNDO_MS = 30 * 60 * 1000;
+
 export function QuoteSubmittedSwitch({ rfq, onSaved }: { rfq: Rfq; onSaved: (rfq: Rfq) => void }) {
   const notify = useToast();
   const [asking, setAsking] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Undo is offered for UNDO_MS after the change; the list is not reloaded on a timer, so the link hides itself then.
+  const changedAt = rfq.quote_submitted_changed_at;
+  const [expiredFor, setExpiredFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!rfq.quote_submitted_can_undo || !changedAt) return;
+    const timer = setTimeout(() => setExpiredFor(changedAt), Math.max(0, Date.parse(changedAt) + UNDO_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [rfq.quote_submitted_can_undo, changedAt]);
+  const canUndo = rfq.quote_submitted_can_undo && expiredFor !== changedAt;
 
   async function change(value: boolean) {
     setBusy(true);
@@ -65,7 +76,7 @@ export function QuoteSubmittedSwitch({ rfq, onSaved }: { rfq: Rfq; onSaved: (rfq
           {formatDateOnly(who.at)} · {who.by ?? "—"}
         </span>
       )}
-      {rfq.quote_submitted_can_undo && (
+      {canUndo && (
         <button type="button" onClick={undo} disabled={busy} className="text-xs font-medium text-accent hover:underline disabled:opacity-40">
           {busy ? "Undoing…" : "Undo"}
         </button>

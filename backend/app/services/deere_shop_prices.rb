@@ -146,8 +146,10 @@ class DeereShopPrices
 
     private
 
+    # Only a price element of the product page: the first "$x.xx" anywhere on the page could be a cart total, a shipping
+    # banner or another item's price, so a page without one gives no price (the part goes to the next step).
     def read_price
-      text = price_from_elements || price_from_body
+      text = price_from_elements
       return nil unless text
 
       BigDecimal(text.delete(","))
@@ -160,12 +162,6 @@ class DeereShopPrices
         match = element_text(element).match(DeereShopPrices::PRICE_RE)
         return match[1] if match
       end
-      nil
-    end
-
-    def price_from_body
-      driver.find_element(css: "body").text.to_s.match(DeereShopPrices::PRICE_RE)&.[](1)
-    rescue Selenium::WebDriver::Error::WebDriverError
       nil
     end
 

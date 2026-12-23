@@ -30,7 +30,7 @@ module Rfqs
     def initialize(rfq)
       @rfq = rfq
       @lines = rfq.lines.listed.includes(shop_image_attachment: :blob).order(:quote_number).to_a
-      @sash_prices = Rfqs::SashPrice.call(@lines.map(&:part_number)) # Price not typed in: from invoices / Product table
+      @sash_prices = Rfqs::SashPrice.call(@lines.map(&:part_number), entity: rfq.entity) # Price not typed in: invoices / Products
       @last_quotes = Rfqs::LastQuotes.call(@lines)
       @currencies = (@lines.filter_map(&:price_currency) + @last_quotes.values.pluck(:currency) - [ "USD" ]).uniq
     end
@@ -73,11 +73,13 @@ module Rfqs
       rows = [ row_xml(1, HEADERS.map { |h| text_cell(h, 1) }) ]
       @lines.each_with_index do |line, i|
         r = i + 2
-        image = line.shop_image.attached? ? line.shop_image.download : nil
+        image = shop_photo(line)
         @images << { row: r - 1, col: 3, data: image } if image
         @links << { ref: "E#{r}", url: line.shop_url } if line.shop_url.present?
         value_style = line.price_currency.present? && line.price_currency != "USD" ? 6 + @currencies.index(line.price_currency) : 3
         @comments << { ref: "G#{r}", row: r - 1, col: 6, text: price_note(line) } if line.online_price && line.price_source != "deere_shop"
+        fallback = line.sash_price ? nil : @sash_prices[line.part_number]
+        @comments << { ref: "I#{r}", row: r - 1, col: 8, text: fallback_note(fallback) } if fallback
         cells = [
           text_cell(line.part_number, 2), text_cell(line.sash_pn, 2), text_cell(line.description, 2), text_cell(nil, 2),
           text_cell(line.shop_url, 4), number_cell(line.eau, 5), number_cell(line.value, value_style),
@@ -125,6 +127,23 @@ module Rfqs
       style = quote[:currency] == "USD" ? 3 : 6 + @currencies.index(quote[:currency])
       [ number_cell(quote[:price], style), text_cell(quote[:date].in_time_zone.strftime("%-d %b %Y"), 2), text_cell(quote[:rfq_number], 2),
         text_cell(quote[:vendor_name], 2) ]
+    end
+
+    # A Price not typed in (Rfqs::SashPrice): where it came from, so nobody takes it for a quoted price.
+    def fallback_note(found)
+      from = if found[:source] == "invoice"
+               "#{found[:kind] == 'india' ? 'SASH India' : 'SASH Inc'} invoice #{found[:invoice]} of #{found[:invoice_date]&.strftime('%-d %b %Y')}"
+      else
+               "Products (Customer Price per 100 pcs ÷ 100)"
+      end
+      "Not typed in: price from #{from}. Type the quoted Price to replace it."
+    end
+
+    # The part's Deere shop photo, or nil when it is missing from storage (the sheet is still made, without it).
+    def shop_photo(line)
+      line.shop_image.attached? ? line.shop_image.download : nil
+    rescue ActiveStorage::FileNotFoundError
+      nil
     end
 
     def price_note(line)

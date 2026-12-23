@@ -29,6 +29,8 @@ class RfqLine < ApplicationRecord
     "deere_shop" => "shop.deere.com (zip 60191, first dealer)", "rdo" => "RDO Equipment online parts store",
     "aftermarket" => "US aftermarket seller", "other_country" => "Another country's site"
   }.freeze
+  # The price sources the shop lookup itself fills (Rfqs::ShopPrice); the others are typed by a person.
+  LOOKED_UP_SOURCES = %w[deere_shop rdo].freeze
   SASH_PN_SOURCES = %w[product rule manual].freeze
 
   validates :quote_number, presence: true

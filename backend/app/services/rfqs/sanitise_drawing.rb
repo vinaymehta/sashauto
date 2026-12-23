@@ -23,8 +23,8 @@ module Rfqs
     class NotClean < Error; end
 
     # Sanitiser warnings that mean Deere data may be left on the drawing.
-    # ("were left off" is not here: a requirement point that named Deere is dropped, which is the safe outcome, and a
-    # missing note does not hold a drawing back.)
+    # ("were left off" is not here: a requirement point that named Deere is dropped, which is the safe outcome. A note
+    # missing altogether holds the drawing back before it is cleaned: #hold_for_missing_notes.)
     BLOCKING = /\ACheck failed|No title block was found|was not found on the drawing|no text layer|Scanned drawing/
 
     FORBIDDEN = %w[DEERE JOHN CONFIDENTIAL PROPRIETARY COPYRIGHT].freeze
@@ -55,8 +55,9 @@ module Rfqs
         StandardRequirement.apply!(ds.rfq_standard) if ds.requirement.blank? && ds.rfq_standard&.file&.attached?
       end
       # A drawing-practice standard (JDS-G113, the title block) only comes off: no note goes back for it.
-      requirements = @drawing.drawing_standards.reload.includes(:rfq_standard).reject { |ds| ds.rfq_standard&.drawing_practice? }
-                             .map { |ds| { ref: ds.reference, text: ds.requirement, title: ds.rfq_standard&.description } }
+      standards = @drawing.drawing_standards.reload.includes(:rfq_standard).reject { |ds| ds.rfq_standard&.drawing_practice? }
+      hold_for_missing_notes(standards)
+      requirements = standards.map { |ds| { ref: ds.reference, text: ds.requirement, title: ds.rfq_standard&.description } }
 
       result = sanitise_sheets(data, line, requirements)
       warnings = result.report[:warnings] + failed_checks(result, line)
@@ -75,6 +76,24 @@ module Rfqs
     end
 
     private
+
+    # SOP Part F: a Deere standard reference comes off the drawing and its requirement goes on as a note. A reference
+    # whose note is not there yet (the standard not downloaded, withdrawn, not on JDSN, or nothing to copy from it) would
+    # leave the supplier without the requirement: the drawing is held back ("none", with why) until the note is there,
+    # by the standards download or typed with Edit note (a note a person cleared on purpose counts as given).
+    def hold_for_missing_notes(standards)
+      missing = standards.select { |ds| ds.requirement.blank? && !ds.requirement_manual }
+      return if missing.empty?
+
+      why = missing.map do |ds|
+        state = ds.rfq_standard ? ds.rfq_standard.status.tr("_", " ") : "unknown"
+        "#{ds.reference} (#{state == 'active' ? 'downloaded, nothing to copy' : state})"
+      end
+      warning = "Waiting for the requirement note of #{why.join(', ')}: download the standard or write the note (Edit note), then sanitise."
+      @drawing.sanitised_file.purge if @drawing.sanitised_file.attached?
+      @drawing.update!(sanitise_status: "none", sanitise_warnings: [ warning ], sanitised_filename: nil, sanitised_at: nil)
+      raise NotClean, warning
+    end
 
     # DrawingSanitiser cleans one sheet. A drawing of several sheets (612649's 018307.pdf: sheet 2 holds the heat
     # treatment and its own title block) is split, each sheet cleaned on its own (the requirement notes go on sheet 1

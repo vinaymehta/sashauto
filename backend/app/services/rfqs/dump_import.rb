@@ -99,12 +99,17 @@ module Rfqs
           rfq = existing[number] || Rfq.new(entity: @entity, rfq_number: number)
           apply(rfq, data, dump, counts)
         end
-        closed = Rfq.where(entity: @entity, open: true).where.not(rfq_number: rfqs.keys)
-                    .update_all(open: false, closed_at: Time.current, updated_at: Time.current)
+        closing = Rfq.where(entity: @entity, open: true).where.not(rfq_number: rfqs.keys)
+        # A "no drawing" comment still waiting on an RFQ JDSN no longer lists cannot be posted any more (Quote Search
+        # shows open RFQs only): it is not tried again on every run, it is marked failed with why.
+        RfqLine.where(rfq_id: closing.select(:id), comment_status: "queued")
+               .update_all(comment_status: "failed", comment_error: "Not posted: the RFQ is no longer listed in JDSN.", updated_at: Time.current)
+        closed = closing.update_all(open: false, closed_at: Time.current, updated_at: Time.current)
         dump.update!(new_count: counts[:new], due_changed_count: counts[:due_changed], closed_count: closed)
         dump.file.attach(io: File.open(@path, "rb"), filename: dump.original_filename,
                          content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
       end
+      Decisions.reopen_moved # an archived RFQ whose due date Deere moved out is back at once
       AuditLog.record("rfq.dump_imported", user: @user, subject: dump, entity: @entity, source: @source, filename: dump.original_filename,
                                            rfqs: dump.rfqs_count, new: dump.new_count, due_changed: dump.due_changed_count, closed: dump.closed_count)
       dump

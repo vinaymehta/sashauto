@@ -1,38 +1,44 @@
 module Rfqs
-  # SASH's Price on the working sheet (SOP Part D) when none was typed in: the part's price on its latest SASH Inc invoice
-  # (to Deere), else on its latest SASH India invoice, else the Product table's Customer Price. Prices per piece, as on
-  # the invoices: the Customer Price is Deere's Unit Price per 100 pcs (Products::SyncFromUpload), so it is divided by 100.
+  # SASH's Price on the working sheet (SOP Part D) when none was typed in: the part's price on its latest invoice of the
+  # RFQ's own entity (an Inc RFQ: SASH Inc's invoice to Deere; an India RFQ: SASH India's), else the Product table's
+  # Customer Price, else the other entity's latest invoice. The other entity's price is not the one Deere pays this
+  # entity (SASH India's invoice prices run 25 to 30% under SASH Inc's), so it comes last. Without an entity: Inc, India,
+  # then Products. Prices per piece, as on the invoices: the Customer Price is Deere's Unit Price per 100 pcs
+  # (Products::SyncFromUpload), so it is divided by 100. The working sheet marks a Price taken from here (a comment).
   #
-  #   Rfqs::SashPrice.call(%w[JXN283804])
+  #   Rfqs::SashPrice.call(%w[JXN283804], entity: "inc")
   #   # => { "JXN283804" => { price: 10.55, source: "invoice", invoice: "EX/26-27/012", invoice_date: Date, kind: "inc" } }
   class SashPrice
     KIND_ORDER = %w[inc india].freeze
 
-    def self.call(part_numbers)
-      new(part_numbers).call
+    def self.call(part_numbers, entity: nil)
+      new(part_numbers, entity).call
     end
 
-    def initialize(part_numbers)
+    def initialize(part_numbers, entity = nil)
       @parts = Array(part_numbers).compact.uniq
+      @entity = KIND_ORDER.include?(entity.to_s) ? entity.to_s : nil
     end
 
     def call
       return {} if @parts.empty?
 
-      found = from_invoices
+      first, last = @entity ? [ [ @entity ], KIND_ORDER - [ @entity ] ] : [ KIND_ORDER, [] ]
+      found = from_invoices(first)
       Product.where(part_number: @parts - found.keys).where.not(customer_price: nil).pluck(:part_number, :customer_price).each do |part, price|
         found[part] ||= { price: price.to_d / 100, source: "product" }
       end
+      from_invoices(last).each { |part, info| found[part] ||= info } if last.any?
       found
     end
 
     private
 
-    def from_invoices
-      invoices = Invoice.active
+    def from_invoices(kinds)
+      invoices = Invoice.active.where(kind: kinds)
                         .where("EXISTS (SELECT 1 FROM jsonb_array_elements(lines) l WHERE l->>'part_number' IN (?))", @parts)
                         .order(invoice_date: :desc, id: :desc).to_a
-                        .sort_by.with_index { |i, n| [ KIND_ORDER.index(i.kind) || KIND_ORDER.size, n ] }
+                        .sort_by.with_index { |i, n| [ kinds.index(i.kind) || kinds.size, n ] }
       invoices.each_with_object({}) do |invoice, found|
         Array(invoice.lines).each do |line|
           part = line["part_number"]

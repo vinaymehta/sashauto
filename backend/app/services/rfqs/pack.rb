@@ -12,8 +12,8 @@ module Rfqs
   #       02 JD Standards/                each downloaded Deere standard the drawings reference, once
   #     03 Sanitised/                     each sanitised drawing as <SASH PN>_<rev>.pdf (never the Deere PN)
   #
-  # The folders are always there (a directory entry each), empty or not. Sanitised drawings go in whatever their
-  # status. A name used twice in a folder gets " (2)", " (3)" … What was left out comes back as notes (what and
+  # The folders are always there (a directory entry each), empty or not. A sanitised drawing goes in only when the
+  # Supplier pack would take it (#add_sanitised). A name used twice in a folder gets " (2)", " (3)" … What was left out comes back as notes (what and
   # why, by position, no Deere PN) for the caller's README.txt.
   #
   # Reads only: the caller refreshes the SASH PNs first (Rfqs::SashNumbers) when it wants them current.
@@ -98,12 +98,18 @@ module Rfqs
       end
     end
 
+    # Only what the Supplier pack would take (03 Sanitised is outside INTERNAL): a clean copy (ready), under the part's
+    # current SASH PN, newer than Deere's file. Anything else is left out with a note.
     def add_sanitised(zip, drawings)
       drawings.each_with_index do |(line, drawing), i|
         if line.sash_pn.blank?
           @notes << "drawing #{i + 1}: no SASH part number yet, so no sanitised drawing."
-        elsif !drawing.sanitised_file.attached?
+        elsif SashPartNumber.problem(line.sash_pn, line.part_number)
+          @notes << "drawing #{i + 1}: its SASH part number shows the Deere number, so no sanitised drawing."
+        elsif !SupplierPack::SANITISED.include?(drawing.sanitise_status) || !drawing.sanitised_file.attached?
           @notes << "drawing #{i + 1}: not sanitised yet."
+        elsif (why = SupplierPack.stale_reason(line, drawing))
+          @notes << "drawing #{i + 1}: left out, #{why.sub(/ \([^)]*\)/, '')}"
         else
           name = [ line.sash_pn, line.revision.to_s.strip.presence ].compact.join("_")
           add_file(zip, SANITISED, "#{name}.pdf", drawing.sanitised_file, "drawing #{i + 1} (sanitised)")

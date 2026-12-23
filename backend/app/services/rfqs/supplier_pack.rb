@@ -6,9 +6,9 @@ module Rfqs
   # original, a JD standard, the Quote Line Items, the working sheet, the RFQ number or a note naming a Deere part. The
   # full RFQ pack (Rfqs::Pack) stays internal.
   #
-  # Made only when every part of the RFQ has a usable SASH PN (SashPartNumber: not missing, not a Deere number) and each
-  # sanitised drawing carries the part's current SASH PN in its name, without the Deere number (#problems). A drawing not
-  # sanitised (yet, or not clean) is left out (#left_out).
+  # Made only when every part in it has a usable SASH PN (SashPartNumber: not missing, not a Deere number) and each
+  # sanitised drawing carries the part's current SASH PN in its name, without the Deere number, and is newer than Deere's
+  # file (#problems). A drawing not sanitised (yet, or not clean) is left out (#left_out), and so are NQ parts.
   #
   # Reads only: the caller refreshes the SASH PNs first (Rfqs::SashNumbers).
   #
@@ -37,10 +37,14 @@ module Rfqs
       "Supplier pack #{Time.current.to_date.iso8601}.zip"
     end
 
-    # Why the pack cannot be made (internal: names the Deere part), empty when it can.
+    # Why the pack cannot be made (internal: names the Deere part), empty when it can. Only the parts that go in it are
+    # checked (a part with a sanitised drawing; for a send, every part chosen): a part with no drawing, or one not
+    # sanitised yet, is left out (#left_out), it does not stop the rest.
     def problems
       @problems ||= begin
-        list = lines.filter_map do |line|
+        packed = files.map { |line, _drawing, _name| line.id }.to_set
+        checked = @line_ids ? lines : lines.select { |line| packed.include?(line.id) }
+        list = checked.filter_map do |line|
           why = SashPartNumber.problem(line.sash_pn, line.part_number)
           "#{label(line)}: #{why}." if why
         end
@@ -89,13 +93,32 @@ module Rfqs
       raise
     end
 
+    # Why a sanitised copy may not go out as it is, or nil: it was made under another SASH PN (its title block carries
+    # that one), its name holds the Deere number, or Deere's file changed after it was sanitised (a new revision under
+    # the same name: the copy shows the old drawing). It must be sanitised again first. Rfqs::Pack uses it too.
+    def self.stale_reason(line, drawing)
+      name = SashPartNumber.bare(drawing.sanitised_filename)
+      core = SashPartNumber.bare(line.part_number).delete_prefix("JX")
+      if core.length >= 4 && name.include?(core)
+        "the sanitised drawing's name carries the Deere number: sanitise it again."
+      elsif line.sash_pn.blank? || !name.start_with?(SashPartNumber.bare(line.sash_pn))
+        "the drawing was sanitised under another SASH PN (#{drawing.sanitised_filename}): sanitise it again."
+      elsif drawing.sanitised_at && drawing.downloaded_at && drawing.downloaded_at > drawing.sanitised_at
+        "Deere's drawing changed after it was sanitised (#{drawing.filename}): sanitise it again."
+      elsif drawing.drawing_standards.any? { |ds| ds.requirement.blank? && !ds.requirement_manual && !ds.rfq_standard&.drawing_practice? }
+        "a JD standard on the drawing has no requirement note yet, so the copy lacks it: add the note, then sanitise again."
+      end
+    end
+
     private
 
     def lines
       @lines ||= begin
         scope = @rfq.lines.listed
-        scope = scope.where(id: @line_ids) if @line_ids
-        scope.order(:quote_number).includes(drawings: { sanitised_file_attachment: :blob }).to_a
+        # A part SASH does not quote (NQ) is not asked from suppliers. A send names its parts (Rfqs::SupplierSend refuses
+        # an NQ one itself).
+        scope = @line_ids ? scope.where(id: @line_ids) : scope.where("rfq_lines.decision IS NULL OR rfq_lines.decision <> 'nq'")
+        scope.order(:quote_number).includes(drawings: [ { sanitised_file_attachment: :blob }, { drawing_standards: :rfq_standard } ]).to_a
       end
     end
 
@@ -107,16 +130,9 @@ module Rfqs
       "Quote #{line.quote_number} (#{line.part_number})"
     end
 
-    # A sanitised drawing made under another SASH PN (its title block carries that one), or whose name holds the Deere
-    # number: it must be sanitised again first.
     def stale(line, drawing)
-      name = SashPartNumber.bare(drawing.sanitised_filename)
-      core = SashPartNumber.bare(line.part_number).delete_prefix("JX")
-      if core.length >= 4 && name.include?(core)
-        "#{label(line)}: the sanitised drawing's name carries the Deere number: sanitise it again."
-      elsif !name.start_with?(SashPartNumber.bare(line.sash_pn))
-        "#{label(line)}: the drawing was sanitised under another SASH PN (#{drawing.sanitised_filename}): sanitise it again."
-      end
+      why = self.class.stale_reason(line, drawing)
+      "#{label(line)}: #{why}" if why
     end
   end
 end

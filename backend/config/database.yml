@@ -10,6 +10,11 @@ development:
   <<: *default
   database: order_tracker_development
 
+# Automated tests (bin/rails test): their own empty database, filled and emptied by each test; never the copy above.
+test:
+  <<: *default
+  database: order_tracker_test
+
 production:
   <<: *default
   url: <%= ENV["DATABASE_URL"] %>

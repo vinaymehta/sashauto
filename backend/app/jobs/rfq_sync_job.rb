@@ -10,23 +10,36 @@
 # Run by hand for now: Sync from JDSN on the RFQs page, Get details / Read again from JDSN on an RFQ (`only`), and
 # a "no drawing" comment an RFQ user confirmed (Request drawing: never queued by the sync itself). No schedule of its own; with RFQ_IN_DAILY_SYNC=true (.env) it also runs
 # right after the 08:00 order sync (SecurePortalSyncJob), on the session that sync just signed in with. One Deere
-# sign-in at a time: it takes the order sync's lock (PortalSync); a run that finds it taken fails with a message to try
-# again (a queued comment then waits for the next run). When Deere asks for the SMS OTP, the RFQs page and the John
-# Deere sync popup show the OTP box (OtpHandoff). The Deere shop photos and links are not looked up here: only by
+# sign-in at a time: it takes the order sync's lock (PortalSync); a run a person asked for that finds it taken waits
+# for it (LOCK_WAIT), so a confirmed comment is posted once the other run ends. When Deere asks for the SMS OTP, only the RFQs page's own
+# window asks for it (OtpHandoff under JdsnRfqPortal::OTP_KEY: not the John Deere sync popup, no message to anyone). The Deere shop photos and links are not looked up here: only by
 # "Look up images and links" on a working sheet (RfqShopLookupJob).
 class RfqSyncJob < ApplicationJob
   # Not retried: each retry would sign in to Deere again (and could send another SMS). The next run tries again.
   sidekiq_options retry: false
 
   DETAILS_BUDGET = 2.hours
+  # A run a person asked for (Sync from JDSN, Read again, a confirmed "no drawing" comment) that finds another Deere run
+  # holding the sign-in (the keep-alive, the standards download, a price lookup, the order sync) waits for it: tried again
+  # every LOCK_WAIT, up to LOCK_TRIES times (3 hours), instead of failing and leaving a comment unposted.
+  LOCK_WAIT = 5.minutes
+  LOCK_TRIES = 36
 
-  # `only`: ids of the RFQs to read (no dumps).
-  def perform(trigger = "schedule", user_id = nil, only = nil)
+  # `only`: ids of the RFQs to read (no dumps). `attempt`: how many times it has waited for the lock.
+  def perform(trigger = "schedule", user_id = nil, only = nil, attempt = 0)
     by = user_id && User.find_by(id: user_id)&.name
     token = SecureRandom.hex(8)
     unless PortalSync.lock(token)
-      RfqSync.write(trigger: trigger, by: by, state: "failed", finished_at: Time.current, results: [], details: [],
-                    error: "Another Deere sync was running. Try again in a few minutes.")
+      if trigger == "manual" && attempt < LOCK_TRIES
+        self.class.set(wait: LOCK_WAIT).perform_later(trigger, user_id, only, attempt + 1)
+        return
+      end
+      RfqSync.comment_run_over
+      if RfqSync.status["state"] != "running"
+        # Never written over a sync that is running (it holds the lock): the page would show it failed while it works.
+        RfqSync.write(trigger: trigger, by: by, state: "failed", finished_at: Time.current, results: [], details: [],
+                      error: "Another Deere run held the sign-in for too long. Try again later.")
+      end
       return
     end
 
@@ -57,6 +70,7 @@ class RfqSyncJob < ApplicationJob
       failure = e
     ensure
       error ||= "Stopped before it finished." unless finished # Sidekiq shutting down
+      RfqSync.comment_run_over unless @comments_reached
       RfqSync.write(@run.merge(state: error ? "failed" : "done", finished_at: Time.current, results: @results, details: @details, error: error))
       keeper.kill
       PortalSync.unlock(token)
@@ -99,6 +113,7 @@ class RfqSyncJob < ApplicationJob
   end
 
   def details(portal, only)
+    drop_closed_comments
     deadline = Time.current + DETAILS_BUDGET
     targets = targets(only)
     targets.each_with_index do |rfq, i|
@@ -118,6 +133,9 @@ class RfqSyncJob < ApplicationJob
   # each of those RFQs is opened once more and the comments posted. One pass: a posted or failed comment is no longer
   # queued, so nothing loops.
   def post_comments(portal)
+    # Comments confirmed from here on need a run of their own (Api::RfqsController#request_drawing).
+    @comments_reached = true
+    RfqSync.comment_run_over
     rfqs = Rfq.open.where(id: RfqLine.listed.where(comment_status: "queued").select(:rfq_id)).order(:id).to_a
     rfqs.each_with_index do |rfq, i|
       progress("Posting the no-drawing comments on RFQ #{rfq.rfq_number} (#{i + 1} of #{rfqs.size})")
@@ -146,23 +164,34 @@ class RfqSyncJob < ApplicationJob
 
   # The RFQs to read this run, in order (see the class comment).
   def targets(only)
-    with_comments = Rfq.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
+    with_comments = Rfq.open.where(id: RfqLine.where(comment_status: "queued").select(:rfq_id)).order(:due_date).to_a
     return (with_comments + Rfq.where(id: only).order(:due_date).to_a).uniq if only
 
     # Every open RFQ not read yet, past due or not, and also one whose Bulk Quote page had no quote line last time
     # (JdsnRfqPortal::EmptyGrid; it used to wait a day): the sync runs only by hand, so each run tries them all again.
+    # Also one archived before it was ever read (gone past due first: archived with no parts), so its parts are known.
     never = Rfq.open.where(details_synced_at: nil).order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
     # SASH answered No Quote on every line (Rfqs::DueDates, refreshed by every sync just before this): nothing to read.
     # Not silent: the Sync problems tab lists it with that reason (RfqSync.not_read).
     never.reject! { |rfq| rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE) }
-    (with_comments + never).uniq
+    # Read, but not all of it (a quote line or a drawing missing, Rfqs::DetailsImport::INCOMPLETE): read again.
+    partly = Rfq.open.not_archived.where("details_error LIKE ?", "#{Rfqs::DetailsImport::INCOMPLETE}%")
+                .order(Arel.sql("due_date ASC NULLS LAST"), :id).to_a
+    (with_comments + never + partly).uniq
+  end
+
+  # A "no drawing" comment still waiting on an RFQ JDSN no longer lists can never be posted (Quote Search shows open RFQs
+  # only): marked failed with why, so it is not tried on every run (Rfqs::DumpImport does it for RFQs it closes).
+  def drop_closed_comments
+    RfqLine.where(comment_status: "queued", rfq_id: Rfq.where(open: false).select(:id))
+           .update_all(comment_status: "failed", comment_error: "Not posted: the RFQ is no longer listed in JDSN.", updated_at: Time.current)
   end
 
   # The online price of every part without one (Rfqs::ShopPrice: Deere shop, then RDO), through this run's VPN: the
   # Deere shop blocks the server's own address for good (CloudFront 403 since 8 Dec 2026). After the RFQs are read and
   # before the standards download (RfqStandardsJob). A failure here only leaves those prices empty.
   def prices(portal)
-    lines = RfqLine.listed.joins(:rfq).where(rfqs: { open: true }).where.not(rfqs: { details_synced_at: nil })
+    lines = RfqLine.listed.joins(:rfq).where(rfqs: { open: true, archived_at: nil }).where.not(rfqs: { details_synced_at: nil })
                    .where(online_price: nil).order("rfqs.due_date ASC NULLS LAST", :quote_number).to_a
     return if lines.empty?
 

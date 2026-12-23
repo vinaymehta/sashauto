@@ -12,13 +12,37 @@ module Rfqs
   #    carries a Deere part number (SashPartNumber), is a clash: the part gets no number until an RFQ user enters one by
   #    hand.
   #
-  # A number entered by hand ("manual") is kept as it is, only checked for a clash.
+  # A number entered by hand ("manual") is kept as it is, only checked for a clash. A number once given never changes by
+  # itself (a supplier may already have it on a sheet): editing the commodity keywords only numbers the parts without
+  # one; a part added to Products since takes its SASH PN there (until its drawing is sanitised). The same Deere part in
+  # a later RFQ gets the same number: Products' one, else the one typed by hand for it on an earlier RFQ (or the letter
+  # chosen for it there), else the rule's (the same part and letter always make the same number).
   #
   #   Rfqs::SashNumbers.call(rfq.lines)      # every line given
   #   Rfqs::SashNumbers.generate("JXN182059", "S")   # => "NS950281"
   class SashNumbers
     def self.call(lines)
       new.call(lines)
+    end
+
+    # SQL: a column's letters and digits only, upper case (SashPartNumber.bare).
+    def self.bare_sql(column)
+      "regexp_replace(upper(coalesce(#{column}, '')), '[^A-Z0-9]', '', 'g')"
+    end
+
+    # The Deere part (and where) that `number` is already the SASH PN of, other than `part_number`: on any RFQ's working
+    # sheet or in Products; nil when it is free. Compared by letters and digits ("SA-3380" = "SA3380").
+    def self.taken_by(number, part_number)
+      bare = SashPartNumber.bare(number)
+      own = SashPartNumber.bare(part_number)
+      return nil if bare.empty?
+
+      other = RfqLine.where("#{bare_sql('rfq_lines.sash_pn')} = ?", bare).where.not("#{bare_sql('rfq_lines.part_number')} = ?", own)
+                     .includes(:rfq).first
+      return "#{other.part_number} (RFQ #{other.rfq.rfq_number})" if other
+
+      product = Product.where("#{bare_sql('products.sash_part')} = ?", bare).where.not("#{bare_sql('products.part_number')} = ?", own).first
+      "#{product.part_number} in Products" if product
     end
 
     def self.generate(part_number, letter)
@@ -51,7 +75,8 @@ module Rfqs
           # Text in brackets only adds detail: "CAP (SPINDLE)" is a cap.
           words = " #{part.gsub(/\([^)]*\)?/, ' ').gsub(/[^A-Z0-9]+/, ' ').squish} "
           at = @commodities.filter_map do |c|
-            pos = c.keywords.filter_map { |k| words.rindex(" #{k} ") }.max
+            # A keyword is matched as the description is: "O-RING" and "U-BOLT" as "O RING" and "U BOLT".
+            pos = c.keywords.filter_map { |k| words.rindex(" #{k.upcase.gsub(/[^A-Z0-9]+/, ' ').squish} ") }.max
             [ c.letter, pos ] if pos
           end
           return [ at.one? ? at.first.first : nil, at.map(&:first) ] if at.any?
@@ -66,25 +91,39 @@ module Rfqs
       return if line.part_number.blank?
 
       attrs = if line.sash_pn_source == "manual" && line.sash_pn.present?
-        { sash_pn_note: clash(line, line.sash_pn) }
-      elsif line.sash_pn_source == "rule" && line.sash_pn.present? && !line.commodity_manual &&
-            line.drawings.where.not(sanitised_filename: nil).exists?
+        { sash_pn_note: clash(line, line.sash_pn) || (line.sash_pn_note if line.sash_pn_copied && line.sash_pn_note.to_s.start_with?(COPIED)) }
+      elsif kept_rule?(line) && line.drawings.where.not(sanitised_filename: nil).exists?
         # Its sanitised drawing already carries this number (file name and title block): it never changes, even when the
-        # commodity table changes later. A letter an RFQ user chose does change it (the drawing is then sanitised again:
-        # Api::RfqsController#update_line).
+        # commodity table changes later. A letter an RFQ user chooses clears it first (Api::RfqsController#update_line),
+        # and the drawing is sanitised again.
         {}
       elsif (product = Product.find_by(part_number: line.part_number)) && product.sash_part.present? &&
-            !(bad = SashPartNumber.problem(product.sash_part, line.part_number))
-        { sash_pn: product.sash_part, sash_pn_source: "product", sash_pn_note: nil }
+            !(bad = product_problem(product, line.part_number))
+        { sash_pn: product.sash_part, sash_pn_source: "product", sash_pn_copied: false, sash_pn_note: nil }
+      elsif kept_rule?(line)
+        # Given once: kept (a commodity keyword edited later does not change or clear it).
+        {}
+      elsif !line.commodity_manual && (typed = typed_before(line))
+        # A letter chosen on this part goes before a number typed on another RFQ.
+        { sash_pn: typed.sash_pn, sash_pn_source: "manual", sash_pn_copied: true,
+          sash_pn_note: clash(line, typed.sash_pn) || "#{COPIED} #{typed.rfq.rfq_number}." }
       else
         by_rule(line, product, bad)
       end
       line.update_columns(attrs.merge(updated_at: Time.current)) if attrs.any? { |k, v| line[k] != v }
     end
 
+    COPIED = "Typed by hand for this part on RFQ".freeze
+
+    # A number the rule gave, still the one the part's letter makes (a letter chosen by hand made it, or none was chosen).
+    def kept_rule?(line)
+      line.sash_pn_source == "rule" && line.sash_pn.present? &&
+        (!line.commodity_manual || line.sash_pn == self.class.generate(line.part_number, line.commodity_letter))
+    end
+
     # `bad`: why Products' SASH part for the part cannot be used (SashPartNumber), if it has one.
     def by_rule(line, product, bad = nil)
-      letter = line.commodity_manual ? line.commodity_letter : nil
+      letter = line.commodity_manual ? line.commodity_letter : chosen_before(line)
       fits = []
       letter, fits = commodity_for(line.description, line.shop_description) unless letter
       unless letter
@@ -98,19 +137,38 @@ module Rfqs
       note = problem || if bad then "Not taken from Products: #{bad}. Correct the SASH part in Products; this number is new."
                         elsif product then "In Products without a SASH PN: this number is new."
                         end
-      { commodity_letter: letter, sash_pn: problem ? nil : number, sash_pn_source: problem ? nil : "rule", sash_pn_note: note }
+      { commodity_letter: letter, sash_pn: problem ? nil : number, sash_pn_source: problem ? nil : "rule", sash_pn_copied: false, sash_pn_note: note }
     end
 
-    # Why the number cannot be used (it is another Deere part's), or nil.
+    # Why the number cannot be used (it is or carries the Deere number, or it is another Deere part's), or nil.
     def clash(line, number)
       deere = SashPartNumber.problem(number, line.part_number)
       return "#{deere}: enter a SASH PN by hand." if deere
 
-      other = RfqLine.where(sash_pn: number).where.not(part_number: line.part_number).includes(:rfq).first
-      return "#{number} is already #{other.part_number}'s (RFQ #{other.rfq.rfq_number}): enter a SASH PN by hand." if other
+      other = self.class.taken_by(number, line.part_number)
+      "#{number} is already the SASH PN of #{other}: enter a SASH PN by hand." if other
+    end
 
-      product = Product.where(sash_part: number).where.not(part_number: line.part_number).first
-      "#{number} is already #{product.part_number}'s in Products: enter a SASH PN by hand." if product
+    # Why Products' SASH part cannot be this part's SASH PN, or nil: it is (or carries) the Deere number, or Products
+    # gives it to another Deere part too (two parts would share one number).
+    def product_problem(product, part_number)
+      SashPartNumber.problem(product.sash_part, part_number) ||
+        (other = self.class.taken_by(product.sash_part, part_number)) && "#{product.sash_part} is also the SASH PN of #{other}"
+    end
+
+    # The SASH PN typed by hand for the same Deere part on another RFQ (the latest), so a repeat part keeps its number.
+    # Only one a person typed, never a copy of it (sash_pn_copied).
+    def typed_before(line)
+      RfqLine.where(sash_pn_source: "manual", sash_pn_copied: false).where.not(sash_pn: [ nil, "" ]).where.not(id: line.id)
+             .where("#{self.class.bare_sql('rfq_lines.part_number')} = ?", SashPartNumber.bare(line.part_number))
+             .includes(:rfq).order(updated_at: :desc).first
+    end
+
+    # The commodity letter chosen by hand for the same Deere part on another RFQ (the latest), or nil.
+    def chosen_before(line)
+      RfqLine.where(commodity_manual: true).where.not(commodity_letter: nil).where.not(id: line.id)
+             .where("#{self.class.bare_sql('rfq_lines.part_number')} = ?", SashPartNumber.bare(line.part_number))
+             .order(updated_at: :desc).pick(:commodity_letter)
     end
 
     def name_of(letter)

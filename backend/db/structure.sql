@@ -2023,7 +2023,8 @@ CREATE TABLE public.rfq_drawing_standards (
     reference character varying NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    requirement text
+    requirement text,
+    requirement_manual boolean DEFAULT false NOT NULL
 );
 
 
@@ -2184,6 +2185,7 @@ CREATE TABLE public.rfq_lines (
     sash_entered_by_id bigint,
     sash_entered_at timestamp(6) without time zone,
     quoted_vendor_id bigint,
+    sash_pn_copied boolean DEFAULT false NOT NULL,
     CONSTRAINT rfq_lines_comment_status_valid CHECK (((comment_status IS NULL) OR ((comment_status)::text = ANY ((ARRAY['queued'::character varying, 'posted'::character varying, 'failed'::character varying])::text[])))),
     CONSTRAINT rfq_lines_decision_valid CHECK (((decision IS NULL) OR ((decision)::text = ANY ((ARRAY['quote'::character varying, 'nq'::character varying])::text[])))),
     CONSTRAINT rfq_lines_drawing_status_valid CHECK (((drawing_status)::text = ANY ((ARRAY['unknown'::character varying, 'found'::character varying, 'none'::character varying])::text[]))),
@@ -5248,6 +5250,8 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261223200002'),
+('20261223200001'),
 ('20261223100001'),
 ('20261222500003'),
 ('20261222500002'),
