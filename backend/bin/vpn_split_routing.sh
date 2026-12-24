@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Keeps inbound SSH (:22) and the web server (:80) -- and their reply traffic --
-# on the box's REAL uplink while an openvpn tunnel (ExpressVPN pushes
+# on the box's REAL uplink while an openvpn tunnel (NordVPN pushes
 # `redirect-gateway def1`) has taken over the default route. Without this, the
 # replies to connections that arrived on the real interface try to leave via
 # tun0, get dropped as asymmetric, and the box becomes unreachable over SSH/HTTP

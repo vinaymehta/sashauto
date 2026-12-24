@@ -1,6 +1,6 @@
 # Wraps bin/vpn_split_routing.sh so SSH (:22) and the Rails web server (:80)
 # stay reachable while one or more "vpn" queue scraper services below have
-# openvpn connected. ExpressVPN's .ovpn configs push `redirect-gateway def1`,
+# openvpn connected. NordVPN pushes `redirect-gateway def1`,
 # which replaces the box's default route with the tunnel the moment openvpn
 # connects -- without this, inbound SSH/HTTP replies try to leave via tun0
 # and get dropped, and the server goes unresponsive until the VPN
@@ -19,7 +19,7 @@
 # LOCK_FILE, so it stays correct whichever combination of callers overlaps.
 #
 # Usage (preferred): wrap the scraping in .with_vpn -- see e.g. insperity.rb.
-#   VpnSplitRouter.with_vpn(config: 'my_expressvpn_usa_-_new_york_udp.ovpn') do
+#   VpnSplitRouter.with_vpn(config: 'nordvpn_usa_new_york_udp.ovpn') do
 #     ... scraping ...
 #   end
 #
@@ -33,7 +33,7 @@ require "securerandom"
 class VpnSplitRouter
   SCRIPT = Rails.root.join("bin", "vpn_split_routing.sh").to_s
   PORTS = "22 80 443" # nginx serves HTTPS on 443 too -- leaving it out made the site hang
-  DEFAULT_CONFIG = "my_expressvpn_usa_-_new_york_udp.ovpn"
+  DEFAULT_CONFIG = "nordvpn_usa_new_york_udp.ovpn"
   STATE_FILE = Rails.root.join("tmp", "vpn_split_router_state.json").to_s
   LOCK_FILE = Rails.root.join("tmp", "vpn_split_router.lock").to_s
 
@@ -114,6 +114,7 @@ class VpnSplitRouter
   end
 
   class UnprotectedRouteError < StandardError; end
+  class TunnelError < StandardError; end
 
   # Connects openvpn + split-routing, yields, then tears both down --
   # safe to call concurrently: each call gets its own openvpn process on its
@@ -154,7 +155,7 @@ class VpnSplitRouter
     # and a stuck session counter. Ignore it so the ensure below always completes.
     old_hup = Signal.trap("HUP", "IGNORE")
     begin
-      wait_for_tunnel
+      wait_for_tunnel(log_file)
       reapply!
       # openvpn can re-push routes on a ping-restart/reconnect; keep the SSH/HTTP
       # exception pinned for as long as the tunnel is up.
@@ -179,13 +180,18 @@ class VpnSplitRouter
     end
   end
 
-  # Blocks until openvpn has brought up its tun interface (up to 60s) instead
-  # of sleeping a fixed 10s, then gives routes a moment to settle. Falls back
-  # to proceeding anyway on timeout, as the old fixed sleep did.
-  def self.wait_for_tunnel(timeout: 60)
+  # Blocks until openvpn says the tunnel is up (up to 60s), then gives routes a
+  # moment to settle. Raises when it does not come up (wrong login, server down):
+  # going on would open Deere from this server's own address.
+  def self.wait_for_tunnel(log_file, timeout: 60)
     deadline = Time.now + timeout
-    until Time.now > deadline
-      break if `ip -o addr show 2>/dev/null`.match?(/^\d+:\s+tun\d+\s.*inet /)
+    loop do
+      log = File.exist?(log_file) ? File.read(log_file).scrub : ""
+      break if log.include?("Initialization Sequence Completed")
+      raise TunnelError, "the VPN refused the login (check auth-user-pass in the .ovpn file)" if log.include?("AUTH_FAILED")
+      if Time.now > deadline
+        raise TunnelError, "the VPN did not connect in #{timeout}s: #{log.lines.last.to_s.strip}"
+      end
 
       sleep 1
     end
@@ -193,7 +199,7 @@ class VpnSplitRouter
   end
 
   # Re-applies the (idempotent) split-routing exception AFTER the tunnel is
-  # up. openvpn's redirect-gateway/route pushes and ExpressVPN configs can
+  # up. openvpn's redirect-gateway/route pushes and its config can
   # reset routing state when they connect, which silently undoes a setup that
   # only ran beforehand -- the old enable! flow ran after connecting, which is
   # why it kept SSH/HTTP reachable.
