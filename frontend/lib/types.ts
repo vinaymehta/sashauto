@@ -1197,6 +1197,7 @@ export interface RfqLine {
   sash_pn: string | null;
   sash_pn_source: "product" | "rule" | "manual" | null; // product: the part's SASH PN in Products; rule: letters + commodity + digits
   sash_pn_note: string | null; // why there is no SASH PN yet (no / several letters fit, a clash) or a remark
+  sash_pn_problem: string | null; // the SASH PN is (or carries) the Deere part number (saved before that was refused)
   shop_url: string | null;
   shop_description: string | null;
   shop_checked_at: string | null;
