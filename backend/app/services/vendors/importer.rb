@@ -33,8 +33,8 @@ module Vendors
 
     # What importing one row did: the product and vendor part it wrote (nil when skipped), whether they were new,
     # and the problems found ({ kind:, field:, reason:, message: }); a row with a "skipped" problem wrote nothing.
-    # `reason`: what is wrong with the value (shown when a row is fixed on the Import issues tab); `message`: the reason
-    # and what the import did about it (the issue's text).
+    # `reason`: what is wrong with the value (shown when a row is fixed on the Import issues tab); `message`: the reason,
+    # what the import did about it and what to do (the issue's text).
     RowResult = Data.define(:product, :vendor_product, :product_created, :vendor_created, :added, :problems) do
       def skipped? = problems.any? { |p| p[:kind] == "skipped" }
     end
@@ -81,11 +81,13 @@ module Vendors
           counts[:vendors_created] += 1 if result.vendor_created
           counts[result.added ? :added : :updated] += 1 unless result.skipped?
           result.problems.each { |problem| skipped << { row: number, message: problem[:message] } if problem[:kind] == "skipped" }
+          # The part imported again: its open issues from other files are out of date (this row's values replaced theirs).
+          self.class.replace_issues(result.product, user: @user, keep: { filename: @filename, excel_row: number }) unless result.skipped?
           # One issue per row, with all its problems (a skipped row is a skipped issue; the vendor first, as it matters most).
           if result.problems.any?
-            problems = result.problems.sort_by { |problem| problem[:field] == "vendor_name" ? 0 : 1 }
+            problems = self.class.ordered(result.problems)
             ImportIssue.create!(filename: @filename, excel_row: number, kind: result.skipped? ? "skipped" : problems.first[:kind],
-                                field: problems.first[:field], message: problems.map { |problem| problem[:message] }.join("\n"),
+                                field: problems.first[:field], message: self.class.issue_message(problems),
                                 row_data: row_data(row), product: result.product, vendor_product: result.vendor_product, imported_by: @user)
             issues += 1
           end
@@ -98,16 +100,29 @@ module Vendors
       raise InvalidFile, "The file could not be read as an .xlsx workbook (#{e.class.name.demodulize})."
     end
 
+    # A row's problems, the vendor first (it matters most).
+    def self.ordered(problems)
+      problems.sort_by { |problem| problem[:field] == "vendor_name" ? 0 : 1 }
+    end
+
+    # The text of a row's issue: one line per problem.
+    def self.issue_message(problems)
+      ordered(problems).map { |problem| problem[:message] }.join("\n")
+    end
+
     def import_row(row, vendors)
       name = row[:vendor_name].to_s.squish
       part = OrderRows::Normalizer.part_number(row[:part_number].to_s)
-      return skip(:part_number, "Part Number is missing.") if part.blank?
-      return skip(:vendor_name, "Vendor Name is missing.") if name.empty?
+      return skip(:part_number, "Part Number is missing.", "type it in Fix & add, or Dismiss if the row is not a part.") if part.blank?
+      return skip(:vendor_name, "Vendor Name is missing.", "type the vendor in Fix & add (\"-\" when the part has none).") if name.empty?
       # No vendor (a dash, a discontinued part, …): the part is added without one, with a warning. Otherwise one vendor,
       # or several (the part is then made by each of them, at its own price): VendorCell.
-      no_vendor = not_a_vendor(name)
+      no_vendor = not_a_vendor(name, row[:description])
       entries = no_vendor ? [] : VendorCell.new(vendors.values).parse(name)
-      return skip(:vendor_name, "Vendor Name \"#{name.first(60)}\" could not be read as one or more vendors.") if !no_vendor && entries.empty?
+      if !no_vendor && entries.empty?
+        return skip(:vendor_name, "Vendor Name \"#{name.first(60)}\" could not be read as one or more vendors.",
+                    "type the vendor's name in Fix & add (several vendors split by , or /).")
+      end
 
       problems = unreadable_values(row)
       # The price is each vendor's in the cell, or there is no vendor to price.
@@ -116,9 +131,11 @@ module Vendors
       discontinued = name.match?(DISCONTINUED)
       if discontinued
         problems << problem(:vendor_name, "Vendor Name \"#{name.first(60)}\" marks the part as discontinued.",
-                            "It was marked Discontinued; no vendor POs will be raised for it.")
+                            "It was marked Discontinued; no vendor POs will be raised for it.",
+                            "Dismiss if that is right. If the part is still bought, type its vendor in Fix & add " \
+                            "and order it again on its Product page.")
       elsif no_vendor
-        problems << problem(:vendor_name, no_vendor, "The part was added without a vendor.")
+        problems << problem(:vendor_name, no_vendor[:reason], "The part was added without a vendor.", no_vendor[:todo])
       end
       pack = PackParser.pack_size(description: row[:description], moq: row[:moq], price: row[:price])
       moq = PackParser.moq(row[:moq], pack)
@@ -127,7 +144,8 @@ module Vendors
       sash_part = row[:sash_part].to_s.strip.presence
       deere_number = SashPartNumber.bare(sash_part).present? && SashPartNumber.problem(sash_part, part)
       if deere_number
-        problems << problem(:sash_part, "SASH Part \"#{sash_part.first(60)}\": #{deere_number}.", "It was left out: enter SASH's own number for the part.")
+        problems << problem(:sash_part, "SASH Part \"#{sash_part.first(60)}\": #{deere_number}.", "It was left out.",
+                            "type SASH's own number for the part in Fix & add.")
         sash_part = nil
       end
       product = Product.find_by(part_number: part)
@@ -168,7 +186,7 @@ module Vendors
                     vendor_created: vendor_created, added: added, problems: problems)
     rescue ActiveRecord::RecordInvalid => e
       field = e.record.is_a?(Product) && e.record.errors.include?(:part_number) ? :part_number : nil
-      skip(field, "#{e.record.errors.full_messages.to_sentence}.")
+      skip(field, "#{e.record.errors.full_messages.to_sentence}.", "correct the row in Fix & add.")
     end
 
     private
@@ -201,23 +219,50 @@ module Vendors
       letters
     end
 
-    # Why a Vendor Name is not a vendor (the part is added without one, with a warning on the Import issues tab), or
-    # nil: a dash or "N/A" (no vendor), a discontinued or cancelled part, no quote yet, or a charge (e.g. air freight).
-    # Several vendors in one cell are read by VendorCell.
-    def not_a_vendor(name)
-      return "No vendor given (Vendor Name is \"#{name}\")." if NO_VENDOR.match?(name)
-      return "Vendor Name \"#{name.first(60)}\" is not a vendor name." if name.match?(/\Adiscontinu|\bno quote\b|\bcancel|\bfreight\b|\bcharges?\z/i)
-      nil
+    # Why a Vendor Name is not a vendor and what to do ({ reason:, todo: }; the part is added without one, with a
+    # warning on the Import issues tab), or nil: a dash or "N/A" (no vendor), a cancelled part or no quote yet (it may
+    # need cancelling), a charge (e.g. air freight) or a discontinued part. Several vendors in one cell are read by VendorCell.
+    def not_a_vendor(name, description = nil)
+      text = name.first(60)
+      charge = description.to_s.squish.match?(/\bfreight\b|\bcharges?\z/i)
+      if NO_VENDOR.match?(name) && charge
+        { reason: "No vendor given: the part is a charge (\"#{description.to_s.squish.first(60)}\"), not a bought part.",
+          todo: "nothing, Dismiss it." }
+      elsif NO_VENDOR.match?(name)
+        { reason: "No vendor given (Vendor Name is \"#{name}\").",
+          todo: "type the vendor in Fix & add, or Dismiss if the part really has none." }
+      elsif name.match?(/\bno quote\b|\bcancel/i)
+        { reason: "Vendor Name \"#{text}\" says the part may need cancelling (not a vendor).",
+          todo: "if the part is cancelled, mark it Discontinued on its Product page (no vendor POs) and Dismiss; " \
+                "if it is still bought, type its vendor in Fix & add." }
+      elsif name.match?(/\bfreight\b|\bcharges?\z/i)
+        { reason: "Vendor Name \"#{text}\" is a charge, not a vendor.", todo: "nothing, Dismiss it." }
+      elsif name.match?(/\Adiscontinu/i)
+        { reason: "Vendor Name \"#{text}\" is not a vendor name.", todo: "type the vendor in Fix & add, or Dismiss." }
+      end
     end
 
-    def skip(field, reason)
+    def skip(field, reason, todo)
       RowResult.new(product: nil, vendor_product: nil, product_created: false, vendor_created: false, added: false,
-                    problems: [ problem(field, reason, "The row was not imported.", kind: "skipped") ])
+                    problems: [ problem(field, reason, "The row was not imported.", todo, kind: "skipped") ])
     end
 
-    # One problem of a row: `reason` (what is wrong) and `outcome` (what the import did about it).
-    def problem(field, reason, outcome, kind: "unreadable")
-      { kind: kind, field: field&.to_s, reason: reason, message: "#{reason} #{outcome}" }
+    # One problem of a row: `reason` (what is wrong), `outcome` (what the import did about it) and `todo` (what to do).
+    def problem(field, reason, outcome, todo, kind: "unreadable")
+      { kind: kind, field: field&.to_s, reason: reason, message: "#{reason} #{outcome} What to do: #{todo}" }
+    end
+
+    # Closes the open issues of `product` except `keep` (conditions of the issue or row that imported the part again,
+    # e.g. { filename:, excel_row: } or { id: }): that row replaced their values, so they are out of date (resolution
+    # "replaced"). The same part in two files is then one issue, the latest.
+    def self.replace_issues(product, user:, keep:)
+      return unless product
+
+      scope = ImportIssue.open.where(kind: %w[skipped unreadable])
+      scope.where(product_id: product.id)
+           .or(scope.where(product_id: nil).where("regexp_replace(upper(import_issues.row_data->>'part_number'), '\\s', '', 'g') = ?", product.part_number))
+           .where.not(keep)
+           .update_all(status: "resolved", resolution: "replaced", resolved_by_id: user&.id, resolved_at: Time.current, updated_at: Time.current)
     end
 
     # Values present in the row that the import cannot use (they are left blank): MOQ and weight must be numbers,
@@ -228,7 +273,7 @@ module Vendors
         value = row[field]
         next if value.nil? || value.to_s.strip.empty? || (field == :moq ? PackParser.moq(value, 1) : number_or_nil(value))
         problems << problem(field, "#{label} \"#{value.to_s.strip.first(80)}\" is not a valid #{field == :moq ? 'quantity' : 'number'}.",
-                            "The field was left blank.")
+                            "The field was left blank.", "type a number in Fix & add, or Dismiss if the file has none yet.")
       end
       price = row[:price]
       if price.present? && PackParser.price(price, 1, currencies: CURRENCY_SYMBOLS).set.nil?
@@ -240,7 +285,9 @@ module Vendors
         else
           "Vendor Price \"#{text}\" has no amount."
         end
-        problems << problem(:price, reason, "It was saved as a note, without a price.")
+        vendor = row[:vendor_name].to_s.squish.first(60).presence
+        problems << problem(:price, reason, "It was saved as a note, without a price.",
+                            "type #{vendor ? "#{vendor}'s" : "the vendor's"} price in Fix & add, or Dismiss if there is no price yet.")
       end
       problems
     end

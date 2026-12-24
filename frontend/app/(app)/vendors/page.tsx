@@ -25,6 +25,7 @@ import { Pagination, Table, Td, Th } from "@/components/ui/table";
 import { ColumnsMenu } from "@/components/ui/columns-menu";
 import { useTableColumns, type ColumnDef } from "@/components/use-table-columns";
 import { ExportButton, fetchAllRows } from "@/components/ui/export-button";
+import type { VendorTags } from "@/components/rfqs/vendor-tags-field";
 
 const dash = <span className="text-neutral-300">—</span>;
 
@@ -49,6 +50,7 @@ const VENDOR_COLUMNS: ColumnDef[] = [
   { key: "code", label: "Code" },
   { key: "phone", label: "Contact No" },
   { key: "place_of_supply", label: "Place of Supply" },
+  { key: "commodity", label: "Commodity" },
   { key: "product_count", label: "Products", sort: "product_count", align: "center" },
   { key: "available_count", label: "Current Inventory", sort: "available_count", align: "center" },
 ];
@@ -71,6 +73,10 @@ export default function VendorsPage() {
   const clearAll = () => { list.clearFilters(); setSearch(""); };
 
   const columns = useTableColumns("vendors", VENDOR_COLUMNS);
+  // Commodity letter → name (H → Hardware), for the Commodity column (the vendor's RFQ commodity tags, point 11).
+  const { data: tagData } = useApi<VendorTags>("/api/vendors/tags");
+  const commodityName = new Map((tagData?.data.commodities ?? []).map((c) => [c.letter, c.name]));
+  const commodityText = (v: Vendor) => (v.commodity_tags ?? []).map((l) => commodityName.get(l) ? `${l} · ${commodityName.get(l)}` : l).join(", ");
   const [open, setOpen] = useState<Vendor | null>(null);
   const [editing, setEditing] = useState<Vendor | "new" | null>(null);
   // The list, or the Import issues tab (problems from vendor file imports).
@@ -109,7 +115,7 @@ export default function VendorsPage() {
           <ExportButton<Vendor> filename="vendors" columns={columns.shown}
             load={() => fetchAllRows<Vendor>("/api/vendors", { q, ...list.filters, sort: list.sort, direction: list.direction })}
             value={(v, key) => key === "name" ? v.name : key === "code" ? v.code : key === "phone" ? (v.phone ?? v.mobile) : key === "place_of_supply" ? v.place_of_supply
-              : key === "product_count" ? v.product_count : v.available_count} />
+              : key === "commodity" ? commodityText(v) : key === "product_count" ? v.product_count : v.available_count} />
         </ListToolbar>
         <FilterChips groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
         {error ? (
@@ -147,6 +153,17 @@ export default function VendorsPage() {
                           case "code": return <Td key={c.key} className="font-semibold text-ink-muted">{v.code ?? dash}</Td>;
                           case "phone": return <Td key={c.key} className="tabular max-w-[12rem] truncate text-ink-muted" title={phone ?? undefined}>{phone ?? dash}</Td>;
                           case "place_of_supply": return <Td key={c.key} className="text-ink-muted">{v.place_of_supply ?? dash}</Td>;
+                          case "commodity": return (
+                            <Td key={c.key} className="max-w-[16rem]" title={commodityText(v) || "No commodity tags: edit the vendor to add them"}>
+                              {v.commodity_tags?.length ? (
+                                <span className="flex flex-wrap gap-1">
+                                  {v.commodity_tags.map((l) => (
+                                    <span key={l} className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-ink-muted">{commodityName.get(l) ? `${l} · ${commodityName.get(l)!.split(" (")[0]}` : l}</span>
+                                  ))}
+                                </span>
+                              ) : dash}
+                            </Td>
+                          );
                           case "product_count": return <Td key={c.key} align="center" className="tabular">{formatCount(v.product_count)}</Td>;
                           default: return (
                             <Td key={c.key} align="center" className="tabular" title={`${formatCount(v.available_count)} of ${formatCount(v.product_count)} parts have Current Inventory`}>

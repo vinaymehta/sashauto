@@ -568,7 +568,9 @@ const getDismissed = () => window.localStorage.getItem(DISMISSED_SYNC_KEY);
 function SyncStatus({ sync, problems, onShowProblems }: { sync: RfqSyncState; problems: number; onShowProblems: () => void }) {
   const { status, busy, reload } = sync;
   const dismissed = useSyncExternalStore(subscribeDismissed, getDismissed, () => null);
-  const syncId = status?.finished_at ?? null;
+  // The sync the line is about (its end); "none" while no sync has finished (the items are RFQs not read yet), so the
+  // line can be closed then too, and comes back once a sync finishes with items.
+  const syncId = status ? status.finished_at ?? "none" : null;
   const problemsShown = !!status && !busy && problems > 0 && !(syncId && dismissed === syncId);
   const expired = !!status?.session_expired_at && !busy && !status.otp;
   if (!status || !(busy || status.otp || problemsShown || expired)) return null;
@@ -597,12 +599,12 @@ function SyncStatus({ sync, problems, onShowProblems }: { sync: RfqSyncState; pr
         <div className="flex items-start gap-2">
           <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink">
             <AlertIcon size={15} className="text-dec" />
-            {status.state === "failed" ? "The last JDSN sync failed" : "The last JDSN sync finished, with items to look at"}
-            <span className="text-ink-muted">({formatCount(problems)} item{problems === 1 ? "" : "s"}, {formatDateTime(status.finished_at)})</span>
+            {status.state === "failed" ? "The last JDSN sync failed" : status.finished_at ? "The last JDSN sync finished, with items to look at" : "RFQs to look at"}
+            <span className="text-ink-muted">({formatCount(problems)} item{problems === 1 ? "" : "s"}{status.finished_at ? `, ${formatDateTime(status.finished_at)}` : ""})</span>
             <button type="button" onClick={onShowProblems} className="font-medium text-accent hover:underline">See sync problems</button>
           </p>
           {syncId && (
-            <button type="button" onClick={dismiss} aria-label="Close" title="Close"
+            <button type="button" onClick={dismiss} aria-label="Close" title="Hide until the next sync has items to look at"
                     className="-my-1 shrink-0 rounded-md p-1 text-ink-muted transition-colors hover:bg-subtle hover:text-ink">
               <CloseIcon size={15} />
             </button>
@@ -776,7 +778,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
   const chosen = requestable.filter((l) => picked.includes(l.id));
   const undecided = (detail?.lines ?? []).filter((l) => l.decision === null).length;
   const pack = useSupplierPack(rfq.id);
-  const [section, setSection] = useState<"parts" | "drawings" | "details" | "dump">("parts");
+  const [section, setSection] = useState<"parts" | "drawings" | "details" | "dump">("details");
   const columns = useTableColumns("rfq_lines", LINE_COLUMNS);
 
   async function getDetails() {
@@ -871,12 +873,12 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
         {pack.dialogs}
         <RfqSummary rfq={rfq} lines={detail?.lines} />
         {detail && <SashPnWarnings rfqId={rfq.id} lines={detail.lines} onChanged={reload} />}
-        {/* The panel as tabs: the parts (what is worked on most), their drawings, the RFQ's own details, and the raw dump row. */}
+        {/* The panel as tabs: the RFQ's own details first (opens on it), its parts, their drawings, and the raw dump row. */}
         <div className="border-b border-line">
           <Tabs active={section} onChange={setSection} tabs={[
+            { key: "details", label: "RFQ details", icon: <FileSearchIcon size={15} /> },
             { key: "parts", label: "Parts", icon: <TableIcon size={15} />, count: detail?.lines.length ?? null },
             { key: "drawings", label: "Drawings", icon: <FileIcon size={15} />, count: detail ? detail.lines.reduce((n, l) => n + l.drawings.length, 0) : null },
-            { key: "details", label: "RFQ details", icon: <FileSearchIcon size={15} /> },
             { key: "dump", label: "Row in the JDSN dump", icon: <DownloadIcon size={15} /> },
           ]} />
         </div>

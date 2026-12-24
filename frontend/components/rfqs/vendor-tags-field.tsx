@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { useApi } from "@/components/use-api";
 
-type Tags = { data: { commodities: { letter: string; name: string }[]; processes: string[] } };
+export type VendorTags = { data: { commodities: { letter: string; name: string }[]; processes: string[] } };
 const COMMON_PROCESSES = ["Machining", "Casting", "Forging", "Stamping", "Fabrication", "Welding", "Heat treatment", "Rubber moulding", "Plastic moulding"];
 
 // A vendor's supplier tags (client feedback 22 Dec 2026, point 11), in the vendor form: the RFQ commodity letters it
@@ -15,7 +15,7 @@ const COMMON_PROCESSES = ["Machining", "Casting", "Forging", "Stamping", "Fabric
 export function VendorTagsField({ commodity, process, onChange }: {
   commodity: string[]; process: string[]; onChange: (tags: { commodity_tags: string[]; process_tags: string[] }) => void;
 }) {
-  const { data, error } = useApi<Tags>("/api/vendors/tags");
+  const { data, error } = useApi<VendorTags>("/api/vendors/tags");
   const [typed, setTyped] = useState("");
   const commodities = data?.data.commodities ?? [];
   const suggestions = [...new Set([...COMMON_PROCESSES, ...(data?.data.processes ?? [])])]
@@ -82,7 +82,7 @@ export function VendorTagsField({ commodity, process, onChange }: {
 
 // The tags as text for the vendor's Details tab (read-only): commodity letters with their names, the processes.
 export function useVendorTagLabels(commodity: string[], process: string[]) {
-  const { data } = useApi<Tags>(commodity.length ? "/api/vendors/tags" : null);
+  const { data } = useApi<VendorTags>(commodity.length ? "/api/vendors/tags" : null);
   const names = new Map((data?.data.commodities ?? []).map((c) => [c.letter, c.name]));
   return {
     commodities: commodity.length ? commodity.map((l) => (names.get(l) ? `${l} · ${names.get(l)}` : l)).join(", ") : null,

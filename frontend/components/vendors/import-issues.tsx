@@ -128,6 +128,10 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
     const run = (action: () => void) => () => { setViewing(null); action(); };
     const thenClose = (action: () => Promise<boolean>) => async () => { if (await action()) setViewing(null); };
     const working = adding === issue.id || dismissing === issue.id;
+    // A Commodity cell not read (the row was saved): the vendor's tags are set in Edit vendor, then the issue dismissed.
+    if (issue.kind === "vendor_commodity") {
+      return <Button size="sm" variant="ghost" onClick={thenClose(() => dismiss(issue))} disabled={working}>{dismissing === issue.id ? "Dismissing…" : "Dismiss"}</Button>;
+    }
     return issue.kind === "vendor_details" ? (
       <>
         <Button size="sm" onClick={run(() => setLinking(issue))} disabled={working} title="It is a vendor already in the app: put these details on it">
@@ -245,7 +249,7 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
                       case "type": return (
                         <Td key={c.key} className="py-3 align-top">
                           <Badge tone={issue.kind === "skipped" ? "down" : "warn"}>
-                            {issue.kind === "skipped" ? "Skipped" : issue.kind === "vendor_details" ? "Vendor" : "Unreadable"}
+                            {issue.kind === "skipped" ? "Skipped" : issue.kind === "vendor_details" ? "Vendor" : issue.kind === "vendor_commodity" ? "Commodity" : "Unreadable"}
                           </Badge>
                         </Td>
                       );
@@ -255,7 +259,7 @@ export function ImportIssuesPanel({ canEdit, onChanged }: { canEdit: boolean; on
                   {status !== "open" && (
                     <Td className="py-3 align-top text-ink-muted">
                       <span className="block">{formatDateTime(issue.resolved_at)}</span>
-                      <span className="block text-xs">{issue.resolved_by ?? "—"}{issue.resolution ? ` · ${{ fixed: "fixed", deleted: "part deleted", reimported: "file imported again", linked: "linked to a vendor", created: "added as a vendor" }[issue.resolution]}` : ""}</span>
+                      <span className="block text-xs">{issue.resolved_by ?? "—"}{issue.resolution ? ` · ${{ fixed: "fixed", deleted: "part deleted", reimported: "file imported again", linked: "linked to a vendor", created: "added as a vendor", replaced: "part imported again from a later file" }[issue.resolution]}` : ""}</span>
                     </Td>
                   )}
                   {/* One icon: opens the issue's panel (the data from the file, the actions on an open issue, Reopen on a dismissed one). */}
@@ -472,7 +476,7 @@ const VENDOR_FIELDS: [string, string][] = [
   ["first_name", "Contact (first name)"], ["last_name", "Contact (last name)"], ["phone", "Contact No"], ["email", "Email ID"],
   ["gst", "GSTIN"], ["pan", "PAN"], ["place_of_supply", "Place of Supply"], ["gst_treatment", "GST Treatment"],
   ["gst_rate", "GST Rate (%)"], ["lead_days", "Lead Days"], ["payment_terms", "Payment Terms"],
-  ["tax_officer_address", "Jurisdictional Tax Officer"],
+  ["tax_officer_address", "Jurisdictional Tax Officer"], ["commodity_tags", "Commodity"],
 ];
 
 // Side panel with everything the file had on the issue's row (read-only).
@@ -480,9 +484,13 @@ const VENDOR_FIELDS: [string, string][] = [
 function RowDataPanel({ issue, onClose, actions }: { issue: ImportIssue; onClose: () => void; actions?: React.ReactNode }) {
   const data = issue.row_data as Record<string, unknown>;
   const attributes = (data.attributes ?? {}) as Record<string, unknown>;
-  const rows: [string, unknown][] = issue.kind === "vendor_details"
+  const rows: [string, unknown][] = issue.kind === "vendor_commodity"
+    ? [["Vendor Name (file)", data.vendor_name], ["Vendor Code (file)", data.vendor_code], ["Commodity (file)", data.commodity],
+       ["Commodity saved", Array.isArray(data.commodity_tags) ? data.commodity_tags.join(", ") : null]]
+    : issue.kind === "vendor_details"
     ? [["Vendor Name (file)", data.vendor_name], ["Vendor Code (file)", data.vendor_code],
-       ...VENDOR_FIELDS.filter(([key]) => key in attributes && key !== "code" && key !== "company_name").map(([key, label]) => [label, attributes[key]] as [string, unknown])]
+       ...VENDOR_FIELDS.filter(([key]) => key in attributes && key !== "code" && key !== "company_name")
+         .map(([key, label]) => [label, Array.isArray(attributes[key]) ? (attributes[key] as unknown[]).join(", ") : attributes[key]] as [string, unknown])]
     : FIELDS.map((f) => [f.label, data[f.key]] as [string, unknown]);
   const text = (value: unknown, label?: string) => {
     if (value === null || value === undefined || value === "") return null;

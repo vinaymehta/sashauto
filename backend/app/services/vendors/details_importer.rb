@@ -3,7 +3,10 @@ require "roo"
 module Vendors
   # Imports vendor details from either Excel file (recognised by its headers):
   #   * the vendor master file: Vendor Code, Vendor Name, Address 1/2, ContactNo, contact Name, Email ID, GSTIN,
-  #     Lead Days, Payment Terms, GST Status
+  #     Lead Days, Payment Terms, GST Status, and an optional Commodity column (the vendor's RFQ commodity tags, see
+  #     #commodity: "H, B", "Hardware; Blades", "H · Hardware"; a blank cell keeps the vendor's tags, a filled one
+  #     replaces them; a value that is not a commodity becomes an import issue of kind "vendor_commodity", the rest of
+  #     the row being saved)
   #   * the jurisdictional tax officer file: Vendor Name, Vendor Address, GST No, Administrative Office
   # Each row updates an existing vendor, matched by Vendor Code, then by name (ignoring case, punctuation and words
   # like Pvt / Ltd), then by GSTIN, then by a shared email address. A row of the vendor master file that matches no
@@ -33,6 +36,10 @@ module Vendors
       "36" => "Telangana", "37" => "Andhra Pradesh", "38" => "Ladakh"
     }.freeze
     GSTIN = /\A\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\z/
+    # Headers of the Commodity column (lower case).
+    COMMODITY_HEADERS = [ "commodity", "commodities", "commodity type", "commodity tags", "commodity letter", "commodity letters" ].freeze
+    # The issue kinds of this file (all replaced when the same file is imported again).
+    ISSUE_KINDS = %w[vendor_details vendor_commodity].freeze
 
     def self.call(path:, user: nil, filename: nil)
       new(path, user: user, filename: filename).call
@@ -66,6 +73,7 @@ module Vendors
     def call
       header_row, columns = find_header
       @kind = columns.key?("vendor code") ? :details : :tax_officer
+      commodity_header = (COMMODITY_HEADERS & columns.keys).first if @kind == :details
       index_vendors
       # First every row is matched, so a look-alike vendor that another row of the file matches is known to be a
       # different company (Paramount Agriparts vs Paramount Impex) and not taken for a duplicate.
@@ -77,13 +85,16 @@ module Vendors
         code = @kind == :details ? cell.("vendor code")&.upcase : nil
         gst = (cell.("gstin") || cell.("gst no"))&.upcase&.delete(" ")
         vendor, reason = find_vendor(code, name, gst, emails(cell.("email id")))
-        { row: r, cell: cell, name: name, code: code, gst: gst, vendor: vendor, reason: reason }
+        commodity_text = commodity_header && cell.(commodity_header)
+        letters, unknown = commodity(commodity_text)
+        { row: r, cell: cell, name: name, code: code, gst: gst, vendor: vendor, reason: reason,
+          commodity_text: commodity_text, letters: letters, unknown: unknown }
       end
       claimed = entries.filter_map { |e| e[:vendor]&.id }.to_set
 
       counts = { rows: entries.size, created: 0, updated: 0, unchanged: 0, issues: 0 }
       Vendor.transaction do
-        ImportIssue.open.where(kind: "vendor_details", filename: @filename)
+        ImportIssue.open.where(kind: ISSUE_KINDS, filename: @filename)
                    .update_all(status: "resolved", resolution: "reimported", resolved_by_id: @user&.id, resolved_at: Time.current,
                                updated_at: Time.current)
         entries.each do |e|
@@ -97,14 +108,17 @@ module Vendors
             elsif vendor.nil?
               reason = if similar.any? && @kind == :details
                 "May be the same company as the existing vendor #{similar.map(&:name).to_sentence(two_words_connector: ' or ', last_word_connector: ' or ')}. " \
-                  "It was not added."
+                  "It was not added. What to do: Same as… if it is that vendor, Add as vendor if it is a different company."
               else
-                "No existing vendor matches this name or GSTIN. The tax officer address was not saved."
+                "No existing vendor matches this name or GSTIN. The tax officer address was not saved. " \
+                  "What to do: Same as… to put it on the right vendor, or Add as vendor."
               end
             end
           end
           attributes = @kind == :details ? details(e[:cell], e[:code], e[:name], e[:gst]) : { tax_officer_address: e[:cell].("administrative office") }
+          attributes[:commodity_tags] = e[:letters] if e[:letters]
           if vendor.nil?
+            reason = "#{reason}\n#{commodity_problem(e)}" if e[:unknown].any?
             # Look-alikes, or the vendors the name matches several of.
             record_issue(e, reason, attributes, similar.presence || @by_name[self.class.normalize_name(e[:name])])
             counts[:issues] += 1
@@ -122,6 +136,10 @@ module Vendors
           else
             counts[:unchanged] += 1
           end
+          if e[:unknown].any?
+            record_commodity_issue(e, vendor)
+            counts[:issues] += 1
+          end
         end
       end
       OverseasCurrency.apply! # the details file marks vendors overseas but has no currency column
@@ -136,11 +154,68 @@ module Vendors
     # added) and the look-alike vendors (`candidate_ids`, offered first when linking).
     def record_issue(entry, reason, attributes, similar)
       ImportIssue.create!(
-        filename: @filename, excel_row: entry[:row], kind: "vendor_details", message: reason.first(255), imported_by: @user,
+        filename: @filename, excel_row: entry[:row], kind: "vendor_details", message: reason.first(1000), imported_by: @user,
         row_data: { "source" => @kind.to_s, "vendor_name" => entry[:name], "vendor_code" => entry[:code],
                     "attributes" => attributes.transform_values { |v| v.is_a?(BigDecimal) ? v.to_s("F") : v },
                     "candidate_ids" => similar.map(&:id) }
       )
+    end
+
+    # A Commodity cell with values that are not a commodity: the rest of the row (and its known letters) was saved on
+    # `vendor`; the issue says what was not read.
+    def record_commodity_issue(entry, vendor)
+      ImportIssue.create!(
+        filename: @filename, excel_row: entry[:row], kind: "vendor_commodity", field: "commodity_tags", imported_by: @user,
+        message: "#{commodity_problem(entry)}\nThe rest of this row was saved#{entry[:letters] ? " (commodity #{entry[:letters].join(', ')})" : ''}. " \
+                 "What to do: set the commodity in Vendors → Edit vendor, then Dismiss, or fix the file and import it again.",
+        row_data: { "source" => @kind.to_s, "vendor_name" => entry[:name], "vendor_code" => entry[:code], "vendor_id" => vendor.id,
+                    "commodity" => entry[:commodity_text], "commodity_tags" => entry[:letters] }
+      )
+    end
+
+    # "Casting" in the Commodity column is not a commodity. / Use a letter or name: B Blades, C Chisels, …
+    def commodity_problem(entry)
+      values = entry[:unknown].map { |v| "\"#{v}\"" }.to_sentence
+      "#{values} in the Commodity column #{entry[:unknown].size == 1 ? 'is not a commodity' : 'are not commodities'}.\n" \
+        "Use a letter or name: #{commodities.map { |c| "#{c.letter} #{base_name(c.name)}" }.join(', ')}."
+    end
+
+    # A Commodity cell => [letters (nil when blank), values not read]. Parts are split at , ; & + | or "and", and at /
+    # except between two single letters ("H/W" may mean hardware: not read); each is letters ("H", "H B"), a letter and
+    # its name ("H · Hardware", "H - Hardware") or a name ("Hardware", "Knife guard", "Discs"; the part of the name
+    # before its "(…)"). Nothing else is guessed.
+    def commodity(text)
+      return [ nil, [] ] if text.nil? || text.casecmp?("N/A")
+
+      letters, unknown = [], []
+      text.split(%r{\s*(?:[,;&+|\n]|\band\b|(?<!\b[A-Za-z])/|/(?![A-Za-z]\b))\s*}i).map(&:squish).reject(&:empty?).each do |part|
+        found = commodity_part(part)
+        found ? letters.concat(found) : unknown << part
+      end
+      [ letters.uniq.sort.presence, unknown ]
+    end
+
+    def commodity_part(part)
+      by_letter = commodities.index_by(&:letter)
+      words = part.split
+      return words.map(&:upcase) if words.all? { |w| w.length == 1 && by_letter[w.upcase] }
+
+      letter = part[/\A([A-Za-z])\s*[·.:)\-–—]\s*\S/, 1]&.upcase
+      return [ letter ] if letter && by_letter[letter]
+
+      name = part.downcase.sub(/\s*\(.*\z/m, "").squish
+      found = commodities.find { |c| [ name, name.singularize ].include?(base_name(c.name).downcase) ||
+                                     [ name, name.singularize ].include?(base_name(c.name).downcase.singularize) }
+      found && [ found.letter ]
+    end
+
+    def commodities
+      @commodities ||= RfqCommodity.order(:letter).to_a
+    end
+
+    # "Blades (mulching, scraper, chopper)" => "Blades"
+    def base_name(name)
+      name.to_s.sub(/\s*\(.*\z/m, "").squish
     end
 
     # Lookups of the vendors in the app (before this import, plus the ones it adds).
@@ -165,7 +240,10 @@ module Vendors
 
       by_name = @by_name[self.class.normalize_name(name)]
       return [ by_name.first, nil ] if by_name.size == 1
-      return [ nil, "Matches #{by_name.size} vendors by name: #{by_name.map(&:name).join(' and ')}" ] if by_name.size > 1
+      if by_name.size > 1
+        return [ nil, "Matches #{by_name.size} vendors by name: #{by_name.map(&:name).join(' and ')}. It was not saved. " \
+                      "What to do: Same as… and pick the right one." ]
+      end
 
       return [ @by_gst[gst].first, nil ] if gst&.match?(GSTIN) && @by_gst[gst].size == 1
 

@@ -811,12 +811,13 @@ export interface ImportIssue {
   id: number;
   filename: string;
   excel_row: number;
-  kind: "skipped" | "unreadable" | "vendor_details"; // vendor_details: a vendor details / tax officer row not saved
+  // vendor_details: a vendor details / tax officer row not saved; vendor_commodity: its Commodity cell not read (row saved)
+  kind: "skipped" | "unreadable" | "vendor_details" | "vendor_commodity";
   field: string | null;
   message: string;
   row_data: ImportRowData;
   status: "open" | "resolved" | "dismissed";
-  resolution: "fixed" | "deleted" | "reimported" | "linked" | "created" | null;
+  resolution: "fixed" | "deleted" | "reimported" | "linked" | "created" | "replaced" | null; // replaced: the part's row of a later import
   created_at: string;
   resolved_at: string | null;
   imported_by: string | null;

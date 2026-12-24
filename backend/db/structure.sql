@@ -1466,7 +1466,7 @@ CREATE TABLE public.import_issues (
     resolved_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT import_issues_kind_valid CHECK (((kind)::text = ANY (ARRAY[('skipped'::character varying)::text, ('unreadable'::character varying)::text, ('vendor_details'::character varying)::text]))),
+    CONSTRAINT import_issues_kind_valid CHECK (((kind)::text = ANY ((ARRAY['skipped'::character varying, 'unreadable'::character varying, 'vendor_details'::character varying, 'vendor_commodity'::character varying])::text[]))),
     CONSTRAINT import_issues_status_valid CHECK (((status)::text = ANY (ARRAY[('open'::character varying)::text, ('resolved'::character varying)::text, ('dismissed'::character varying)::text])))
 );
 
@@ -5250,6 +5250,8 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261224000003'),
+('20261224000002'),
 ('20261224000001'),
 ('20261223200002'),
 ('20261223200001'),

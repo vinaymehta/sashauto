@@ -28,6 +28,7 @@ module Api
 
         @issue.update!(product: result.product, vendor_product: result.vendor_product, row_data: row.transform_values { |v| v.to_s.strip.presence })
         @issue.close!("resolved", user: current_user, resolution: "fixed")
+        Vendors::Importer.replace_issues(result.product, user: current_user, keep: { id: @issue.id }) # its issues from other files
       end
       # What is still wrong with the row (the reason only: nothing was imported).
       if result.problems.any?
