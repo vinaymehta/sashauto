@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AlertIcon } from "../icons";
 import { Button } from "./button";
 
 // Small centered confirmation for destructive actions. Closes on Escape, outside click or Cancel.
-// Escape is caught before other listeners so it does not also close a side panel underneath.
+// Escape is caught before other listeners so it does not also close a side panel underneath. Rendered on the page body,
+// so a dialog opened from a table cell does not take the cell's styles (no-wrap text running out of the box).
 export function ConfirmDialog({ title, children, confirmLabel = "Delete", busyLabel = "Deleting…", tone = "danger", busy = false, error, onConfirm, onCancel }: {
   title: string; children?: ReactNode; confirmLabel?: string; busyLabel?: string; tone?: "danger" | "primary"; busy?: boolean;
   error?: string | null; onConfirm: () => void; onCancel: () => void;
@@ -28,10 +30,11 @@ export function ConfirmDialog({ title, children, confirmLabel = "Delete", busyLa
     };
   }, [busy, onCancel]);
 
-  return (
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div className="fixed inset-0 z-[60] flex animate-fade-in items-center justify-center bg-neutral-950/30 p-4 backdrop-blur-sm">
       <div ref={box} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title"
-           className="w-full max-w-md rounded-lg border border-line bg-white p-6 shadow-2xl">
+           className="w-full max-w-md whitespace-normal break-words rounded-lg border border-line bg-white p-6 text-left font-normal shadow-2xl">
         <div className="flex items-start gap-3.5">
           <span aria-hidden className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
             tone === "danger" ? "bg-dec-bg text-dec" : "bg-tint-violet text-tint-violet-ink"}`}>
@@ -50,6 +53,7 @@ export function ConfirmDialog({ title, children, confirmLabel = "Delete", busyLa
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
