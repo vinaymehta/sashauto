@@ -25,6 +25,8 @@ module Rfqs
     # was not read from its pop-up, or an attached file did not download. The next sync reads such an RFQ again
     # (RfqSyncJob#targets) and the Sync problems tab lists it (RfqSync.not_read) until it is read whole.
     INCOMPLETE = "Not fully read from JDSN".freeze
+    # A part's values whose change a read puts in the RFQ's Log (Rfqs::SyncLog, #log_line).
+    LOGGED_FIELDS = %w[part_number revision description unit usage eau moq first_use_date buyer request_purpose parts_usage_type drawing_status].freeze
 
     def self.call(rfq, details)
       new(rfq, details).call
@@ -69,6 +71,9 @@ module Rfqs
       @errors = []
       @incomplete = []
       @file_quotes = []
+      # The first read of an RFQ brings every part and drawing: the Log says it once ("rfq.details_synced"), not part by
+      # part; later reads log each part, drawing and value that changed (Rfqs::SyncLog).
+      @log = rfq.details_synced_at.present?
     end
 
     def call
@@ -89,6 +94,8 @@ module Rfqs
           @incomplete << "#{missing.size} of #{(@file_quotes | seen).size} quote lines not read (Quote # #{missing.first(10).join(', ')}" \
                          "#{' …' if missing.size > 10}): read again at the next sync"
         end
+        gone = @rfq.lines.listed.where.not(quote_number: seen + missing)
+        gone.each { |line| log(line, "part_removed") } if @log
         @rfq.lines.where.not(quote_number: seen + missing).update_all(listed: false, updated_at: Time.current)
         @errors << "Quote Line Items: #{@details[:line_items_error]}" if @details[:line_items_error]
         errors = (@incomplete.any? ? [ "#{INCOMPLETE}: #{@incomplete.join('; ')}." ] : []) + @errors
@@ -97,7 +104,7 @@ module Rfqs
           @rfq.line_items_file.attach(io: File.open(@details[:line_items_path], "rb"), filename: File.basename(@details[:line_items_path]))
         end
       end
-      ZipDrawings.call(@rfq) # a part whose PDF is in another line's zip has a drawing
+      ZipDrawings.call(@rfq, log: @log) # a part whose PDF is in another line's zip has a drawing
       # SOP Part B step 6 is never automatic (SASH, 22 Dec 2026): a part without a drawing only shows the "no drawing"
       # comment ready to send; an RFQ user ticks the parts and confirms (Api::RfqsController#request_drawing, saved with
       # who and when), and only then does an RFQ sync post it (RfqSyncJob#post_comments).
@@ -111,6 +118,7 @@ module Rfqs
 
     def save_line(data, file_rows)
       line = @rfq.lines.find_or_initialize_by(quote_number: data[:quote_number])
+      before = line.slice(:listed, :comment_status).merge(new: line.new_record?)
       fields = data[:fields] || {}
       from_popup = popup_values(fields)
       row = file_rows[data[:quote_number]] || file_rows[from_popup[:part_number]] || {}
@@ -123,7 +131,9 @@ module Rfqs
         drawing_status: data[:attachments].any? ? "found" : "none"
       )
       apply_comment(line, data)
+      changed = line.changes.slice(*LOGGED_FIELDS)
       line.save!
+      log_line(line, before, changed)
       data[:attachments].each { |a| save_drawing(line, a) }
       drop_removed_drawings(line, data[:attachments].map { |a| a[:name].to_s.first(255) })
     end
@@ -131,13 +141,36 @@ module Rfqs
     # A quote line the pop-ups did not show, from its Quote Line Items row (#call).
     def save_from_file(quote, row)
       line = @rfq.lines.find_or_initialize_by(quote_number: quote)
+      before = line.slice(:listed, :comment_status).merge(new: line.new_record?)
       row ||= {}
       line.assign_attributes(part_number: row[:part_number].presence || line.part_number, revision: row[:revision].presence || line.revision,
                              description: row[:description].presence || line.description, unit: row[:unit] || line.unit,
                              usage: row[:usage] || line.usage, eau: number(row[:eau]) || line.eau, line_data: row[:row_data] || line.line_data,
                              listed: true)
       line.drawing_status ||= "unknown"
+      changed = line.changes.slice(*LOGGED_FIELDS)
       line.save!
+      log_line(line, before, changed)
+    end
+
+    # The part's changes in the RFQ's Log (Rfqs::SyncLog): new, back on the RFQ, values that changed, the "no drawing"
+    # comment posted or failed. A value that went blank is left out: that is a read that missed it (a Quote Line Items
+    # file not read, a pop-up field not shown), not Deere taking it away, and the next read brings it back.
+    def log_line(line, before, changed)
+      return unless @log
+      return log(line, "part_added") if before[:new]
+
+      log(line, "part_listed_again") unless before["listed"]
+      changed = changed.reject { |field, (was, now)| now.blank? || (field == "drawing_status" && was == "unknown") }
+      log(line, "part_fields", fields: SyncLog.pairs(changed)) if changed.any?
+      return if line.comment_status == before["comment_status"]
+
+      log(line, "comment_posted") if line.comment_status == "posted"
+      log(line, "comment_failed", error: line.comment_error) if line.comment_status == "failed"
+    end
+
+    def log(line, change, **data)
+      SyncLog.record(@rfq, change, line: line, **data)
     end
 
     # A file Deere no longer lists on the quote line (replaced by a new revision under a new name, or taken away): its
@@ -146,7 +179,10 @@ module Rfqs
     def drop_removed_drawings(line, names)
       return if names.empty?
 
-      line.drawings.where.not(filename: names).reject { |d| @zip_entries.include?(d.filename) }.each(&:destroy!)
+      line.drawings.where.not(filename: names).reject { |d| @zip_entries.include?(d.filename) }.each do |drawing|
+        drawing.destroy!
+        log(line, "drawing_removed", filename: drawing.filename) if @log
+      end
     end
 
     # The PDF names inside the zips this read downloaded.
@@ -184,9 +220,18 @@ module Rfqs
       return if drawing.persisted? && drawing.checksum == checksum && drawing.file.attached?
 
       changed = drawing.persisted?
+      revised = changed && drawing.checksum != checksum # not a copy only downloaded again
+      was_sanitised = drawing.sanitise_status.in?(%w[ready approved])
       drawing.update!(byte_size: File.size(attachment[:path]), checksum: checksum, downloaded_at: Time.current)
       drawing.file.attach(io: File.open(attachment[:path], "rb"), filename: drawing.filename)
       self.class.unsanitise!(drawing) if changed
+      return unless @log
+
+      if revised
+        log(line, "drawing_revised", filename: drawing.filename, was_sanitised: was_sanitised)
+      elsif !changed
+        log(line, "drawing_new", filename: drawing.filename)
+      end
     end
 
     # Deere changed the file (a new revision under the same name): the sanitised copy shows the old drawing, so it goes

@@ -20,10 +20,12 @@ module Api
       scope = Invoice.with_attached_file.includes(:uploaded_by, :removed_by).where(business: [ *businesses, nil ])
       scope = scope.active unless params[:removed] == "1"
       if (q = params[:q].to_s.strip.first(100)).present?
-        scope = scope.where(<<~SQL, t: "%#{Invoice.sanitize_sql_like(q)}%")
+        # A part number also without Deere's JX, spaces or dashes (PartNumberSearch).
+        lines = PartNumberSearch.widen("line->>'part_number' ILIKE :t OR line->>'po_number' ILIKE :t", [ "line->>'part_number'" ], q)
+        scope = scope.where(<<~SQL, t: "%#{Invoice.sanitize_sql_like(q)}%", **PartNumberSearch.binds(q))
           invoices.invoice_number ILIKE :t OR invoices.original_filename ILIKE :t OR EXISTS (
             SELECT 1 FROM jsonb_array_elements(invoices.lines) line
-            WHERE line->>'part_number' ILIKE :t OR line->>'po_number' ILIKE :t
+            WHERE #{lines}
           )
         SQL
       end

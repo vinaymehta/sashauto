@@ -184,6 +184,7 @@ Rails.application.routes.draw do
         get :sheet
         patch "lines/:line_id", action: :update_line, as: :line
         get "lines/:line_id/image", action: :line_image, as: :line_image
+        get :log, action: :change_log
         post :shop_lookup
         post :shop_price
         get :working_sheet

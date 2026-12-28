@@ -6,7 +6,7 @@ import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateOnly, formatDateTime, formatQty, todayDeere } from "@/lib/format";
 import type { Rfq, RfqCommodity, RfqDetail, RfqDumpInfo, RfqEntity, RfqLine, RfqsPage, RfqSyncStatus } from "@/lib/types";
 import Link from "next/link";
-import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, EyeIcon, FileIcon, FileSearchIcon, KeyIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
+import { AlertIcon, CalendarIcon, CheckIcon, CloseIcon, DownloadIcon, EyeIcon, FileIcon, FileSearchIcon, HistoryIcon, KeyIcon, PlusIcon, RefreshIcon, TableIcon, TrashIcon, UploadIcon } from "@/components/icons";
 import { OtpBox as SmsOtpBox } from "@/components/deere-sync-popup";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Kpi } from "@/components/upload-summary";
@@ -18,10 +18,12 @@ import { Dropdown } from "@/components/orders/orders-menu";
 import { RelatedLink } from "@/components/orders/related-popover";
 import { useSupplierPack } from "@/components/rfqs/supplier-pack-button";
 import { QuoteSubmittedSwitch } from "@/components/rfqs/quote-submitted-switch";
-import { DecideRestButtons, DecisionCount, PartDecision } from "@/components/rfqs/part-decision";
+import { DecideRestButtons, PartDecision } from "@/components/rfqs/part-decision";
 import { PartCategoriesSheet, PartCategoryPicker } from "@/components/rfqs/part-category";
 import { LastSynced, notReadProblems } from "@/components/rfqs/sync-health";
 import { SashPnWarnings } from "@/components/rfqs/sash-pn-warnings";
+import { OtherRfqs } from "@/components/rfqs/other-rfqs";
+import { RfqLog } from "@/components/rfqs/rfq-log";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState, Spinner } from "@/components/ui/feedback";
@@ -51,11 +53,15 @@ const RFQ_COLUMNS: RfqColumn[] = [
   { key: "entity", label: "Entity", sort: "entity", width: "w-32" },
   { key: "rfq_number", label: "RFQ No.", sort: "rfq_number", width: "w-32" },
   { key: "description", label: "Description" },
-  { key: "parts", label: "Parts", width: "w-36" },
-  { key: "part_category", label: "Part category", sort: "part_category", width: "w-52" },
+  { key: "parts", label: "Parts", width: "w-60" },
+  { key: "part_category", label: "Part category", sort: "part_category", width: "w-56" },
+  // Which list tab the RFQ is in: drawn only while searching (a search covers every tab), hidden or moved like any column.
+  { key: "tab", label: "Tab", width: "w-32" },
   { key: "due_date", label: "Due date", sort: "due_date", width: "w-36" },
   { key: "quote_submitted", label: "Quote submitted", width: "w-44" },
 ];
+// The list tabs' names; a search's matches show theirs in the Tab column.
+const TAB_LABELS = { current: "Open (due today or later)", past_due: "Past due", archived: "Archived" } as const;
 
 // The columns of an RFQ's parts in its panel (Columns chooses and orders them per user); the tick is always first.
 const LINE_COLUMNS: ColumnDef[] = [
@@ -137,8 +143,14 @@ export default function RfqsPage() {
   // The list's tabs (client feedback 22 Dec 2026, point 5): Open (due today or later, nearest due date first), Past due,
   // Archived (due date passed, every part decided). `view`: the last list tab, kept while Sync problems is open.
   const [view, setView] = useState<"current" | "past_due" | "archived">("current");
+  // A search looks in all three tabs (client feedback 23 Dec 2026, point 5): the tabs count its matches, each row says
+  // its tab, and clicking a tab narrows the matches to it (`searchTab`; again, or "All tabs", widens). A new search
+  // starts on all tabs; cleared, the list is the tab chosen as before.
+  const searching = !!q;
+  const [searchTab, setSearchTab] = useState<typeof view | null>(null);
+  const listView = searching ? searchTab ?? "all" : view;
   const { data, error, loading, reload } = useApi<RfqsPage>("/api/rfqs", {
-    entity, status, view, q, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage, today,
+    entity, status, view: listView, q, sort: list.sort, direction: list.direction, page: list.page, per_page: list.perPage, today,
   });
   const [uploading, setUploading] = useState(false);
   const [letters, setLetters] = useState(false);
@@ -149,6 +161,7 @@ export default function RfqsPage() {
   const [tab, setTab] = useState<"current" | "past_due" | "archived" | "problems">("current");
   const pickTab = (key: typeof tab) => {
     setTab(key);
+    if (key !== "problems" && searching) { setSearchTab(key === searchTab ? null : key); list.resetPage(); }
     if (key !== "problems" && key !== view) { setView(key); list.resetPage(); }
     // The Open tab lists no past-due RFQ: its "Past due, not submitted" filter goes.
     if (key === "current" && list.filters.due?.includes("overdue")) {
@@ -177,7 +190,7 @@ export default function RfqsPage() {
 
   const counts = data?.meta.counts;
   const categories = [...new Set((data?.data ?? []).flatMap((r) => r.part_category?.trim() || []))].sort((a, b) => a.localeCompare(b));
-  const filters = rfqFilters(categories, view);
+  const filters = rfqFilters(categories, listView);
   const picking = PICK_FILTERS.some((k) => list.filters[k]);
   const rows = data ? (picking ? data.data.filter((r) => matches(r, list.filters, today)) : data.data) : [];
   const filtered = !!(q || entity || picking || status !== "open");
@@ -188,9 +201,11 @@ export default function RfqsPage() {
     list.clearFilters();
     if (status !== "open") list.setFilter("status", status);
     Object.entries(picked).forEach(([k, v]) => list.setFilter(k, v));
-    if (tab === "problems") pickTab(view);
+    if (tab === "problems") setTab(view);
   };
-  const viewLabel = { current: "Open (due today or later)", past_due: "Past due", archived: "Archived" }[view];
+  const viewLabel = listView === "all" ? "Search matches in all tabs" : searching ? `Search matches in ${TAB_LABELS[listView]}` : TAB_LABELS[listView];
+  // The Tab column says where each match is: only while searching (outside a search every row is in the tab shown).
+  const shown = searching ? columns.shown : columns.shown.filter((c) => c.key !== "tab");
   return (
     <>
       <PageHeader title="RFQs"
@@ -202,7 +217,7 @@ export default function RfqsPage() {
                   </>} />
       <SyncStatus sync={sync} problems={problems.filter((p) => !p.quiet).length} onShowProblems={() => setTab("problems")} />
       <div className="mb-4 border-b border-line">
-        <Tabs active={tab} onChange={pickTab} tabs={[
+        <Tabs<typeof tab | "all"> active={tab === "problems" || !searching ? tab : searchTab ?? "all"} onChange={(k) => { if (k !== "all") pickTab(k); }} tabs={[
           { key: "current", label: "Open (due today or later)", icon: <FileSearchIcon size={15} />, count: counts?.current ?? null },
           { key: "past_due", label: "Past due", icon: <CalendarIcon size={15} />, count: counts?.past_due ?? null },
           { key: "archived", label: "Archived", icon: <FileIcon size={15} />, count: counts?.archived ?? null },
@@ -229,11 +244,34 @@ export default function RfqsPage() {
           ? `${formatCount(rows.length)} of ${formatCount(data.data.length)} RFQs`
           : `${formatCount(data.meta.total)} RFQ${data.meta.total === 1 ? "" : "s"}`) : ""}>
           <SearchInput label="Search RFQs" placeholder="Search RFQ, description, part or category" value={search}
-                       onSearch={(v) => { setSearch(v); list.resetPage(); }} className="w-full sm:w-72" />
+                       onSearch={(v) => { setSearch(v); setSearchTab(null); list.resetPage(); }} className="w-full sm:w-72" />
           <FilterMenu groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
           <ColumnsMenu {...columns.menu} />
         </ListToolbar>
         <FilterChips groups={filters} values={list.filters} onChange={list.setFilter} onClear={list.clearFilters} />
+        {searching && counts && (
+          // A search covers every tab: one chip per tab with its matches (a click shows only that tab's, again all).
+          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-neutral-50 px-6 py-2.5 text-sm">
+            <span className="mr-1 flex items-center gap-1.5 font-medium text-ink"><FileSearchIcon size={15} className="text-ink-muted" />Matches</span>
+            {([[null, "All tabs", counts.current + counts.past_due + counts.archived], ["current", "Open", counts.current],
+               ["past_due", "Past due", counts.past_due], ["archived", "Archived", counts.archived]] as const).map(([key, label, n]) => {
+              const on = searchTab === key;
+              return (
+                <button key={label} type="button" aria-pressed={on} onClick={() => { setSearchTab(key); list.resetPage(); }}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                          on ? "border-accent bg-accent text-white" : "border-line bg-white text-ink-soft hover:border-line-strong"}`}>
+                  {label}<span className={`tabular ${on ? "text-white/80" : "text-ink-muted"}`}>{formatCount(n)}</span>
+                </button>
+              );
+            })}
+            {status === "open" && (
+              <span className="ml-auto text-xs text-ink-muted">
+                Open in JDSN only ·{" "}
+                <button type="button" onClick={() => list.setFilter("status", "all")} className="font-medium text-accent hover:underline">Include no longer listed</button>
+              </span>
+            )}
+          </div>
+        )}
         {picking && data && data.meta.total_pages > 1 && (
           <p className="border-b border-line bg-subtle/50 px-6 py-2 text-xs text-ink-muted">
             These filters pick from the {formatCount(data.data.length)} RFQs on this page; the other pages are not included.
@@ -242,7 +280,7 @@ export default function RfqsPage() {
         {error ? (
           <div className="p-4"><Alert title="Could not load the RFQs">{error.message}</Alert></div>
         ) : loading && !data ? (
-          <TableSkeleton rows={8} columns={columns.shown.length} />
+          <TableSkeleton rows={8} columns={shown.length} />
         ) : data && rows.length === 0 ? (
           <EmptyState title={filtered ? "No RFQs match" : "No RFQs yet"}
                       description={filtered ? "Try a different search or clear the filters." : "Sync from JDSN, or upload the RFQ list downloaded from JDSN (Quote Search → By RFQ → Table Options → Excel Download)."}
@@ -250,18 +288,18 @@ export default function RfqsPage() {
         ) : data ? (
           <div className={`transition-opacity duration-200 ${loading ? "opacity-50" : ""}`}>
             {/* Fits a 1440px screen with the menu open; narrower screens scroll the table sideways inside its card. */}
-            <Table fixed minWidth="min-w-[1140px]" stickyHeader>
-              <colgroup>{columns.shown.map((c) => <col key={c.key} className={c.width} />)}</colgroup>
+            <Table fixed minWidth="min-w-[1280px]" stickyHeader>
+              <colgroup>{shown.map((c) => <col key={c.key} className={c.width} />)}</colgroup>
               <thead>
                 <tr>
-                  {columns.shown.map((c) => columns.head(c, c.sort
+                  {shown.map((c) => columns.head(c, c.sort
                     ? <SortTh key={c.key} label={c.label} sortKey={c.sort} {...sortProps} />
                     : <Th key={c.key}>{c.label}</Th>))}
                 </tr>
               </thead>
               <tbody>
                 {rows.map((rfq) => (
-                  <Row key={rfq.id} rfq={rfq} columns={columns.shown} onOpen={() => setViewing(rfq)} onSave={save} onSaved={saved} />
+                  <Row key={rfq.id} rfq={rfq} columns={shown} onOpen={() => setViewing(rfq)} onSave={save} onSaved={saved} />
                 ))}
               </tbody>
             </Table>
@@ -350,20 +388,21 @@ function Row({ rfq, columns, onOpen, onSave, onSaved }: {
       case "parts":
         return (
           <Td key={key} className="py-3 align-top">
-            <PartCount rfq={rfq} />
-            <DecisionCount rfq={rfq} />
-            {!rfq.details_synced_at ? <span className="block text-xs text-ink-faint">{rfq.no_quote ? "No Quote: nothing to read" : "Drawings not read yet"}</span>
-              : rfq.line_counts.without_drawing > 0 ? (
-                <span className="block text-xs font-medium text-dec">
-                  {formatCount(rfq.line_counts.without_drawing)} without drawing{rfq.line_counts.requested ? ` · ${formatCount(rfq.line_counts.requested)} requested` : ""}
-                </span>
-              ) : <span className="block text-xs text-inc">All drawings in</span>}
+            <PartsSummary rfq={rfq} />
           </Td>
         );
       case "part_category":
         return (
-          <Td key={key} className="py-2 align-top" onClick={(e) => e.stopPropagation()}>
+          <Td key={key} className="py-2 align-top [&>button]:-ml-2" onClick={(e) => e.stopPropagation()}>
             <CategoryInput key={rfq.part_category ?? ""} rfq={rfq} onSave={onSave} />
+          </Td>
+        );
+      case "tab":
+        return (
+          <Td key={key} className="py-3 align-top">
+            <Badge tone={rfq.tab === "current" ? "up" : rfq.tab === "past_due" ? "warn" : undefined}>
+              {rfq.tab === "current" ? "Open" : TAB_LABELS[rfq.tab]}
+            </Badge>
           </Td>
         );
       case "due_date":
@@ -778,7 +817,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
   const chosen = requestable.filter((l) => picked.includes(l.id));
   const undecided = (detail?.lines ?? []).filter((l) => l.decision === null).length;
   const pack = useSupplierPack(rfq.id);
-  const [section, setSection] = useState<"parts" | "drawings" | "details" | "dump">("details");
+  const [section, setSection] = useState<"parts" | "drawings" | "details" | "log">("details");
   const columns = useTableColumns("rfq_lines", LINE_COLUMNS);
 
   async function getDetails() {
@@ -873,13 +912,13 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
         {pack.dialogs}
         <RfqSummary rfq={rfq} lines={detail?.lines} />
         {detail && <SashPnWarnings rfqId={rfq.id} lines={detail.lines} onChanged={reload} />}
-        {/* The panel as tabs: the RFQ's own details first (opens on it), its parts, their drawings, and the raw dump row. */}
+        {/* The panel as tabs: the RFQ's own details first (opens on it, with the raw dump row under them), its parts, their drawings and the log. */}
         <div className="border-b border-line">
           <Tabs active={section} onChange={setSection} tabs={[
             { key: "details", label: "RFQ details", icon: <FileSearchIcon size={15} /> },
             { key: "parts", label: "Parts", icon: <TableIcon size={15} />, count: detail?.lines.length ?? null },
             { key: "drawings", label: "Drawings", icon: <FileIcon size={15} />, count: detail ? detail.lines.reduce((n, l) => n + l.drawings.length, 0) : null },
-            { key: "dump", label: "Row in the JDSN dump", icon: <DownloadIcon size={15} /> },
+            { key: "log", label: "Log", icon: <HistoryIcon size={15} /> },
           ]} />
         </div>
         {section === "details" && (rfq.new || rfq.due_changed) && (
@@ -941,6 +980,7 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
                                 <td key={c.key} className={`px-3 py-2.5 align-top ${last}`}>
                                   <span className="block whitespace-nowrap font-semibold text-ink">{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
                                   <span className="block whitespace-nowrap text-xs text-ink-faint">{l.revision && <>Rev {l.revision} · </>}Quote # {l.quote_number}</span>
+                                  <OtherRfqs line={l} />
                                 </td>
                               );
                               case "description": return <td key={c.key} className={`px-3 py-2.5 align-top text-ink ${last}`}>{l.description ?? dash}</td>;
@@ -1043,8 +1083,13 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
           )}
         </section>}
 
-        {section === "dump" && <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
-          <h3 className="border-b border-neutral-100 px-5 py-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">Row in the JDSN dump</h3>
+        {section === "log" && <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card"><RfqLog rfqId={rfq.id} /></section>}
+
+        {/* RFQ details also shows Deere's own row of the RFQ list file, as it came (to check the details above against). */}
+        {section === "details" && <section className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
+          <h3 className="border-b border-neutral-100 px-5 py-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+            Row in the JDSN dump <span className="ml-1 font-normal normal-case tracking-normal text-ink-faint">as Deere sent it</span>
+          </h3>
           <dl className="divide-y divide-neutral-100">
             {Object.entries(rfq.row_data).map(([k, v]) => (
               <div key={k} className="grid gap-1 px-5 py-2 text-sm sm:grid-cols-[10rem_1fr] sm:gap-4">
@@ -1107,12 +1152,46 @@ function RfqSummary({ rfq, lines }: { rfq: Rfq; lines?: RfqLine[] }) {
 
 // How many parts the RFQ has: the quote lines read from JDSN once its details are read (exact), otherwise the part
 // numbers of the dump row, with "+" when JDSN cut that list short ("More Exist").
+// The Parts cell of the RFQ list: the count (with Quote / NQ so far), then two small status pills: what is still to
+// decide, and where the drawings stand.
+function PartsSummary({ rfq }: { rfq: Rfq }) {
+  const { lines, quote = 0, nq = 0, without_drawing: missing, requested } = rfq.line_counts;
+  const read = Boolean(rfq.details_synced_at) && lines > 0;
+  const open = lines - quote - nq;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline gap-2">
+        <PartCount rfq={rfq} />
+        {read && quote + nq > 0 && <span className="tabular text-xs text-ink-muted" title="Quote / NQ decided so far">Q {formatCount(quote)} · NQ {formatCount(nq)}</span>}
+      </div>
+      <div className="flex flex-wrap gap-1">
+        {read && (open > 0
+          ? <Pill tone="amber" title={`Quote ${formatCount(quote)} · NQ ${formatCount(nq)} · not decided ${formatCount(open)}`}>{formatCount(open)} to decide</Pill>
+          : <Pill tone="green">All decided</Pill>)}
+        {!rfq.details_synced_at ? <Pill>{rfq.no_quote ? "No Quote" : "Drawings not read"}</Pill>
+          : missing > 0 ? <Pill tone="red" title={requested ? `${formatCount(requested)} asked from Deere` : undefined}>{formatCount(missing)} no drawing</Pill>
+          : <Pill tone="green">Drawings in</Pill>}
+      </div>
+    </div>
+  );
+}
+
+function Pill({ tone = "grey", title, children }: { tone?: "grey" | "green" | "amber" | "red"; title?: string; children: ReactNode }) {
+  const style = { grey: "bg-neutral-100 text-ink-muted", green: "bg-status-ok-bg text-status-ok", amber: "bg-status-busy-bg text-status-busy", red: "bg-status-fail-bg text-status-fail" }[tone];
+  const dot = { grey: "bg-neutral-400", green: "bg-status-ok", amber: "bg-status-busy", red: "bg-status-fail" }[tone];
+  return (
+    <span title={title} className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${style}`}>
+      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${dot}`} />{children}
+    </span>
+  );
+}
+
 function PartCount({ rfq }: { rfq: Rfq }) {
   const read = Boolean(rfq.details_synced_at) && rfq.line_counts.lines > 0;
   const count = read ? rfq.line_counts.lines : rfq.part_numbers.length;
   const more = !read && rfq.parts_cut_short;
   return (
-    <span className="block font-medium" title={more ? "The RFQ list shows only the first parts: Get details from JDSN for the full count." : undefined}>
+    <span className="font-semibold text-ink" title={more ? "The RFQ list shows only the first parts: Get details from JDSN for the full count." : undefined}>
       {formatCount(count)}{more ? "+" : ""} part{count === 1 && !more ? "" : "s"}
     </span>
   );

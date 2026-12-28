@@ -1107,10 +1107,13 @@ module Api
       conditions = SEARCH_COLUMNS.map { |c| "#{c} ILIKE :t" }
       conditions << "order_rows.source_data ->> 'Description' ILIKE :t"
       conditions << "EXISTS (SELECT 1 FROM products p WHERE p.part_number = order_rows.part_number AND p.description ILIKE :t)"
+      # A part number also without Deere's JX, spaces or dashes (PartNumberSearch; only when the typed text has one).
+      part_number = PartNumberSearch.sql(%w[order_rows.part_number order_rows.supplier_part_number], term)
+      conditions << part_number if part_number
       manual_ids, row_ids = invoice_rows(scope, term)
       conditions << "(order_rows.manual AND order_rows.id IN (:manual_ids))" if manual_ids.any?
       conditions << "(NOT order_rows.manual AND order_rows.id IN (:row_ids))" if row_ids.any?
-      scope.where(conditions.join(" OR "), t: pattern, manual_ids: manual_ids, row_ids: row_ids)
+      scope.where(conditions.join(" OR "), t: pattern, manual_ids: manual_ids, row_ids: row_ids, **PartNumberSearch.binds(term))
     end
 
     # The rows of `scope` (the dataset) with a SASH India invoice containing `term` (see #invoice_keys), as [manual

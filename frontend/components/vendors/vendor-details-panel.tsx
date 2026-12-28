@@ -16,7 +16,7 @@ const GST_TREATMENT_LABEL: Record<string, string> = {
 export function VendorDetails({ vendor }: { vendor: Vendor }) {
   const contact = [vendor.salutation, vendor.first_name, vendor.last_name].filter(Boolean).join(" ") || null;
   const emails = vendor.email ? vendor.email.split(/\s*[,;]\s*/).filter(Boolean) : [];
-  const tags = useVendorTagLabels(vendor.commodity_tags ?? [], vendor.process_tags ?? []);
+  const tags = useVendorTagLabels(vendor.commodity_tags ?? [], vendor.process_tags ?? [], vendor.commodity_auto ?? []);
 
   return (
     <div className="space-y-4">

@@ -25,6 +25,11 @@ class Vendor < ApplicationRecord
     self.process_tags = Array(process_tags).map { |t| t.to_s.squish }.reject(&:empty?).uniq(&:downcase)
   end
   validate :supplier_tags_valid, if: -> { commodity_tags_changed? || process_tags_changed? }
+  # Commodity letters found in the vendor's parts (Vendors::CommodityFill) are in commodity_auto while on the vendor.
+  # `commodity_by_hand`: the letters are a person's edit (Edit vendor): a letter they took off is never added again by
+  # the app (commodity_removed), one they put on is theirs.
+  attr_accessor :commodity_by_hand
+  before_save :track_commodity_edit, if: :commodity_tags_changed?
 
   normalizes :name, with: ->(value) { value.to_s.squish }
   normalizes :email, with: ->(value) { value.to_s.strip.downcase.presence }
@@ -68,6 +73,13 @@ class Vendor < ApplicationRecord
   end
 
   private
+
+  def track_commodity_edit
+    if commodity_by_hand
+      self.commodity_removed = ((commodity_removed - commodity_tags) | (Array(commodity_tags_was) - commodity_tags)).sort
+    end
+    self.commodity_auto = commodity_auto & commodity_tags
+  end
 
   def supplier_tags_valid
     unknown = commodity_tags - RfqCommodity.where(letter: commodity_tags).pluck(:letter)

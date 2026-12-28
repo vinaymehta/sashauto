@@ -6,7 +6,7 @@ import { useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { RfqDetail, RfqLine } from "@/lib/types";
-import { AlertIcon, CheckIcon, ChevronLeftIcon, DownloadIcon, ImageOffIcon, PencilIcon, RefreshIcon } from "@/components/icons";
+import { AlertIcon, CheckIcon, ChevronLeftIcon, DownloadIcon, HistoryIcon, ImageOffIcon, PencilIcon, RefreshIcon, TableIcon } from "@/components/icons";
 import { ImageViewer } from "@/components/products/product-images";
 import { useToast } from "@/components/toast";
 import { useApi } from "@/components/use-api";
@@ -18,6 +18,8 @@ import { useSupplierPack } from "@/components/rfqs/supplier-pack-button";
 import { SupplierSender } from "@/components/rfqs/supplier-sender";
 import { PartSupplierNotes, QuotedSupplier } from "@/components/rfqs/part-supplier-info";
 import { OutdatedDrawingNote, SashPnWarnings } from "@/components/rfqs/sash-pn-warnings";
+import { OtherRfqs } from "@/components/rfqs/other-rfqs";
+import { RfqLog } from "@/components/rfqs/rfq-log";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ColumnsMenu } from "@/components/ui/columns-menu";
@@ -26,6 +28,7 @@ import { PageHeader, Panel } from "@/components/ui/panel";
 import { Sheet } from "@/components/ui/sheet";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, Td, Th } from "@/components/ui/table";
+import { Tabs } from "@/components/ui/tabs";
 
 type SheetData = { data: RfqDetail; commodities: { letter: string; name: string }[] };
 const CURRENCIES = ["USD", "EUR", "CAD", "GBP", "AUD", "BRL", "INR", "MXN", "ZAR"];
@@ -103,6 +106,8 @@ export default function RfqWorkingSheetPage() {
   const [looking, setLooking] = useState(false);
   const [pricingUp, setPricingUp] = useState(false);
   const [viewing, setViewing] = useState<number | null>(null); // the photo shown large (index in `photos`)
+  // The sheet, or its Log (point 1: part-wise what changed, when and by whom).
+  const [view, setView] = useState<"sheet" | "log">("sheet");
   const columns = useTableColumns("rfq_working_sheet", SHEET_COLUMNS);
   const pack = useSupplierPack(Number(id));
   // The parts' Deere shop photos, for the large view (previous / next go through them in the sheet's order).
@@ -207,6 +212,16 @@ export default function RfqWorkingSheetPage() {
                     {pack.dialogs}
                     <SupplierSender rfqId={rfq.id} onSent={reload} primary />
                   </>} />
+      {rfq && (
+        <div className="mb-4 border-b border-line">
+          <Tabs active={view} onChange={setView} tabs={[
+            { key: "sheet", label: "Working sheet", icon: <TableIcon size={15} />, count: rfq.lines.length },
+            { key: "log", label: "Log", icon: <HistoryIcon size={15} /> },
+          ]} />
+        </div>
+      )}
+      {rfq && view === "log" && <Panel flush><RfqLog rfqId={rfq.id} /></Panel>}
+      {view === "sheet" && <>
       {rfq && <div className="mb-4 empty:hidden"><SashPnWarnings rfqId={rfq.id} lines={rfq.lines} onChanged={reload} onChoose={setNumbering} /></div>}
       {rfq && rfq.lines.length > 0 && (
         <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -262,6 +277,7 @@ export default function RfqWorkingSheetPage() {
                       <Td key="deere_pn" className="py-3 align-top">
                         <span className="block font-semibold text-ink">{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
                         <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
+                        <OtherRfqs line={l} />
                       </Td>
                     ),
                     sash_pn: (
@@ -355,6 +371,7 @@ export default function RfqWorkingSheetPage() {
             </div>
           ) : null}
       </Panel>
+      </>}
       {pricing && rfq && <PriceSheet line={pricing} sources={rfq.price_sources} onClose={() => setPricing(null)}
                                      onSave={async (body, done) => { if (await save(pricing, body, done)) setPricing(null); }} />}
       {viewing !== null && photos[viewing] && <ImageViewer images={photos} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />}

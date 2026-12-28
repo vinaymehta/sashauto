@@ -607,6 +607,7 @@ export interface Vendor {
   portal_enabled: boolean;
   remarks: string | null;
   commodity_tags: string[]; // RFQ commodity letters (e.g. H = Hardware): suppliers suggested for RFQ parts of these
+  commodity_auto: string[]; // the commodity_tags found in the vendor's part descriptions (Vendors::CommodityFill)
   process_tags: string[]; // free words, e.g. Machining, Casting (matched against the RFQ part's description)
   product_count: number;
   available_count: number; // parts with an "Current Inventory" quantity (pieces the vendor has now)
@@ -1142,6 +1143,7 @@ export interface Rfq {
   quote_submitted_changed_by: string | null;
   quote_submitted_can_undo: boolean; // this user made that change in the last 30 minutes: Undo is offered
   archived_at: string | null; // due date passed and every part decided (undecided ones became NQ): in the Archived tab
+  tab: "current" | "past_due" | "archived"; // the RFQs list tab it is in (Open, Past due, Archived): shown while searching all tabs
   arrived_on: string; // first seen in a JDSN dump: the Quote / NQ reminder counts the days waiting from it
   decision_reminded_on: string | null; // the day the last Quote / NQ reminder email named it
   open: boolean; // listed in the entity's latest dump
@@ -1225,6 +1227,35 @@ export interface RfqLine {
     price: string; currency: string; date: string; rfq_id: number; rfq_number: string; quote_number: string;
     vendor_id: number | null; vendor_name: string | null;
   } | null;
+  // The other RFQs the same Deere part (letters and digits) is on, latest due date first, with the RFQ list's tab each
+  // is in (point 6). Empty: on no other RFQ.
+  other_rfqs: RfqOtherRfq[];
+}
+
+export type RfqTab = "current" | "past_due" | "archived";
+export interface RfqOtherRfq { id: number; rfq_number: string; entity: string; tab: RfqTab; due_date: string | null; open: boolean }
+
+// One line of an RFQ's Log (point 1): what changed, when, by whom (a person, "JDSN sync" or "System"), on which part.
+export interface RfqLogEntry {
+  id: string;
+  at: string;
+  who: string;
+  who_key: string; // "u<user id>", "sync" or "system": the Who filter's value
+  type: string;
+  type_label: string;
+  quote_number: string | null;
+  part_number: string | null;
+  sash_pn: string | null;
+  text: string;
+}
+export interface RfqLogPage {
+  data: RfqLogEntry[];
+  meta: PageMeta;
+  options: {
+    parts: { quote_number: string; part_number: string | null; sash_pn: string | null; listed: boolean }[];
+    who: { key: string; name: string }[];
+    types: { key: string; label: string }[];
+  };
 }
 
 export interface RfqDetail extends Rfq {

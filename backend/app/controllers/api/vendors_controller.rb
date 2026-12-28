@@ -36,12 +36,15 @@ module Api
     def index
       scope = Vendor.select(*COUNT_COLUMNS)
       if params[:q].present?
-        term = "%#{Vendor.sanitize_sql_like(params[:q].to_s.strip.first(100))}%"
-        # Vendor name, or any of its parts (Part Number, SASH Part, Vendor Part).
-        scope = scope.where(<<~SQL, t: term)
+        q = params[:q].to_s.strip.first(100)
+        term = "%#{Vendor.sanitize_sql_like(q)}%"
+        # Vendor name, or any of its parts (Part Number, SASH Part, Vendor Part; also without Deere's JX, spaces or
+        # dashes: PartNumberSearch).
+        parts = PartNumberSearch.widen("p.part_number ILIKE :t OR vp.sash_part ILIKE :t OR vp.vendor_part ILIKE :t", %w[p.part_number vp.sash_part vp.vendor_part], q)
+        scope = scope.where(<<~SQL, t: term, **PartNumberSearch.binds(q))
           vendors.name ILIKE :t OR vendors.code ILIKE :t OR vendors.company_name ILIKE :t OR EXISTS (
             SELECT 1 FROM vendor_products vp JOIN products p ON p.id = vp.product_id
-            WHERE vp.vendor_id = vendors.id AND (p.part_number ILIKE :t OR vp.sash_part ILIKE :t OR vp.vendor_part ILIKE :t)
+            WHERE vp.vendor_id = vendors.id AND (#{parts})
           )
         SQL
       end
@@ -74,6 +77,7 @@ module Api
       vendor = Vendor.find(params[:id])
       before = vendor.name
       attrs = { name: params.require(:name), **params.permit(*DETAILS, **TAGS).to_h.symbolize_keys }
+      vendor.commodity_by_hand = true # a letter taken off here is not found again from its parts (Vendors::CommodityFill)
       if vendor.update(attrs)
         audit("vendor.updated", subject: vendor, name_before: before, name_after: vendor.name, email: vendor.email,
                                 **vendor.previous_changes.slice("commodity_tags", "process_tags").symbolize_keys)
@@ -105,6 +109,7 @@ module Api
       return import_details(file) if Vendors::DetailsImporter.handles?(file.path)
 
       result = Vendors::Importer.call(path: file.path, user: current_user, filename: file.original_filename)
+      Vendors::CommodityFill.call # commodity letters from the vendors' parts as imported
       audit("vendor.imported", filename: file.original_filename.to_s.first(255), **result.to_h.except(:skipped), skipped: result.skipped.size)
       render json: { data: result.to_h }
     rescue Vendors::Importer::InvalidFile => e
@@ -117,6 +122,7 @@ module Api
     # vendor master files (Vendors::DetailsImporter).
     def import_details(file)
       result = Vendors::DetailsImporter.call(path: file.path, user: current_user, filename: file.original_filename)
+      Vendors::CommodityFill.call # a found letter the file's Commodity leaves out comes back (it is not taken off by hand)
       audit("vendor.details_imported", filename: file.original_filename.to_s.first(255), **result.to_h)
       render json: { data: result.to_h }
     rescue Vendors::DetailsImporter::InvalidFile => e

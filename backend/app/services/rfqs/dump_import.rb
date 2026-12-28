@@ -36,6 +36,8 @@ module Rfqs
     }.freeze
     # Text JDSN puts in the Part Number(s) cell besides part numbers ("More Exist" when the list is cut short).
     NOT_PARTS = %w[MORE EXIST EXISTS].freeze
+    # The dump's values whose change goes in the RFQ's Log (#log_changes).
+    LOGGED_FIELDS = %w[description program units rfq_type request_purpose quote_status].freeze
 
     # The part numbers of a dump's Part Number(s) cell. JDSN writes them stuck together with nothing between them
     # (AB1234CDE56789More Exist), so a run of letters and digits is cut where letters follow 4 or more digits.
@@ -100,11 +102,13 @@ module Rfqs
           apply(rfq, data, dump, counts)
         end
         closing = Rfq.where(entity: @entity, open: true).where.not(rfq_number: rfqs.keys)
+        closed_rfqs = closing.to_a
         # A "no drawing" comment still waiting on an RFQ JDSN no longer lists cannot be posted any more (Quote Search
         # shows open RFQs only): it is not tried again on every run, it is marked failed with why.
         RfqLine.where(rfq_id: closing.select(:id), comment_status: "queued")
                .update_all(comment_status: "failed", comment_error: "Not posted: the RFQ is no longer listed in JDSN.", updated_at: Time.current)
         closed = closing.update_all(open: false, closed_at: Time.current, updated_at: Time.current)
+        closed_rfqs.each { |rfq| log(rfq, "rfq_closed") }
         dump.update!(new_count: counts[:new], due_changed_count: counts[:due_changed], closed_count: closed)
         dump.file.attach(io: File.open(@path, "rb"), filename: dump.original_filename,
                          content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -118,6 +122,9 @@ module Rfqs
     private
 
     def apply(rfq, data, dump, counts)
+      was_new = rfq.new_record?
+      was_closed = !was_new && !rfq.open
+      due_was = rfq.due_date
       if rfq.new_record? || !rfq.open
         rfq.new_in_dump = dump
         counts[:new] += 1
@@ -131,7 +138,24 @@ module Rfqs
       rfq.part_numbers = data[:part_numbers]
       rfq.row_data = data[:row_data]
       rfq.assign_attributes(open: true, closed_at: nil, last_dump: dump)
+      fields = was_new ? {} : rfq.changes.slice(*LOGGED_FIELDS)
       rfq.save!
+      log_changes(rfq, was_new: was_new, was_closed: was_closed, due_was: due_was, fields: fields)
+    end
+
+    # The RFQ's Log (Rfqs::SyncLog): new or back in the list, a moved due date, the dump's other values that changed.
+    # The part numbers are left out: the dump cuts the list short ("More Exist"), the quote lines read from the RFQ
+    # itself say which parts came and went (Rfqs::DetailsImport).
+    def log_changes(rfq, was_new:, was_closed:, due_was:, fields:)
+      return log(rfq, "rfq_added") if was_new
+
+      log(rfq, "rfq_listed_again") if was_closed
+      log(rfq, "due_date", from: SyncLog.text(due_was), to: SyncLog.text(rfq.due_date)) if due_was && rfq.due_date != due_was
+      log(rfq, "rfq_fields", fields: SyncLog.pairs(fields)) if fields.any?
+    end
+
+    def log(rfq, change, **data)
+      SyncLog.record(rfq, change, user: @user, source: @source, **data)
     end
 
     # One RFQ listed on several rows: every part, the other values from the first row that has them.

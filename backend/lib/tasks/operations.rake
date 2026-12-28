@@ -380,3 +380,10 @@ namespace :invoices do
     end
   end
 end
+
+namespace :vendors do
+  desc "Find every vendor's commodity letters in its parts' descriptions again (Vendors::CommodityFill; safe to re-run)"
+  task fill_commodity: :environment do
+    puts "Vendors changed: #{Vendors::CommodityFill.call}"
+  end
+end

@@ -36,6 +36,7 @@ module Api
         return render_error(result.problems.map { |p| p[:reason] }.join(" "), :unprocessable_content, details: details)
       end
       audit("import_issue.resolved", subject: @issue, part_number: result.product.part_number, vendor: result.vendor_product.vendor.name)
+      Vendors::CommodityFill.call(result.vendor_product.vendor_id) # its commodity letters from its parts
       render json: { data: Serializers.import_issue(@issue.reload) }
     end
 
@@ -76,8 +77,10 @@ module Api
     # uses it (no other vendor parts, orders, alerts, placements or conflicts).
     def delete_part
       removed = []
+      vendor_id = nil
       ImportIssue.transaction do
         if (item = @issue.vendor_product)
+          vendor_id = item.vendor_id
           item.destroy!
           removed << "vendor part"
         end
@@ -89,6 +92,7 @@ module Api
         @issue.close!("resolved", user: current_user, resolution: "deleted")
       end
       audit("import_issue.part_deleted", subject: @issue, removed: removed)
+      Vendors::CommodityFill.call(vendor_id) if vendor_id # its commodity letters from the parts it has left
       render json: { data: Serializers.import_issue(@issue.reload), removed: removed }
     end
 

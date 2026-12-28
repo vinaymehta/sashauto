@@ -36,9 +36,12 @@ module Api
     def index
       scope = Product.all
       if params[:q].present?
-        term = "%#{Product.sanitize_sql_like(params[:q].to_s.strip.first(100))}%"
-        scope = scope.where("part_number ILIKE :t OR commodity_type ILIKE :t OR sash_part ILIKE :t OR " \
-                            "vendor_part ILIKE :t OR description ILIKE :t", t: term)
+        q = params[:q].to_s.strip.first(100)
+        term = "%#{Product.sanitize_sql_like(q)}%"
+        # A part number also without Deere's JX, spaces or dashes (PartNumberSearch).
+        scope = scope.where(PartNumberSearch.widen("part_number ILIKE :t OR commodity_type ILIKE :t OR sash_part ILIKE :t OR " \
+                                                   "vendor_part ILIKE :t OR description ILIKE :t", %w[part_number sash_part vendor_part], q),
+                            t: term, **PartNumberSearch.binds(q))
       end
       scope = scope.where(id: ProductConflict.open.select(:product_id)) if params[:conflicts] == "open"
       scope = scope.where(source: params[:source]) if Product::SOURCES.include?(params[:source])
@@ -102,6 +105,7 @@ module Api
       return render_validation_errors(product.errors.any? ? product : item) unless saved
 
       audit("product.created", subject: product, part_number: product.part_number, commodity_type: product.commodity_type, vendor_id: vendor.id)
+      Vendors::CommodityFill.call(vendor.id) if product.description # the vendor's commodity letters from its parts
       render json: { data: Serializers.product(product) }, status: :created
     rescue ActiveRecord::RecordNotUnique
       render_error "A product with this Part Number already exists.", :unprocessable_content
@@ -127,6 +131,8 @@ module Api
       attrs[:discontinued] = ActiveModel::Type::Boolean.new.cast(params[:discontinued]) || false if params.key?(:discontinued)
       product.price_changed_by = current_user
       if product.update(attrs)
+        # Its vendors' commodity letters come from their parts' descriptions.
+        Vendors::CommodityFill.call(product.vendor_products.select(:vendor_id)) if product.saved_change_to_description?
         audit("product.updated", subject: product, before: before,
                                  after: { moq: product.moq&.to_s, moq_sets: product.moq_sets&.to_s, pack_size: product.pack_size,
                                           customer_price: product.customer_price&.to_s, discontinued: product.discontinued,

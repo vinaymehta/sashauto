@@ -42,6 +42,8 @@ module Rfqs
           rfq.assign_attributes(previous_due_date: rfq.due_date, due_date_changed_at: Time.current, due_changed_in_dump: rfq.last_dump)
           rfq.last_dump&.increment!(:due_changed_count)
           counts[:changed] += 1
+          # The RFQ's Log (point 1); a first date for a new RFQ is not a change.
+          SyncLog.record(rfq, "due_date", from: SyncLog.text(rfq.due_date), to: SyncLog.text(date))
         end
         rfq.update!(due_date: date)
         counts[:set] += 1

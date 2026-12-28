@@ -5,13 +5,19 @@ module Api
                 price_currency price_note available_qty].freeze
 
     before_action :load_vendor
+    # The vendor's commodity letters from its parts' descriptions (Vendors::CommodityFill).
+    after_action -> { Vendors::CommodityFill.call(@vendor.id) if response.successful? }, only: %i[create update destroy]
 
     def index
       scope = @vendor.vendor_products.joins(:product).includes(:product, :vendor).order("products.part_number", :id)
       if params[:q].present?
-        term = "%#{VendorProduct.sanitize_sql_like(params[:q].to_s.strip.first(100))}%"
-        scope = scope.where("products.part_number ILIKE :t OR vendor_products.sash_part ILIKE :t OR " \
-                            "vendor_products.vendor_part ILIKE :t OR vendor_products.description ILIKE :t", t: term)
+        q = params[:q].to_s.strip.first(100)
+        term = "%#{VendorProduct.sanitize_sql_like(q)}%"
+        # A part number also without Deere's JX, spaces or dashes (PartNumberSearch).
+        scope = scope.where(PartNumberSearch.widen("products.part_number ILIKE :t OR vendor_products.sash_part ILIKE :t OR " \
+                                                   "vendor_products.vendor_part ILIKE :t OR vendor_products.description ILIKE :t",
+                                                   %w[products.part_number vendor_products.sash_part vendor_products.vendor_part], q),
+                            t: term, **PartNumberSearch.binds(q))
       end
       render json: { data: scope.limit(1_000).map { |vp| Serializers.vendor_product(vp) } }
     end

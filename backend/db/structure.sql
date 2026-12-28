@@ -872,6 +872,8 @@ CREATE TABLE public.vendors (
     remarks text,
     commodity_tags character varying[] DEFAULT '{}'::character varying[] NOT NULL,
     process_tags character varying[] DEFAULT '{}'::character varying[] NOT NULL,
+    commodity_auto character varying[] DEFAULT '{}'::character varying[] NOT NULL,
+    commodity_removed character varying[] DEFAULT '{}'::character varying[] NOT NULL,
     CONSTRAINT vendors_gst_rate_valid CHECK (((gst_rate IS NULL) OR (gst_rate >= (0)::numeric))),
     CONSTRAINT vendors_lead_days_valid CHECK (((lead_days IS NULL) OR (lead_days >= 0))),
     CONSTRAINT vendors_tax_preference_valid CHECK (((tax_preference)::text = ANY (ARRAY[('taxable'::character varying)::text, ('tax_exempt'::character varying)::text]))),
@@ -2269,7 +2271,13 @@ CREATE TABLE public.rfq_supplier_sends (
     files jsonb DEFAULT '[]'::jsonb NOT NULL,
     recipients character varying NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    subject character varying,
+    cc character varying,
+    intro text,
+    closing text,
+    removed_files jsonb DEFAULT '[]'::jsonb NOT NULL,
+    reply_to character varying
 );
 
 
@@ -5250,6 +5258,9 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261228000001'),
+('20261224000007'),
+('20261224000004'),
 ('20261224000003'),
 ('20261224000002'),
 ('20261224000001'),

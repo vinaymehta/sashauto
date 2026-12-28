@@ -76,7 +76,9 @@ export default function VendorsPage() {
   // Commodity letter → name (H → Hardware), for the Commodity column (the vendor's RFQ commodity tags, point 11).
   const { data: tagData } = useApi<VendorTags>("/api/vendors/tags");
   const commodityName = new Map((tagData?.data.commodities ?? []).map((c) => [c.letter, c.name]));
-  const commodityText = (v: Vendor) => (v.commodity_tags ?? []).map((l) => commodityName.get(l) ? `${l} · ${commodityName.get(l)}` : l).join(", ");
+  // `auto`: a letter found in the vendor's part descriptions (Vendors::CommodityFill) marked "(auto)" (the cell's title).
+  const commodityText = (v: Vendor, auto = false) => (v.commodity_tags ?? [])
+    .map((l) => `${commodityName.get(l) ? `${l} · ${commodityName.get(l)}` : l}${auto && v.commodity_auto?.includes(l) ? " (auto)" : ""}`).join(", ");
   const [open, setOpen] = useState<Vendor | null>(null);
   const [editing, setEditing] = useState<Vendor | "new" | null>(null);
   // The list, or the Import issues tab (problems from vendor file imports).
@@ -154,11 +156,12 @@ export default function VendorsPage() {
                           case "phone": return <Td key={c.key} className="tabular max-w-[12rem] truncate text-ink-muted" title={phone ?? undefined}>{phone ?? dash}</Td>;
                           case "place_of_supply": return <Td key={c.key} className="text-ink-muted">{v.place_of_supply ?? dash}</Td>;
                           case "commodity": return (
-                            <Td key={c.key} className="max-w-[16rem]" title={commodityText(v) || "No commodity tags: edit the vendor to add them"}>
+                            <Td key={c.key} className="max-w-[16rem]" title={commodityText(v, true) || "No commodity tags: edit the vendor to add them"}>
                               {v.commodity_tags?.length ? (
                                 <span className="flex flex-wrap gap-1">
                                   {v.commodity_tags.map((l) => (
-                                    <span key={l} className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-ink-muted">{commodityName.get(l) ? `${l} · ${commodityName.get(l)!.split(" (")[0]}` : l}</span>
+                                    <span key={l} title={v.commodity_auto?.includes(l) ? "Found in this vendor's product descriptions" : undefined}
+                                          className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-ink-muted">{commodityName.get(l) ? `${l} · ${commodityName.get(l)!.split(" (")[0]}` : l}</span>
                                   ))}
                                 </span>
                               ) : dash}

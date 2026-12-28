@@ -290,7 +290,7 @@ export function VendorFormPanel({ vendor, onClose, onSaved }: { vendor?: Vendor;
           </Field>
         )}
         {tab === "tags" && (
-          <VendorTagsField commodity={form.commodity_tags} process={form.process_tags}
+          <VendorTagsField commodity={form.commodity_tags} process={form.process_tags} auto={vendor?.commodity_auto}
                            onChange={(tags) => setForm((f) => ({ ...f, ...tags }))} />
         )}
         {(errors.commodity_tags || errors.process_tags) && (

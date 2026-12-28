@@ -198,10 +198,14 @@ class ApplicationController < ActionController::Base
 
   # An in-memory list of row hashes searched (`q`: any of the `search` keys contains it), sorted (`sort`: a key of the
   # rows, `direction`; `numeric` keys compare as numbers, blanks last) and paged like #paginate_array:
-  # [rows found (all pages), this page's rows, meta].
+  # [rows found (all pages), this page's rows, meta]. A :part_number key is also matched without Deere's JX, spaces or
+  # dashes (PartNumberSearch).
   def search_sort_page(rows, search:, numeric:, default_sort:, default_direction: "desc")
     term = params[:q].to_s.strip.downcase
-    rows = rows.select { |r| search.any? { |k| r[k].to_s.downcase.include?(term) } } if term.present?
+    if term.present?
+      by_part = search.include?(:part_number)
+      rows = rows.select { |r| search.any? { |k| r[k].to_s.downcase.include?(term) } || (by_part && PartNumberSearch.match?(r[:part_number], term)) }
+    end
     key = params[:sort].to_s
     key = default_sort unless rows.first.nil? || rows.first.key?(key.to_sym)
     key = key.to_sym

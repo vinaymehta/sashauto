@@ -89,7 +89,9 @@ module Rfqs
         state = ds.rfq_standard ? ds.rfq_standard.status.tr("_", " ") : "unknown"
         "#{ds.reference} (#{state == 'active' ? 'downloaded, nothing to copy' : state})"
       end
-      warning = "Waiting for the requirement note of #{why.join(', ')}: download the standard or write the note (Edit note), then sanitise."
+      # The note comes only from the Deere standard itself: the standards download runs after each Sync from JDSN and
+      # sanitises the drawing again by itself (RfqStandardsJob, RfqPrepareJob).
+      warning = "Waiting for the Deere standard #{why.join(', ')}: it is downloaded at the next Sync from JDSN, and this drawing is sanitised again then."
       @drawing.sanitised_file.purge if @drawing.sanitised_file.attached?
       @drawing.update!(sanitise_status: "none", sanitise_warnings: [ warning ], sanitised_filename: nil, sanitised_at: nil)
       raise NotClean, warning

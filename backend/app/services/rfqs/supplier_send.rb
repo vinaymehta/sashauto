@@ -9,9 +9,18 @@ module Rfqs
   # pack check fails for the parts (Rfqs::SupplierPack: SASH PN missing or a Deere number, a stale drawing) or the email's
   # content would carry a Deere number or name (.content_problems). Every part sent is recorded (RfqSupplierSend).
   #
-  #   send = Rfqs::SupplierSend.new(rfq, [{ vendor_id: 3, line_ids: [11, 12] }], user: current_user)
-  #   send.batches    # => [{ vendor:, recipients:, parts: [{ line:, category:, files: [[drawing, name], …] }] }]
+  # "Review and send" (point 4, 24 Dec 2026): a pick may carry the user's changes to that supplier's email: `subject`,
+  # `intro` / `closing` (the text above / below the parts table; the table is always built by RfqSupplierMailer), `cc`
+  # (extra addresses), `to` (the supplier's addresses: the vendor's emails unless changed), `reply_to` (the sender's own
+  # email unless changed) and `removed_drawing_ids` (drawings not attached). What the user typed is checked like the rest
+  # (.text_problems: no Deere number, quote number, RFQ number or name; .cc_problems), and kept on the sends. A part
+  # whose drawings were all removed may still go: the email then says "None attached" for it (the review window says so).
+  #
+  #   send = Rfqs::SupplierSend.new(rfq, [{ vendor_id: 3, line_ids: [11, 12], cc: ["a@b.com"] }], user: current_user)
+  #   send.batches    # => [{ vendor:, recipients:, cc:, subject:, intro:, closing:, defaults:,
+  #                   #       parts: [{ line:, category:, files: [[drawing, name], …], removed: […], all_files: […] }] }]
   #   send.problems   # => [] or ["…"]
+  #   send.previews   # => [{ batch:, message: }]: each email as it would go (rendered, never delivered)
   #   send.call       # => the RfqSupplierSend records made (the emails queued); Blocked when #problems
   class SupplierSend
     class Blocked < StandardError
@@ -24,8 +33,13 @@ module Rfqs
     end
 
     MAX_VENDORS = 30
+    MAX_CC = 10
+    MAX_SUBJECT = 200
+    MAX_TEXT = 4000
     # Words an email to a supplier never holds.
     FORBIDDEN_WORDS = /DEERE|JOHN\s*DEERE|JDSN/i
+    # In text a user typed: also "JD" on its own, and a number with Deere's JX prefix (e.g. JXRE545573).
+    TYPED_FORBIDDEN = /\bJD\b|\bJX[\s-]*[A-Z]{0,4}[\s-]*\d{3,}/i
 
     # Why these texts (what the email shows) cannot go to a supplier for the Deere part `line`: its Deere PN (or its
     # digits), "Deere", the RFQ number; and the SASH PN check (SashPartNumber).
@@ -50,6 +64,67 @@ module Rfqs
       list.uniq
     end
 
+    # Why text the user typed into the email to a supplier (`texts`: { what => text }, e.g. subject:) cannot go: it names
+    # Deere (Deere, John Deere, JD, JDSN), carries a Deere part number or a quote number of any part of this RFQ (with or
+    # without spaces, dashes or JX), the Deere RFQ number, or a JX… number. Blank texts are skipped.
+    def self.text_problems(rfq, label, texts)
+      lines = rfq.lines.listed.to_a
+      rfq_number = SashPartNumber.bare(rfq.rfq_number)
+      texts.filter_map do |what, text|
+        next if text.blank?
+
+        bare = SashPartNumber.bare(text)
+        deere = lines.find do |l|
+          own = SashPartNumber.bare(l.part_number)
+          core = own.delete_prefix("JX")
+          own.present? && (bare.include?(own) || (core.length >= 4 && bare.include?(core)))
+        end
+        quote = lines.find { |l| (number = SashPartNumber.bare(l.quote_number)).length >= 4 && bare.include?(number) }
+        if deere then "#{label}: the #{what} carries the Deere part number #{deere.part_number}: take it out."
+        elsif text.match?(FORBIDDEN_WORDS) || text.match?(TYPED_FORBIDDEN) then "#{label}: the #{what} names Deere or a Deere number (Deere, JD, JDSN, JX…): take it out."
+        elsif quote then "#{label}: the #{what} carries the Deere quote number #{quote.quote_number}: take it out."
+        elsif rfq_number.length >= 4 && bare.include?(rfq_number) then "#{label}: the #{what} carries the Deere RFQ number: take it out."
+        end
+      end
+    end
+
+    # Why these CC addresses cannot be used: not an email address, too many.
+    def self.cc_problems(label, cc)
+      address_problems(label, "CC", cc)
+    end
+
+    # Why these addresses (`what`: "CC", "To") cannot be used: not an email address, too many.
+    def self.address_problems(label, what, list)
+      bad = list.reject { |address| address.match?(URI::MailTo::EMAIL_REGEXP) }.map { |address| "#{label}: #{what} \"#{address}\" is not an email address." }
+      bad << "#{label}: at most #{MAX_CC} #{what} addresses." if list.size > MAX_CC
+      bad
+    end
+
+    # Why the Reply-to cannot be used (blank: the sender's own email).
+    def self.reply_to_problems(label, reply_to)
+      return [] if reply_to.blank? || reply_to.match?(URI::MailTo::EMAIL_REGEXP)
+
+      [ "#{label}: Reply-to \"#{reply_to}\" is not an email address." ]
+    end
+
+    # Why each part cannot go to a supplier yet, shown on its card in Send to suppliers before any supplier is ticked
+    # (so the review does not open on a part that is refused): { line id => ["No SASH PN", …] }; [] when it can go.
+    # The same checks as #problems: a usable SASH PN, a sanitised drawing, one not out of date.
+    def self.blocked(rfq, lines)
+      files = Rfqs::SupplierPack.new(rfq, line_ids: lines.map(&:id)).files.group_by { |line, _drawing, _name| line.id }
+      lines.to_h do |line|
+        list = []
+        why = SashPartNumber.problem(line.sash_pn, line.part_number)
+        list << why.upcase_first if why
+        list << "No sanitised drawing yet" unless files[line.id]
+        files.fetch(line.id, []).each do |l, drawing, _name|
+          stale = Rfqs::SupplierPack.stale_reason(l, drawing)
+          list << stale.to_s.delete_suffix(".") if stale
+        end
+        [ line.id, list.uniq ]
+      end
+    end
+
     # The part category shown to the supplier: the commodity name of the part's letter (e.g. Hardware), or the RFQ's
     # Part category.
     def self.category(line, names = RfqCommodity.pluck(:letter, :name).to_h)
@@ -59,10 +134,14 @@ module Rfqs
     def initialize(rfq, picks, user:)
       @rfq = rfq
       @user = user
+      @changes = {}
       @picks = Array(picks).filter_map do |pick|
         vendor_id = pick[:vendor_id].to_i
         ids = Array(pick[:line_ids]).map(&:to_i).uniq
-        [ vendor_id, ids ] if vendor_id.positive? && ids.any?
+        next unless vendor_id.positive? && ids.any?
+
+        @changes[vendor_id] ||= changes_of(pick)
+        [ vendor_id, ids ]
       end.group_by(&:first).transform_values { |pairs| pairs.flat_map(&:last).uniq }.first(MAX_VENDORS).to_h
     end
 
@@ -71,14 +150,29 @@ module Rfqs
         lines = @rfq.lines.listed.where(id: @picks.values.flatten).includes(:rfq).index_by(&:id)
         vendors = Vendor.where(id: @picks.keys).index_by(&:id)
         names = RfqCommodity.pluck(:letter, :name).to_h
+        company = RfqSupplierMailer.company_of(@rfq)
         @picks.filter_map do |vendor_id, ids|
           vendor = vendors[vendor_id]
           next unless vendor
 
+          change = @changes[vendor_id] || {}
           parts = ids.filter_map { |id| lines[id] }.sort_by(&:quote_number).map do |line|
-            { line: line, category: self.class.category(line, names), files: files_by_line[line.id] || [] }
+            all = files_by_line[line.id] || []
+            removed, kept = all.partition { |drawing, _name| change[:removed]&.include?(drawing.id) }
+            { line: line, category: self.class.category(line, names), files: kept, removed: removed, all_files: all }
           end
-          { vendor: vendor, recipients: vendor.email_list, parts: parts } if parts.any?
+          next if parts.empty?
+
+          defaults = { subject: RfqSupplierMailer.default_subject(company, parts.size, Date.current),
+                       intro: RfqSupplierMailer.default_intro(vendor), closing: RfqSupplierMailer.default_closing(@user, company),
+                       to: vendor.email_list, reply_to: @user&.email.to_s }
+          # A text left as it was (or emptied) is not a change: the email's default is used.
+          own = %i[subject intro closing].to_h { |key| [ key, (change[key] if change[key].present? && change[key] != defaults[key]) ] }
+          # To and Reply-to as the user set them; the same as the default is no change.
+          to = change[:to] if change[:to] && change[:to].map(&:downcase).sort != defaults[:to].map(&:downcase).sort
+          reply_to = change[:reply_to] if change[:reply_to].present? && change[:reply_to].casecmp?(defaults[:reply_to]) == false
+          { vendor: vendor, recipients: to || vendor.email_list, to_edited: !to.nil?, reply_to: reply_to, cc: change[:cc] || [], parts: parts,
+            defaults: defaults, **own }
         end
       end
     end
@@ -88,15 +182,36 @@ module Rfqs
         list = []
         list << "Choose at least one supplier for a part." if batches.empty?
         list << "Some suppliers or parts were not found: reload the page." if batches.size < @picks.size
+        others = other_suppliers_by_email
         batches.each do |batch|
-          list << "#{batch[:vendor].name} has no email: add one on the Vendors page or untick it." if batch[:recipients].empty?
+          name = batch[:vendor].name
+          label = "Email to #{name}"
+          if batch[:recipients].empty?
+            list << (batch[:to_edited] ? "#{label}: add at least one To address." : "#{name} has no email: add one on the Vendors page or untick it.")
+          end
+          list.concat(self.class.address_problems(label, "To", batch[:recipients])) if batch[:to_edited]
+          list.concat(self.class.reply_to_problems(label, batch[:reply_to]))
+          list << "#{label}: the subject is longer than #{MAX_SUBJECT} characters." if batch[:subject].to_s.length > MAX_SUBJECT
+          %i[intro closing].each { |key| list << "#{label}: the text is longer than #{MAX_TEXT} characters." if batch[key].to_s.length > MAX_TEXT }
+          list.concat(self.class.text_problems(@rfq, label, subject: batch[:subject], "text above the parts": batch[:intro], "text below the parts": batch[:closing]))
+          list.concat(self.class.cc_problems(label, batch[:cc]))
+          # A copy to another supplier would show it this supplier's request (and prices asked): not in To or CC, nor as
+          # the Reply-to (its replies would reach that supplier).
+          { "CC" => batch[:cc], "To" => batch[:recipients], "Reply-to" => [ batch[:reply_to] ].compact }.each do |what, addresses|
+            addresses.each do |address|
+              other = others[address.downcase]
+              list << "#{label}: #{what} #{address} is the email of the supplier #{other.name}: suppliers never see each other's requests." if other && other.id != batch[:vendor].id
+            end
+          end
         end
         parts = batches.flat_map { |b| b[:parts] }.uniq { |p| p[:line].id }
         parts.each do |part|
           line = part[:line]
           list << "Quote #{line.quote_number} (#{line.part_number}) is NQ: untick it." if line.decision == "nq"
-          list << "Quote #{line.quote_number} (#{line.part_number}) has no sanitised drawing yet: sanitise it first." if part[:files].empty?
-          list.concat(self.class.content_problems(line, [ line.sash_pn, part[:category], *part[:files].map(&:last) ]))
+          list << "Quote #{line.quote_number} (#{line.part_number}) has no sanitised drawing yet: sanitise it first." if part[:all_files].empty?
+        end
+        batches.flat_map { |b| b[:parts] }.each do |part|
+          list.concat(self.class.content_problems(part[:line], [ part[:line].sash_pn, part[:category], *part[:files].map(&:last) ]))
         end
         list.concat(pack.problems) if parts.any?
         list.uniq
@@ -112,14 +227,7 @@ module Rfqs
       RfqSupplierSend.transaction do
         batches.each do |batch|
           key = SecureRandom.uuid
-          sends = batch[:parts].map do |part|
-            line = part[:line]
-            RfqSupplierSend.create!(
-              rfq_line: line, vendor: batch[:vendor], sent_by: @user, sent_at: now, batch: key, sash_pn: line.sash_pn,
-              category: part[:category], eau: line.eau, unit: nil, recipients: batch[:recipients].join(", "),
-              files: part[:files].map { |drawing, name| { "drawing_id" => drawing.id, "name" => name } }
-            )
-          end
+          sends = sends_of(batch, now, key).each(&:save!)
           # The email's own checks, now, on what was just recorded: a send the email would refuse is not saved as sent.
           refused = RfqSupplierMailer.problems(sends)
           raise Blocked, refused if refused.any?
@@ -132,7 +240,48 @@ module Rfqs
       records
     end
 
+    # Each supplier's email as it would go, from sends not saved: rendered by RfqSupplierMailer, never delivered (only
+    # `.message` is read; no deliver call), nothing recorded.
+    def previews
+      now = Time.current
+      batches.map do |batch|
+        { batch: batch, message: RfqSupplierMailer.with(vendor: batch[:vendor], sends: sends_of(batch, now, nil)).request_quote.message }
+      end
+    end
+
     private
+
+    # The RfqSupplierSend rows of one supplier's email (not saved).
+    def sends_of(batch, now, key)
+      batch[:parts].map do |part|
+        line = part[:line]
+        RfqSupplierSend.new(
+          rfq_line: line, vendor: batch[:vendor], sent_by: @user, sent_at: now, batch: key, sash_pn: line.sash_pn,
+          category: part[:category], eau: line.eau, unit: nil, recipients: batch[:recipients].join(", "),
+          files: part[:files].map { |drawing, name| { "drawing_id" => drawing.id, "name" => name } },
+          removed_files: part[:removed].map { |drawing, name| { "drawing_id" => drawing.id, "name" => name } },
+          subject: batch[:subject], intro: batch[:intro], closing: batch[:closing], cc: batch[:cc].join(", ").presence,
+          reply_to: batch[:reply_to]
+        )
+      end
+    end
+
+    # The user's changes in one pick: texts trimmed (Windows line ends made plain), CC and To addresses split and
+    # deduplicated (To: nil when not sent, so the vendor's emails stay), the Reply-to trimmed.
+    def changes_of(pick)
+      text = ->(value) { value.to_s.gsub(/\r\n?/, "\n").strip }
+      addresses = ->(value) { Array(value).flat_map { |v| v.to_s.split(/[\s,;]+/) }.map(&:strip).reject(&:empty?).uniq(&:downcase) }
+      { subject: text.call(pick[:subject]).squish.presence, intro: text.call(pick[:intro]).presence, closing: text.call(pick[:closing]).presence,
+        cc: addresses.call(pick[:cc]), to: (addresses.call(pick[:to]) if pick.key?(:to)), reply_to: pick[:reply_to].to_s.strip.presence,
+        removed: Array(pick[:removed_drawing_ids]).map(&:to_i).to_set }
+    end
+
+    # { email (lower case) => vendor } of every vendor.
+    def other_suppliers_by_email
+      Vendor.where.not(email: [ nil, "" ]).each_with_object({}) do |vendor, map|
+        vendor.email_list.each { |address| map[address.downcase] ||= vendor }
+      end
+    end
 
     def pack
       @pack ||= Rfqs::SupplierPack.new(@rfq, line_ids: batches.flat_map { |b| b[:parts].map { |p| p[:line].id } }.uniq)

@@ -49,6 +49,7 @@ module Api
 
     def recompute
       Rfqs::SashNumbers.call(RfqLine.listed.joins(:rfq).where(rfqs: { open: true }).to_a)
+      Vendors::CommodityFill.call # vendors' commodity letters found in their parts' descriptions
     end
 
     def json(commodity, used)

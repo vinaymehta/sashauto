@@ -5,9 +5,13 @@ module Api
     def index
       scope = VendorProduct.joins(:product, :vendor).where("vendor_products.available_qty > 0")
       if params[:q].present?
-        term = "%#{VendorProduct.sanitize_sql_like(params[:q].to_s.strip.first(100))}%"
-        scope = scope.where("products.part_number ILIKE :t OR vendor_products.sash_part ILIKE :t OR vendor_products.vendor_part ILIKE :t OR " \
-                            "vendor_products.description ILIKE :t OR vendors.name ILIKE :t", t: term)
+        q = params[:q].to_s.strip.first(100)
+        term = "%#{VendorProduct.sanitize_sql_like(q)}%"
+        # A part number also without Deere's JX, spaces or dashes (PartNumberSearch).
+        scope = scope.where(PartNumberSearch.widen("products.part_number ILIKE :t OR vendor_products.sash_part ILIKE :t OR vendor_products.vendor_part ILIKE :t OR " \
+                                                   "vendor_products.description ILIKE :t OR vendors.name ILIKE :t",
+                                                   %w[products.part_number vendor_products.sash_part vendor_products.vendor_part], q),
+                            t: term, **PartNumberSearch.binds(q))
       end
 
       items, meta = paginate(scope.includes(:product, :vendor).order("products.part_number", "vendors.name", :id))

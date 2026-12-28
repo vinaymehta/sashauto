@@ -8,8 +8,10 @@ module Rfqs
   #
   #   Rfqs::ZipDrawings.call(rfq)  # => number of lines given a drawing from a zip
   class ZipDrawings
-    def self.call(rfq)
-      new(rfq).call
+    # `log`: the drawings given or changed go in the RFQ's Log (Rfqs::SyncLog); not on an RFQ's first read, which the
+    # Log names once.
+    def self.call(rfq, log: true)
+      new(rfq, log: log).call
     end
 
     # The PDF names (file name only) inside the RFQ's zip drawings: drawings that came out of a zip, not a pop-up.
@@ -33,8 +35,9 @@ module Rfqs
       []
     end
 
-    def initialize(rfq)
+    def initialize(rfq, log: false)
       @rfq = rfq
+      @log = log
     end
 
     def call
@@ -71,9 +74,19 @@ module Rfqs
       return if drawing.persisted? && drawing.file.attached? && drawing.checksum == checksum
 
       changed = drawing.persisted? && drawing.file.attached?
+      revised = changed && drawing.checksum != checksum
+      was_sanitised = drawing.sanitise_status.in?(%w[ready approved])
+      is_new = drawing.new_record?
       drawing.update!(byte_size: data.bytesize, checksum: checksum, downloaded_at: Time.current)
       drawing.file.attach(io: StringIO.new(data), filename: filename, content_type: "application/pdf")
       DetailsImport.unsanitise!(drawing) if changed
+      return unless @log
+
+      if revised
+        SyncLog.record(@rfq, "drawing_revised", line: line, filename: filename, was_sanitised: was_sanitised, from_zip: true)
+      elsif is_new
+        SyncLog.record(@rfq, "drawing_new", line: line, filename: filename, from_zip: true)
+      end
     end
 
     # [[entry name, PDF bytes]] of every zip drawing on the RFQ.

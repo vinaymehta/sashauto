@@ -28,7 +28,11 @@ module Api
       when "all" then scope
       else scope.open
       end
-      # The tabs and cards count what the list shows: this entity and Status (#counts).
+      # A search looks in every tab (client feedback 23 Dec 2026, point 5): the page sends view "all" while searching
+      # (or the tab picked to narrow the matches), each row says its tab (rfq_json `tab`), and the tabs count the matches.
+      q = params[:q].to_s.strip.first(100)
+      scope = search(scope, q) if q.present?
+      # The tabs and cards count what the list shows: this entity, Status and search (#counts).
       by_status = scope
       # Client feedback 22 Dec 2026, point 5: the list's tabs. Open = due today or later (or no due date yet), the default;
       # Past due = due date passed, not archived yet; Archived (Rfq scopes, Rfqs::Decisions).
@@ -43,11 +47,6 @@ module Api
       when "no_drawing" then scope.where(id: RfqLine.without_drawing.select(:rfq_id))
       when "no_details" then scope.where(details_synced_at: nil)
       else scope
-      end
-      if (q = params[:q].to_s.strip.first(100)).present?
-        term = "%#{Rfq.sanitize_sql_like(q)}%"
-        scope = scope.where("rfqs.rfq_number ILIKE :t OR rfqs.description ILIKE :t OR rfqs.program ILIKE :t OR rfqs.part_category ILIKE :t " \
-                            "OR array_to_string(rfqs.part_numbers, ' ') ILIKE :t", t: term)
       end
       scope, sort, direction = apply_sort(scope.includes(:quote_submitted_by, :quote_submitted_changed_by), SORTS, default: "due_date")
       rfqs, meta = paginate(scope)
@@ -82,11 +81,11 @@ module Api
       lines = rfq.lines.without_drawing.where(id: ids).where(comment_status: [ nil, "failed" ])
       return render_error("None of these parts can get the comment: each must be without drawing and not requested yet.", :unprocessable_content) if lines.none?
 
-      chosen = lines.order(:quote_number).pluck(:id, :quote_number)
+      chosen = lines.order(:quote_number).pluck(:id, :quote_number, :part_number)
       count = RfqLine.where(id: chosen.map(&:first)).update_all(comment_status: "queued", comment_requested_by_id: current_user.id,
                                                                 comment_requested_at: Time.current, comment_error: nil, updated_at: Time.current)
-      audit("rfq.drawing_comment_confirmed", subject: rfq, rfq_number: rfq.rfq_number, quote_numbers: chosen.map(&:last),
-                                             comment: JdsnRfqPortal::NO_DRAWING_COMMENT)
+      audit("rfq.drawing_comment_confirmed", subject: rfq, rfq_number: rfq.rfq_number, quote_numbers: chosen.map(&:second),
+                                             part_numbers: chosen.map(&:third), comment: JdsnRfqPortal::NO_DRAWING_COMMENT)
       # Posted now, or, while another Deere run holds the sign-in (the keep-alive, the standards download, a price
       # lookup, another sync), as soon as it ends: the job waits for the lock (RfqSyncJob::LOCK_WAIT) instead of failing.
       # A run already queued for comments and not at them yet posts these too: no second run (RfqSync.claim_comment_run).
@@ -103,7 +102,7 @@ module Api
       rfq = Rfq.find(params[:id])
       line = rfq.lines.find_by!(id: params[:line_id], comment_status: "queued")
       line.update!(comment_status: nil, comment_requested_by: nil, comment_requested_at: nil)
-      audit("rfq.drawing_comment_cancelled", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number)
+      audit("rfq.drawing_comment_cancelled", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number, part_number: line.part_number)
       render json: { data: detail_json(rfq.reload) }
     end
 
@@ -133,8 +132,8 @@ module Api
       rfq = Rfq.find(params[:id])
       drawing = drawing_of(rfq)
       Rfqs::SanitiseDrawing.call(drawing, by: current_user)
-      audit("rfq.drawing_sanitised", subject: rfq, rfq_number: rfq.rfq_number, part_number: drawing.rfq_line.part_number,
-                                     warnings: drawing.sanitise_warnings.size)
+      audit("rfq.drawing_sanitised", subject: rfq, rfq_number: rfq.rfq_number, quote_number: drawing.rfq_line.quote_number,
+                                     part_number: drawing.rfq_line.part_number, drawing: drawing.filename, warnings: drawing.sanitise_warnings.size)
       render json: { data: detail_json(rfq) }
     rescue Rfqs::SanitiseDrawing::Error => e
       render_error e.message, :unprocessable_content
@@ -178,7 +177,8 @@ module Api
       # The drawing needs sanitising again to carry the new note.
       drawing = ds.rfq_drawing
       drawing.update!(sanitise_status: "none") if drawing.sanitise_status.in?(%w[ready approved])
-      audit("rfq.requirement_edited", subject: rfq, rfq_number: rfq.rfq_number, reference: ds.reference, drawing: drawing.filename)
+      audit("rfq.requirement_edited", subject: rfq, rfq_number: rfq.rfq_number, reference: ds.reference, drawing: drawing.filename,
+                                      quote_number: drawing.rfq_line.quote_number, part_number: drawing.rfq_line.part_number)
       render json: { data: detail_json(rfq) }
     end
 
@@ -250,12 +250,26 @@ module Api
 
       changes = line.previous_changes.except("updated_at").keys
       sash_values = line.previous_changes.slice("sash_moq", "sash_price", "sash_tooling_cost").transform_values { |pair| pair.map { |v| v&.to_s("F") } }
+      logged = log_values(line) # before Rfqs::SashNumbers, which may save the line again
       # A drawing already sanitised keeps its copy under the old SASH PN: the working sheet and the RFQ show a warning on
       # it until someone presses Sanitise again (the Supplier pack and Send to suppliers refuse it meanwhile).
       Rfqs::SashNumbers.call([ line ])
-      audit("rfq.line_updated", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number, changes: changes,
-                                sash_pn: [ number_was, line.sash_pn ], **sash_values.symbolize_keys)
+      audit("rfq.line_updated", subject: rfq, rfq_number: rfq.rfq_number, quote_number: line.quote_number, part_number: line.part_number,
+                                changes: changes, sash_pn: [ number_was, line.sash_pn ], **sash_values.symbolize_keys, **logged)
       render json: { data: line_json(line.reload) }
+    end
+
+    # GET /api/rfqs/:id/log { part, who, type, from, to, page, per_page }: the working sheet's Log (client feedback 24 Dec
+    # 2026, point 1): part-wise what changed on the RFQ, when and by whom, people and JDSN sync (Rfqs::ChangeLog), latest
+    # first, filtered and paged here, with what each filter offers.
+    def change_log
+      rfq = Rfq.find(params[:id])
+      history = Rfqs::ChangeLog.new(rfq)
+      entries = history.entries
+      found = history.filter(entries, part: params[:part].to_s.first(50), who: params[:who].presence, type: params[:type].presence,
+                                      from: day_param(:from), to: day_param(:to))
+      rows, meta = paginate_array(found)
+      render json: { data: rows, meta: meta, options: history.options(entries) }
     end
 
     # GET /api/rfqs/:id/lines/:line_id/image: the part's Deere shop photo.
@@ -497,8 +511,29 @@ module Api
       end
     end
 
+    # The RFQs whose number, description, program, category or one of its parts matches `q`: the dump's part numbers and
+    # each listed part's Deere part number, SASH PN and quote number. A part number is also found without Deere's JX and
+    # whatever spaces, dashes or dots (point 7, PartNumberSearch).
+    def search(scope, q)
+      lines = PartNumberSearch.widen("l.part_number ILIKE :t OR l.sash_pn ILIKE :t OR l.quote_number ILIKE :t", %w[l.part_number l.sash_pn], q)
+      dump_parts = PartNumberSearch.sql("pn.v", q)
+      scope.where("rfqs.rfq_number ILIKE :t OR rfqs.description ILIKE :t OR rfqs.program ILIKE :t OR rfqs.part_category ILIKE :t " \
+                  "OR array_to_string(rfqs.part_numbers, ' ') ILIKE :t " \
+                  "#{"OR EXISTS (SELECT 1 FROM unnest(rfqs.part_numbers) AS pn(v) WHERE #{dump_parts}) " if dump_parts}" \
+                  "OR EXISTS (SELECT 1 FROM rfq_lines l WHERE l.rfq_id = rfqs.id AND l.listed AND (#{lines}))",
+                  t: "%#{Rfq.sanitize_sql_like(q)}%", **PartNumberSearch.binds(q))
+    end
+
+    # The list tab an RFQ is in (#in_view): archived, past_due or current (Open).
+    def tab_of(rfq)
+      return "archived" if rfq.archived_at
+
+      rfq.due_date && rfq.due_date < request_today ? "past_due" : "current"
+    end
+
     # The cards count the RFQs of the tab shown (`by_status`: the entity and Status chosen, in that tab), so a card's
-    # number is what clicking it lists; the tabs count each tab of the same RFQs.
+    # number is what clicking it lists; the tabs count each tab of the same RFQs. While searching, `by_status` holds the
+    # matches only, so the tabs say how many matches each tab has (and with view "all" the cards count every match).
     def counts(by_status, entity, latest_ids)
       base = in_view(by_status, params[:view])
       { open: base.count, new: base.where(new_in_dump_id: latest_ids).count, due_changed: base.where(due_changed_in_dump_id: latest_ids).count,
@@ -536,6 +571,30 @@ module Api
       "#{number} is already the SASH PN of #{other}: each part needs its own number." if other
     end
 
+    # A day param ("2027-01-19"): nil when blank or not a day.
+    def day_param(name)
+      Date.iso8601(params[name].to_s)
+    rescue Date::Error
+      nil
+    end
+
+    # The Log's values of a working sheet edit (Rfqs::ChangeLog#line_updated): the commodity letter, the online price
+    # (with its currency and where it came from) and the quoted supplier's name, before and after, when they changed.
+    def log_values(line)
+      changed = line.previous_changes
+      values = {}
+      values[:commodity_letter] = changed["commodity_letter"] if changed.key?("commodity_letter")
+      if changed.keys.intersect?(%w[online_price price_currency price_source price_note])
+        was = changed.key?("online_price") ? changed["online_price"].first : line.online_price
+        values.merge!(online_price: [ was, line.online_price ].map { |v| v&.to_s("F") }, price_currency: line.price_currency, price_source: line.price_source)
+      end
+      if (pair = changed["quoted_vendor_id"])
+        names = Vendor.where(id: pair.compact).pluck(:id, :name).to_h
+        values[:quoted_vendor] = pair.map { |id| id && names[id] }
+      end
+      values
+    end
+
     # A decimal param: nil when blank, :invalid when not a number of 0 or more.
     def decimal_param(name)
       raw = params[name].to_s.delete(",").strip
@@ -564,7 +623,7 @@ module Api
         price_note: l.price_note, price_entered_by: l.price_entered_by&.name, price_entered_at: l.price_entered_at, price_looked_up_at: l.price_looked_up_at,
         value: Serializers.qty(l.value&.round(2)), sash_moq: Serializers.qty(l.sash_moq), **sash_price_json(l),
         sash_tooling_cost: Serializers.qty(l.sash_tooling_cost), sash_entered_by: l.sash_entered_by&.name, sash_entered_at: l.sash_entered_at,
-        **supplier_json(l) }
+        **supplier_json(l), other_rfqs: (@other_rfqs ||= Rfqs::OtherRfqs.call([ l ], today: request_today))[l.id] || [] }
     end
 
     # Points 11 and 12: the quoted supplier (picked next to Price), the suppliers the part was sent to (latest first) and
@@ -592,6 +651,7 @@ module Api
       @line_counts = line_counts([ rfq.id ])
       @sash_prices = Rfqs::SashPrice.call(lines.map(&:part_number), entity: rfq.entity)
       @last_quotes = Rfqs::LastQuotes.call(lines.to_a)
+      @other_rfqs = Rfqs::OtherRfqs.call(lines.to_a, today: request_today) # point 6: the same Deere part on other RFQs
       rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)).merge(
         line_items_file: rfq.line_items_file.attached? ? rfq.line_items_file.filename.to_s : nil,
         comment_text: JdsnRfqPortal::NO_DRAWING_COMMENT, price_sources: RfqLine::PRICE_SOURCES,
@@ -640,7 +700,7 @@ module Api
         program: rfq.program, part_numbers: rfq.part_numbers, parts_cut_short: Rfqs::DumpImport.parts_cut_short?(rfq.row_data), units: rfq.units, rfq_type: rfq.rfq_type, request_purpose: rfq.request_purpose,
         quote_status: rfq.quote_status, due_date: rfq.due_date, previous_due_date: rfq.previous_due_date, due_date_changed_at: rfq.due_date_changed_at,
         part_category: rfq.part_category, quote_submitted: rfq.quote_submitted, quote_submitted_at: rfq.quote_submitted_at,
-        quote_submitted_by: rfq.quote_submitted_by&.name, **quote_change_json(rfq), **archive_json(rfq), open: rfq.open, closed_at: rfq.closed_at,
+        quote_submitted_by: rfq.quote_submitted_by&.name, **quote_change_json(rfq), **archive_json(rfq), tab: tab_of(rfq), open: rfq.open, closed_at: rfq.closed_at,
         new: rfq.open && latest_ids.include?(rfq.new_in_dump_id), due_changed: rfq.open && latest_ids.include?(rfq.due_changed_in_dump_id),
         first_seen_at: rfq.created_at, row_data: rfq.row_data, details_synced_at: rfq.details_synced_at, details_error: rfq.details_error, no_quote: rfq.details_error.to_s.start_with?(Rfqs::DueDates::NO_QUOTE),
         line_counts: @line_counts&.[](rfq.id) || { lines: 0, without_drawing: 0, requested: 0 } }

@@ -58,7 +58,7 @@ module Products
       term = query.to_s.strip.downcase.first(100)
       return list if term.empty?
 
-      list.select { |_, part| part.downcase.include?(term) || products.dig(part, 0).to_s.downcase.include?(term) }
+      list.select { |_, part| part.downcase.include?(term) || PartNumberSearch.match?(part, term) || products.dig(part, 0).to_s.downcase.include?(term) }
     end
 
     # The rows of the given entries (#entries).

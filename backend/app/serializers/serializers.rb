@@ -70,7 +70,8 @@ module Serializers
   def vendor(vendor, product_count: nil)
     vendor.slice(:id, :name, :code, :vendor_type, :salutation, :first_name, :last_name, :company_name, :email, :phone, :mobile,
                  :language, :address, :gst, :gst_treatment, :place_of_supply, :pan, :tax_preference, :currency, :payment_terms,
-                 :lead_days, :tax_officer_address, :portal_enabled, :remarks, :commodity_tags, :process_tags, :created_at, :updated_at)
+                 :lead_days, :tax_officer_address, :portal_enabled, :remarks, :commodity_tags, :commodity_auto, :process_tags,
+                 :created_at, :updated_at)
           .merge(gst_rate: qty(vendor.gst_rate), product_count: product_count || (vendor.has_attribute?(:product_count) ? vendor[:product_count] : vendor.vendor_products.count),
                  available_count: vendor.has_attribute?(:available_count) ? vendor[:available_count] : vendor.vendor_products.where("available_qty > 0").count)
   end

@@ -15,8 +15,10 @@ module Api
                  awaiting: orders.where(goods_received_at: nil).count }
       if (q = params[:q].to_s.strip.first(100)).present?
         pattern = "%#{VendorOrder.sanitize_sql_like(q)}%"
-        orders = orders.joins(:vendor).where("vendor_orders.number ILIKE :p OR vendors.name ILIKE :p OR vendor_order_placements.po_number ILIKE :p " \
-                                             "OR vendor_order_placements.part_number ILIKE :p", p: pattern)
+        # A part number also without Deere's JX, spaces or dashes (PartNumberSearch).
+        orders = orders.joins(:vendor).where(PartNumberSearch.widen("vendor_orders.number ILIKE :p OR vendors.name ILIKE :p OR vendor_order_placements.po_number ILIKE :p " \
+                                                                    "OR vendor_order_placements.part_number ILIKE :p", %w[vendor_order_placements.part_number], q),
+                                             p: pattern, **PartNumberSearch.binds(q))
       end
       # The Filter panel's choices (several of a group: any of them), the vendors and order types of the view to pick from.
       facets = { vendors: orders.joins(:vendor).distinct.order("vendors.name").pluck("vendors.id", "vendors.name").map { |id, name| { id: id, name: name } },
