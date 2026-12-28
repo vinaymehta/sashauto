@@ -47,7 +47,9 @@ class DeereShopPrices
 
   # SOP Part D step 2: RDO Equipment, a John Deere dealer, chosen on shop.deere.com itself (near Fargo, ND).
   RDO_ZIP = "58102".freeze
-  RDO_DEALER = /RDO Equipment/i
+  # Any RDO dealer: the shop renamed it (28 Dec 2026 it lists "RDO Construction Eq Co MW" near 58102, no "RDO
+  # Equipment"), so the old exact name matched none and step 2 failed for every part (feedback 25 Dec, point 3).
+  RDO_DEALER = /\bRDO\b/i
 
   # `zip`/`dealer`: the dealer to price with (default the SOP's step 1: zip 60191, first dealer; step 2: RDO_ZIP and
   # RDO_DEALER).
