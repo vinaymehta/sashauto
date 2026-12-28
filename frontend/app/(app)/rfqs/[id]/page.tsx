@@ -105,6 +105,12 @@ function lastLookup(lines: RfqLine[]): string | null {
   return lines.reduce<string | null>((latest, l) =>
     l.price_looked_up_at && (!latest || Date.parse(l.price_looked_up_at) > Date.parse(latest)) ? l.price_looked_up_at : latest, null);
 }
+// A Deere shop / RDO price found by a lookup before 23 Dec 2026, when the lookup time was not recorded yet: it has a
+// price the portal fetched (not typed by a person) but no price_looked_up_at.
+function untimedLookup(lines: RfqLine[]): boolean {
+  return lines.some((l) => l.online_price && !l.price_looked_up_at && !l.price_entered_by &&
+    (l.price_source === "deere_shop" || l.price_source === "rdo"));
+}
 const SOURCE_SHORT: Record<NonNullable<RfqLine["price_source"]>, string> = {
   deere_shop: "shop.deere.com", rdo: "RDO Equipment", aftermarket: "US aftermarket", other_country: "Other country",
 };
@@ -190,6 +196,7 @@ export default function RfqWorkingSheetPage() {
   const totals = rfq ? valueTotals(rfq.lines) : [];
   const noValue = rfq?.lines.filter((l) => !l.value).length ?? 0;
   const lookedUp = rfq ? lastLookup(rfq.lines) : null;
+  const lookedUpUntimed = !lookedUp && !!rfq && untimedLookup(rfq.lines);
   // Only ticks of parts still on the sheet count (a reload may drop a part).
   const selectedIds = rfq?.lines.filter((l) => selected.has(l.id)).map((l) => l.id) ?? [];
   const allSelected = !!rfq && rfq.lines.length > 0 && selectedIds.length === rfq.lines.length;
@@ -261,7 +268,8 @@ export default function RfqWorkingSheetPage() {
                 note={waiting > 0 ? `${formatCount(waiting)} without SASH PN: choose the letter` : "Every part has one"} alert={waiting > 0} />
           <Stat label="Online price" value={<>{formatCount(rfq.lines.length - noPrice)} <span className="text-base font-normal text-ink-muted">of {formatCount(rfq.lines.length)} parts</span></>}
                 note={noPrice > 0 ? `${formatCount(noPrice)} without online price` : "Every part has one"} />
-          <Stat label="Last price lookup" value={lookedUp ? formatDateTime(lookedUp) : "Not looked up yet"} note="On the Deere shop (IST)" />
+          <Stat label="Last price lookup" value={lookedUp ? formatDateTime(lookedUp) : lookedUpUntimed ? "Before 23 Dec 2026" : "Not looked up yet"}
+                note={lookedUpUntimed ? "On the Deere shop; the time was not recorded then" : "On the Deere shop (IST)"} />
         </div>
       )}
       <Panel flush>
