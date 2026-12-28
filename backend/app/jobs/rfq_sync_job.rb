@@ -86,7 +86,7 @@ class RfqSyncJob < ApplicationJob
   # Runs the Deere browser through the USA New York VPN (VpnSplitRouter: connect openvpn, keep SSH/web reachable via
   # split routing, then kill the tunnel), so Deere sees that exit IP instead of the server's own (jdsn-tcs returns 403
   # to the server address). One Deere session at a time (PortalSync), so one tunnel at a time.
-  VPN_CONFIG = "my_expressvpn_usa_-_new_york_udp.ovpn".freeze
+  VPN_CONFIG = "nordvpn_usa_new_york_udp.ovpn".freeze
 
   def with_vpn(&block)
     VpnSplitRouter.with_vpn(config: VPN_CONFIG, &block)
