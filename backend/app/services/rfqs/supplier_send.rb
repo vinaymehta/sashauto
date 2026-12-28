@@ -18,7 +18,7 @@ module Rfqs
   #
   # Sender and contents (point 8, 25 Dec 2026): a pick may also carry `eau` ({ line id => the EAU to send }, a positive
   # number; blank or the part's own EAU: the part's EAU), kept on the send (RfqSupplierSend#eau) and shown in the email.
-  # A supplier never sent to before (no RfqSupplierSend) gets the SASH company introduction in its email's default text
+  # A supplier never sent to before (no RfqSupplierSend to one of its own addresses) gets the SASH company introduction in its email's default text
   # (`first_mail`, kept on the sends as `company_intro`); a known supplier gets the short text.
   #
   #   send = Rfqs::SupplierSend.new(rfq, [{ vendor_id: 3, line_ids: [11, 12], cc: ["a@b.com"] }], user: current_user)
@@ -158,8 +158,13 @@ module Rfqs
         vendors = Vendor.where(id: @picks.keys).index_by(&:id)
         names = RfqCommodity.pluck(:letter, :name).to_h
         company = RfqSupplierMailer.company_of(@rfq)
-        # Suppliers sent an RFQ email before: theirs leaves out the company introduction.
-        known = RfqSupplierSend.where(vendor_id: @picks.keys).distinct.pluck(:vendor_id).to_set
+        # Suppliers sent an RFQ email before: theirs leaves out the company introduction. Only an email that went to one of
+        # the supplier's own addresses counts: a test sent to a SASH address (24 Dec 2026: Apls Automotive's sends all went
+        # to sajal.saini@…) never reached the supplier, so its first real email still introduces SASH.
+        known = RfqSupplierSend.where(vendor_id: @picks.keys).distinct.pluck(:vendor_id, :recipients).filter_map do |id, to|
+          own = vendors[id]&.email_list&.map(&:downcase).to_a
+          id if to.to_s.split(/\s*,\s*/).any? { |address| own.include?(address.strip.downcase) }
+        end.to_set
         @picks.filter_map do |vendor_id, ids|
           vendor = vendors[vendor_id]
           next unless vendor
