@@ -37,41 +37,41 @@ type SheetData = { data: RfqDetail; commodities: { letter: string; name: string 
 const CURRENCIES = ["USD", "EUR", "CAD", "GBP", "AUD", "BRL", "INR", "MXN", "ZAR"];
 const dash = <span className="text-ink-faint">—</span>;
 // The columns of the working sheet (Columns chooses and orders them per user), with their widths (px); Description takes
-// what is left. Headers wrap (two lines at most), so none is cut by its column.
+// what is left. Each header stays on one line, so every column is at least as wide as its header.
 const SHEET_COLUMNS: (ColumnDef & { px?: number })[] = [
   { key: "image", label: "Image", px: 76 },
-  { key: "deere_pn", label: "Deere PN", px: 116 },
-  { key: "sash_pn", label: "SASH PN", px: 124 },
+  { key: "deere_pn", label: "Deere PN", px: 130 },
+  { key: "sash_pn", label: "SASH PN", px: 136 },
   { key: "description", label: "Description" },
-  { key: "eau", label: "EAU", align: "right", px: 72 },
+  { key: "eau", label: "EAU", align: "right", px: 76 },
   // Client feedback 25 Dec 2026, point 1: the weight with its source (the Deere shop, or typed with the website).
   { key: "weight", label: "Weight", px: 104 },
-  { key: "online_price", label: "Online price", px: 116 },
-  { key: "value", label: "Value", align: "right", px: 92 },
-  { key: "moq", label: "MOQ", align: "right", px: 76 },
-  { key: "price", label: "Price", align: "right", px: 108 },
+  { key: "online_price", label: "Online price", px: 122 },
+  { key: "value", label: "Value", align: "right", px: 96 },
+  { key: "moq", label: "MOQ", align: "right", px: 86 },
+  { key: "price", label: "Price", align: "right", px: 110 },
   // Points 5 and 2a: our latest invoice rate (with customer and date) beside the Price typed, then the supplier's price.
-  { key: "invoice_rate", label: "Our invoice rate", align: "right", px: 104 },
-  { key: "supplier_price", label: "Supplier price", align: "right", px: 100 },
-  { key: "tooling", label: "Tooling cost", align: "right", px: 88 },
+  { key: "invoice_rate", label: "Invoice rate", align: "right", px: 118 },
+  { key: "supplier_price", label: "Supplier price", align: "right", px: 130 },
+  { key: "tooling", label: "Tooling cost", align: "right", px: 126 },
   // Quote / NQ per part on the sheet (client feedback 25 Dec 2026, point 2f): the two buttons stacked, so it stays narrow.
-  { key: "decision", label: "Quote / NQ", px: 84 },
+  { key: "decision", label: "Quote / NQ", px: 100 },
   // Point 2e: a free-text internal comment per part (clicked open to edit).
-  { key: "comments", label: "Comments", px: 120 },
+  { key: "comments", label: "Comments", px: 112 },
 ];
 // Every column but Description has a fixed width; Description takes what is left, never less than DESCRIPTION_MIN. The
 // table's least width is the sum of the columns shown (+ the tick column), so when they don't fit the screen the table
 // scrolls sideways inside its card instead of squeezing Description.
-const TICK_WIDTH = 36;
-const EDIT_WIDTH = 84; // the Action column (see the OE drawing, Edit), always last
-const DESCRIPTION_MIN = 130;
+const TICK_WIDTH = 40;
+const EDIT_WIDTH = 86; // the Action column (see the OE drawing, Edit), always last
+const DESCRIPTION_MIN = 150;
 function sheetMinWidth(shown: { key: string; px?: number }[]): number {
   return shown.reduce((sum, c) => sum + (c.px ?? (c.key === "description" ? DESCRIPTION_MIN : 0)), TICK_WIDTH + EDIT_WIDTH);
 }
-// Tighter cells than the usual dense table, so every column fits a 1920px screen with the menu open; narrower screens
-// scroll the table sideways inside its card (nothing pinned).
+// 12px each side of every cell (24px between columns), so no column runs into the next; when the columns don't fit
+// the screen the table scrolls sideways inside its card (nothing pinned).
 // Number columns (right-aligned) get more room on their right, so they never run into the next column's text.
-const SHEET_CELLS = "[&_td]:px-2.5! [&_th]:px-2.5! [&_td.text-right]:pr-4! [&_th.text-right]:pr-4! [&_td:last-child]:pr-3! [&_th:last-child]:pr-3!";
+const SHEET_CELLS = "[&_td]:px-3! [&_th]:px-3! [&_th]:tracking-normal! [&_td.text-right]:pr-4! [&_th.text-right]:pr-4! [&_td:last-child]:pr-3! [&_th:last-child]:pr-3!";
 const money = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // "23 Dec, 10:33" (IST): the price lookup time in the narrow Online price column (the full date is in its tooltip).
 const shortDateTime = (iso: string) => new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Kolkata" });
@@ -286,20 +286,20 @@ export default function RfqWorkingSheetPage() {
             <div className={SHEET_CELLS}>
             <Table fixed dense minWidthPx={sheetMinWidth(columns.shown)}>
               <colgroup>
-                <col className="w-9" />
+                <col style={{ width: TICK_WIDTH }} />
                 {columns.shown.map((c) => <col key={c.key} style={c.px ? { width: c.px } : undefined} />)}
                 <col style={{ width: EDIT_WIDTH }} />
               </colgroup>
               <thead>
                 <tr>
-                  <Th className="pl-4! pr-0!">
+                  <Th>
                     <input type="checkbox" checked={allSelected} aria-label="Select all parts"
                            title={allSelected ? "Clear the selection" : "Select every part (Send to suppliers then sends only the selected parts)"}
                            ref={(el) => { if (el) el.indeterminate = selectedIds.length > 0 && !allSelected; }}
                            onChange={() => setSelected(allSelected ? new Set() : new Set(rfq.lines.map((l) => l.id)))}
                            className="h-4 w-4 cursor-pointer align-middle accent-[var(--color-accent)]" />
                   </Th>
-                  {columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align} className="whitespace-normal! leading-tight">{c.label}</Th>))}
+                  {columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}
                   <Th align="center">Action</Th>
                 </tr>
               </thead>
@@ -462,7 +462,7 @@ export default function RfqWorkingSheetPage() {
                   const nq = l.decision === "nq";
                   return (
                     <tr key={l.id} className={`text-sm hover:bg-neutral-50 ${nq ? "[&>td:not([data-keep])>*]:opacity-50" : ""}`}>
-                      <Td data-keep className="pl-4! pr-0! py-3 align-top">
+                      <Td data-keep className="py-3 align-top">
                         <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.part_number ?? `quote # ${l.quote_number}`}`}
                                className="h-4 w-4 cursor-pointer accent-[var(--color-accent)]" />
                       </Td>
