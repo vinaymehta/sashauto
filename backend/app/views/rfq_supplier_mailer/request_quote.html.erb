@@ -2,28 +2,30 @@
   <h1 style="font-size:20px;font-weight:700;margin:0 0 4px;color:#1d2636;">Request for quotation</h1>
   <p style="margin:0 0 16px;color:#737373;"><%= @company %> · <%= @date.strftime("%-d %b %Y") %></p>
   <%= simple_format(h(@intro), { style: "margin:0 0 12px;color:#171717;" }, wrapper_tag: "p") %>
-  <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:13px;">
+  <%# Kept narrow enough for a laptop screen and the Review and send preview: all 9 columns fit (feedback 28 Dec 2026, the last
+      lead time column was cut off). %>
+  <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:12px;line-height:1.35;">
     <thead>
       <tr style="text-align:left;color:#404040;background:#fafafa;border-bottom:1px solid #e5e5e5;">
-        <th style="padding:8px 10px;font-weight:600;">Part number</th>
-        <th style="padding:8px 10px;font-weight:600;">Category</th>
-        <th style="padding:8px 10px;font-weight:600;text-align:right;">Annual quantity</th>
-        <th style="padding:8px 10px;font-weight:600;">Drawings attached</th>
+        <th style="padding:6px 7px;font-weight:600;">Part number</th>
+        <th style="padding:6px 7px;font-weight:600;">Category</th>
+        <th style="padding:6px 7px;font-weight:600;text-align:right;">Annual quantity</th>
+        <th style="padding:6px 7px;font-weight:600;">Drawings attached</th>
         <%# Left blank for the supplier's reply (lead time split into production and sample, client feedback 25 Dec 2026). %>
         <% RfqSupplierMailer::REPLY_COLUMNS.each do |column| %>
-          <th style="padding:8px 10px;font-weight:600;background:#fffbeb;"><%= column %></th>
+          <th style="padding:6px 7px;font-weight:600;background:#fffbeb;"><%= column %></th>
         <% end %>
       </tr>
     </thead>
     <tbody>
       <% @sends.each do |send| %>
         <tr style="border-bottom:1px solid #f5f5f5;vertical-align:top;">
-          <td style="padding:8px 10px;color:#171717;white-space:nowrap;"><strong><%= send.sash_pn %></strong></td>
-          <td style="padding:8px 10px;color:#171717;"><%= send.category || "—" %></td>
-          <td style="padding:8px 10px;color:#171717;text-align:right;white-space:nowrap;"><%= send.eau ? format_qty(send.eau) : "—" %></td>
-          <td style="padding:8px 10px;color:#171717;"><%= send.file_names.join(", ").presence || "None attached" %></td>
+          <td style="padding:6px 7px;color:#171717;white-space:nowrap;"><strong><%= send.sash_pn %></strong></td>
+          <td style="padding:6px 7px;color:#171717;"><%= send.category || "—" %></td>
+          <td style="padding:6px 7px;color:#171717;text-align:right;white-space:nowrap;"><%= send.eau ? format_qty(send.eau) : "—" %></td>
+          <td style="padding:6px 7px;color:#171717;word-break:break-all;"><%= send.file_names.join(", ").presence || "None attached" %></td>
           <% RfqSupplierMailer::REPLY_COLUMNS.size.times do %>
-            <td style="padding:8px 10px;background:#fffbeb;border-left:1px solid #fef3c7;">&nbsp;</td>
+            <td style="padding:6px 7px;background:#fffbeb;border-left:1px solid #fef3c7;">&nbsp;</td>
           <% end %>
         </tr>
       <% end %>
