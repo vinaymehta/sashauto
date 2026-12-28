@@ -92,7 +92,7 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
     return () => window.clearTimeout(timer);
   }, [choices, picks, rfqId, notify]);
 
-  // Escape closes the window (a drawing open over it, or the confirmation, closes first on its own).
+  // Escape closes the panel (a drawing open over it, or the confirmation, closes first on its own).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || viewing || confirming) return;
@@ -148,10 +148,12 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
 
   if (typeof document === "undefined") return null;
   return createPortal(
-    // Inside the app's frame, as the panels are: below the navbar and right of the sidebar (open or folded), filling it.
-    <div data-floating className="fixed inset-x-0 top-14 bottom-0 z-55 flex lg:left-[var(--sidebar-width,15rem)]">
+    // A side panel like the app's wide panels (28 Dec 2026): from the right, below the navbar, 75% of the window on larger
+    // screens (full width on phones), over a dimmed page. A click on the dimmed page does not close it, so typed changes
+    // are not lost by a stray click: Close, Cancel or Escape do.
+    <div data-floating className="fixed inset-x-0 top-14 bottom-0 z-55 flex justify-end bg-neutral-950/20 backdrop-blur-sm animate-fade-in lg:left-[var(--sidebar-width,15rem)]">
       <div role="dialog" aria-modal aria-labelledby="supplier-review-title"
-           className="flex h-full w-full animate-slide-in-right flex-col overflow-hidden border-l border-line bg-neutral-100 text-left whitespace-normal shadow-2xl">
+           className="flex h-full w-full animate-slide-in-right flex-col overflow-hidden border-l border-line bg-neutral-100 text-left whitespace-normal shadow-2xl md:w-[75vw] md:min-w-110">
         <header className="flex items-start justify-between gap-4 border-b border-line bg-white px-5 py-4">
           <div className="flex min-w-0 items-start gap-3.5">
             <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-tint-violet text-tint-violet-ink ring-1 ring-tint-violet-ink/15">

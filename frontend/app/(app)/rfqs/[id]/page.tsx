@@ -40,7 +40,10 @@ const dash = <span className="text-ink-faint">—</span>;
 // what is left. Each header stays on one line, so every column is at least as wide as its header.
 const SHEET_COLUMNS: (ColumnDef & { px?: number })[] = [
   { key: "image", label: "Image", px: 76 },
-  { key: "deere_pn", label: "Deere PN", px: 130 },
+  { key: "deere_pn", label: "Deere PN", px: 128 },
+  // The same Deere part on other RFQs, with its EAU there (feedback 24 Dec point 6, 25 Dec point 10): its own column
+  // (28 Dec 2026), no longer under the Deere PN.
+  { key: "other_rfqs", label: "Other RFQs", px: 160 },
   { key: "sash_pn", label: "SASH PN", px: 136 },
   { key: "description", label: "Description" },
   { key: "eau", label: "EAU", align: "right", px: 76 },
@@ -55,7 +58,7 @@ const SHEET_COLUMNS: (ColumnDef & { px?: number })[] = [
   { key: "supplier_price", label: "Supplier price", align: "right", px: 130 },
   { key: "tooling", label: "Tooling cost", align: "right", px: 126 },
   // Quote / NQ per part on the sheet (client feedback 25 Dec 2026, point 2f): the two buttons stacked, so it stays narrow.
-  { key: "decision", label: "Quote / NQ", px: 100 },
+  { key: "decision", label: "Quote / NQ", px: 104 },
   // Point 2e: a free-text internal comment per part (clicked open to edit).
   { key: "comments", label: "Comments", px: 112 },
 ];
@@ -130,7 +133,7 @@ export default function RfqWorkingSheetPage() {
   const [weighing, setWeighing] = useState<RfqLine | null>(null); // the part whose weight is being typed (point 1)
   // The part whose quote fields (MOQ, Price, supplier, supplier price, tooling, comment) are open in the side panel, and
   // the field that was clicked.
-  const [quoting, setQuoting] = useState<{ line: RfqLine; focus: QuoteField } | null>(null);
+  const [quoting, setQuoting] = useState<{ line: RfqLine; focus: QuoteField; all?: boolean } | null>(null);
   const [numbering, setNumbering] = useState<RfqLine | null>(null);
   const [looking, setLooking] = useState(false);
   const [pricingUp, setPricingUp] = useState(false);
@@ -335,7 +338,11 @@ export default function RfqWorkingSheetPage() {
                       <Td key="deere_pn" className="py-3 align-top">
                         <span className="block font-semibold text-ink">{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
                         <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
-                        <OtherRfqs line={l} />
+                      </Td>
+                    ),
+                    other_rfqs: (
+                      <Td key="other_rfqs" className="whitespace-normal! py-3 align-top">
+                        {l.other_rfqs?.length ? <OtherRfqs line={l} column /> : dash}
                       </Td>
                     ),
                     sash_pn: (
@@ -478,7 +485,7 @@ export default function RfqWorkingSheetPage() {
                       <Td data-keep align="center" className="py-2.5 align-top">
                         <span className="inline-flex items-center gap-1">
                         <OeDrawing rfqId={rfq.id} line={l} icon />
-                        <button type="button" onClick={() => setQuoting({ line: l, focus: "price" })} aria-label={`Edit the quote of ${l.part_number}`}
+                        <button type="button" onClick={() => setQuoting({ line: l, focus: "price", all: true })} aria-label={`Edit the quote of ${l.part_number}`}
                                 title="Edit MOQ, Price, supplier, supplier price, tooling cost and comment"
                                 className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-white text-ink-muted hover:border-accent hover:text-accent">
                           <PencilIcon size={14} />
@@ -494,7 +501,7 @@ export default function RfqWorkingSheetPage() {
           ) : null}
       </Panel>
       </>}
-      {quoting && rfq && <QuoteSheet key={`${quoting.line.id}-${quoting.focus}`} rfqId={rfq.id} line={quoting.line} focus={quoting.focus} onClose={() => setQuoting(null)}
+      {quoting && rfq && <QuoteSheet key={`${quoting.line.id}-${quoting.focus}-${quoting.all ? "all" : ""}`} rfqId={rfq.id} line={quoting.line} focus={quoting.focus} all={quoting.all} onClose={() => setQuoting(null)}
                                      onSave={async (body, done) => { const ok = await save(quoting.line, body, done); if (ok) setQuoting(null); return ok; }} />}
       {weighing && <WeightSheet line={weighing} onClose={() => setWeighing(null)}
                                 onSave={async (body, done) => { if (await save(weighing, body, done)) setWeighing(null); }} />}

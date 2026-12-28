@@ -1401,7 +1401,7 @@
           page: /rfqs
         - text: "Click an RFQ in the list to open it. Pick its **Part category** if it has none."
           page: /rfqs
-        - text: "For each part, click **Quote** or **NQ**. **Quote all** and **NQ all** decide every part still not decided."
+        - text: "For each part, click its **Decide** pill and pick **Quote** or **NQ**. **Quote all** and **NQ all** decide every part still not decided."
           page: /rfqs
         - text: "A part with no drawing: tick it, click **Request drawing…**, read the comment and click **Confirm and post**."
           page: /rfqs
@@ -1524,7 +1524,7 @@
           page: /rfqs
         - text: "If no parts show yet, click **Get details from JDSN** at the bottom right. **Read again from JDSN** reads it once more."
           page: /rfqs
-        - text: "On the **Parts** tab, click **Quote** or **NQ** for each part."
+        - text: "On the **Parts** tab, click each part's **Decide** pill and pick **Quote** or **NQ**."
           page: /rfqs
         - text: "Check each drawing: click **View sanitised** to see the copy a supplier may get."
           page: /rfqs
@@ -1537,7 +1537,7 @@
         - "The top card shows the **Entity**, **Program**, **Due date** (and the old one if Deere moved it), **Unit(s)**, **Type · purpose** and since when it is in the RFQ list."
         - "**Part category**: pick it from the list."
         - "**Quote submitted**: click **Y** or **N**, then **Yes, set Y** (or N). Your name and the time are saved with it. For 30 minutes, the person who changed it sees **Undo** under the switch."
-        - "**Quote** / **NQ** per part: under it, who chose it and when. Click the chosen one again to clear it. **NQ by itself: due date passed** means nobody decided in time."
+        - "**Quote** / **NQ** per part: a pill (green **Quote**, red **NQ**, amber **Decide** when not decided). Click it and pick the other one, or **Clear** to take the decision off. Under it, who chose it and when. **NQ by itself: due date passed** means nobody decided in time."
         - "**Quote all** and **NQ all** decide every part still **Not decided**."
         - "Click a part number to open its **Product summary**. **Columns** chooses and orders the parts' columns."
         - "A drawing shows **Sanitised** with the date, **Waiting: being sanitised automatically**, or **Not clean: kept out of the pack (see why below)** with the reasons."
@@ -1579,12 +1579,12 @@
         - "Check the **SASH PN** column. A part showing **Choose letter…** in red has no SASH PN yet: click it."
         - "In the window, pick the **Commodity letter** and click **Save letter**. Only when the rule's number clashes, type it under **Or type the SASH PN** and click **Save typed SASH PN**."
         - "Click **Look up**, **Online prices** for the online prices from the Deere shop, and **Look up**, **Images and links** for the photos. Or click **Add price** on a part to enter one."
-        - "Type SASH's **MOQ**, **Price**, **Supplier price** and **Tooling cost**. Each box saves when you leave it or press Enter."
+        - "Click **Add MOQ**, **Add price**, **Add cost** (or the value) in the **MOQ**, **Price**, **Supplier price** and **Tooling cost** columns: each opens its own panel. Type the value and click **Save**. The pencil under **Action** opens all of them in one panel."
         - "Click **Download**, **Working sheet (.xlsx)** for the working sheet as an Excel file."
     - heading: "What you can do here"
       bullets:
         - "The sheet is **Internal only**: it is the one place the Deere PN and the SASH PN sit side by side."
-        - "Under each SASH PN, a tag says where it comes from: **From Products**, **Rule · S** (the commodity letter; **(chosen)** when a person picked it) or **Typed by hand**."
+        - "Under each SASH PN, a tag says where it comes from: **From Products**, **Rule · S** (the commodity letter; **✓** when a person picked it) or **Typed by hand**."
         - "**fits … and …: choose one**: the description fits two commodity letters (BOLT DOUBLE DISK: D Discs and H Hardware), so the part gets no SASH PN until you choose one. A red box at the top of the working sheet lists these parts, each with **Choose letter**."
         - "**no commodity letter fits …**: no letter fits the description. A new letter is added under **Actions**, **Commodity letters** on the RFQs page."
         - "**… is already …'s: enter a SASH PN by hand**: the rule's number belongs to another part, so type one."
@@ -1593,18 +1593,18 @@
         - "**Add price** (or click a price) opens **Online price**: **Open … on shop.deere.com**, then pick **Where the price came from** in the order shown, type the **Price (1 piece)** and **Currency**, and click **Save price**. **Remove price** clears it."
         - "Under the online price, **Looked up** shows when the Deere shop lookup found it, **No price** when the shop had none. A price someone typed shows **Entered by** with their name, date and time instead."
         - "**Weight** comes from the Deere shop when **Look up**, **Images and links** finds one there (**shop.deere.com ↗** opens the page). When it has none, click **Add weight**: type the weight, pick the unit, and give the **Website** and the **Link** it came from. A typed weight shows **Entered by** with the name and time; the lookup never changes it."
-        - "**Our invoice rate** is the part's price on our latest invoice (this RFQ's entity first), with the customer and the invoice (click it to open) and its date. It shows even when you typed a **Price**, and never goes to a supplier."
-        - "**Supplier price** is the price the supplier quoted, with its currency under the box. Point at it to see who saved it and when."
-        - "**Comments**: click **Add comment** (or a comment) to write a note about the part; **Save** or Ctrl+Enter keeps it with your name and the time. Internal only."
-        - "**Also in RFQ …** under a Deere PN: the same part is on another RFQ, with that RFQ's EAU for it and its tab. Click the number to open it."
+        - "**Invoice rate**, next to **Price**: the part's price on our latest invoice (this RFQ's entity first), with the customer, the invoice (click it to open) and its date. It shows even when you typed a **Price**, and in the **Price** panel too. **Not invoiced** means no SASH invoice lists the part. Internal only: it never goes to a supplier."
+        - "**Supplier price** opens a panel with the supplier the Price is based on (search our vendors; those the part was sent to come first) and the price that supplier quoted, with its currency. Under **Price**, **Supplier: …** opens the same panel."
+        - "**Comments**: click **Add comment** (or a comment) to write a note about the part in its panel; **Save comment** keeps it with your name and the time. Internal only."
+        - "**Other RFQs**: the same Deere part on other RFQs, each with that RFQ's EAU for it and its tab. Click the RFQ number to open it. **—** means it is on no other RFQ."
         - "**Value** is EAU × online price. A price not from the Deere shop gets an amber mark."
         - "**RFQ total (sum of Value)** adds the Values, one total per currency. Parts without a Value are not in it."
         - "**Last price lookup** shows when the prices were last looked up."
-        - "When **Price** is empty, the app fills it from the part's latest SASH Inc invoice, else SASH India invoice, else **Products**. Under it: **From invoice** (click the invoice to open it), **From Product table** or **Typed in**."
-        - "Point at a MOQ, Price or Tooling cost box to see who saved it last and when."
+        - "When **Price** is empty, the app fills it from the part's latest SASH Inc invoice, else SASH India invoice, else **Products**. Under it: **From invoice** (click the invoice to open it), **From Product table** or **Typed by** with the name of the person who typed it."
+        - "Each panel says who saved the value last and when (or point at the value on the sheet). **Remove** in a panel clears that value."
         - "When SASH quoted the exact same Deere PN on an earlier RFQ, a **Last quoted …** line shows that quote on the part's row."
-        - "Click a photo to see it large; **Open part page** opens the part on the Deere shop; click a Deere PN to open its **Product summary**."
-        - "**Columns** chooses and orders the columns; on a laptop screen the sheet scrolls sideways when all are shown, so hide the ones you do not need. If you chose your columns before, tick **Weight**, **Our invoice rate**, **Supplier price** and **Comments** there to see them. **Supplier pack (.zip)** and **RFQ pack (internal)** are here too."
+        - "Click a photo to see it large; **Shop ↗** under it opens the part on the Deere shop; click a Deere PN to open its **Product summary**. Under **Action**, the eye opens the part's original Deere drawing (internal) and the pencil edits the quote."
+        - "**Columns** chooses and orders the columns; on a laptop screen the sheet scrolls sideways when all are shown, so hide the ones you do not need. If you chose your columns before, tick **Weight**, **Other RFQs**, **Invoice rate**, **Supplier price** and **Comments** there to see them. **Supplier pack (.zip)** and **RFQ pack (internal)** are here too."
   messages:
     - message: "No parts read from JDSN yet."
       meaning: "On **RFQs**, open the RFQ and click **Get details from JDSN**."
@@ -1613,7 +1613,7 @@
     - message: "Not saved"
       meaning: "The value was not saved; the message at the bottom says why."
 
-  video: "The SASH PN column, Choose letter, Look up, the MOQ / Price / Tooling cost boxes and Download."
+  video: "The SASH PN column, Choose letter, Look up, the MOQ / Price / Tooling cost panels, Invoice rate and Download."
 - key: rfqs-suppliers
   title: "Sending an RFQ to suppliers"
   category: RFQs

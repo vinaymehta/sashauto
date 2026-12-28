@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { RfqLine } from "@/lib/types";
 import { PencilIcon, SearchIcon } from "@/components/icons";
@@ -102,12 +102,22 @@ export function InvoiceRate({ rate, part }: { rate: RfqLine["invoice_rate"]; par
   </>);
 }
 
-// The part's quote fields, edited in one side panel opened from the sheet (a cell's value or "Add …", or the row's Edit):
-// SASH's MOQ / Price / Tooling cost, the supplier the Price is based on (a searchable list of our vendors, those the
-// part was sent to first), the price that supplier quoted with its currency, and the internal comment. `focus` puts the
-// cursor in the field that was clicked. Save sends only what changed, in one request. All internal: none of it is in
-// anything sent to a supplier.
+// The part's quote fields, edited in side panels opened from the sheet. Each column opens its own panel (28 Dec 2026):
+// MOQ, Price (with our invoice rate beside it), Tooling cost, Supplier price (the supplier the Price is based on — a
+// searchable list of our vendors, those the part was sent to first — and the price that supplier quoted, with its
+// currency) and Comment. The row's Edit opens them all in one panel (`all`). Save sends only what changed, in one request.
+// All internal: none of it is in anything sent to a supplier.
 export type QuoteField = "moq" | "price" | "supplier" | "supplier_price" | "tooling" | "comment";
+type Panel = "moq" | "price" | "tooling" | "supplier" | "comment";
+const PANEL_OF: Record<QuoteField, Panel> = { moq: "moq", price: "price", tooling: "tooling", supplier: "supplier", supplier_price: "supplier", comment: "comment" };
+// Each column's panel: its title, the line under it, and the fields Remove clears.
+const PANELS: Record<Panel, { title: string; noun: string; description: string; clears: string[] }> = {
+  moq: { title: "MOQ", noun: "MOQ", description: "SASH's minimum order quantity for Deere. Internal: never goes to a supplier.", clears: ["sash_moq"] },
+  price: { title: "Price", noun: "price", description: "What SASH quotes Deere for one piece, in USD. Internal: never goes to a supplier.", clears: ["sash_price"] },
+  tooling: { title: "Tooling cost", noun: "tooling cost", description: "SASH's one-time tooling cost for this part. Internal: never goes to a supplier.", clears: ["sash_tooling_cost"] },
+  supplier: { title: "Supplier price", noun: "supplier price", description: "The supplier the Price is based on, and the price that supplier quoted for one piece.", clears: ["supplier_price"] },
+  comment: { title: "Comment", noun: "comment", description: "Internal note on this part. Never goes to a supplier.", clears: ["internal_comment"] },
+};
 
 const numberProblem = (text: string) => {
   const t = text.trim();
@@ -116,10 +126,12 @@ const numberProblem = (text: string) => {
   return Number.isFinite(n) && n >= 0 ? null : "A number of 0 or more (blank clears it).";
 };
 
-export function QuoteSheet({ rfqId, line, focus, onClose, onSave }: {
-  rfqId: number; line: RfqLine; focus: QuoteField; onClose: () => void; onSave: (body: object, done: string) => Promise<boolean>;
+export function QuoteSheet({ rfqId, line, focus, all = false, onClose, onSave }: {
+  rfqId: number; line: RfqLine; focus: QuoteField; all?: boolean; onClose: () => void; onSave: (body: object, done: string) => Promise<boolean>;
 }) {
-  const { data } = useApi<SuppliersData>(`/api/rfqs/${rfqId}/suppliers`, { only: "vendors" });
+  const panel = PANEL_OF[focus];
+  const show = (p: Panel) => all || panel === p;
+  const { data } = useApi<SuppliersData>(show("supplier") ? `/api/rfqs/${rfqId}/suppliers` : null, { only: "vendors" });
   const [moq, setMoq] = useState(line.sash_moq ?? "");
   const [price, setPrice] = useState(line.sash_price ?? "");
   const [tooling, setTooling] = useState(line.sash_tooling_cost ?? "");
@@ -155,45 +167,70 @@ export function QuoteSheet({ rfqId, line, focus, onClose, onSave }: {
   if (comment.trim() !== (line.internal_comment ?? "")) body.internal_comment = comment;
   const changed = Object.keys(body).length > 0;
   const bad = Object.values(problems).some(Boolean);
+  const meta = PANELS[panel];
+  const title = all ? "Quote" : meta.title;
+  // Remove, on one column's panel: what the column now holds is taken off (blank), as on the Online price panel.
+  const current: Record<string, string | null> = { sash_moq: line.sash_moq, sash_price: line.sash_price, sash_tooling_cost: line.sash_tooling_cost,
+    supplier_price: line.supplier_price, internal_comment: line.internal_comment };
+  const removable = !all && meta.clears.some((k) => current[k]);
 
-  async function submit() {
-    if (!changed || bad || saving) return;
+  async function submit(payload: Record<string, string>, done: string) {
+    if (saving) return;
     setSaving(true);
-    await onSave(body, `${line.part_number}: quote saved.`);
+    await onSave(payload, done);
     setSaving(false);
   }
+  const save = () => { if (changed && !bad) void submit(body, `${line.part_number}: ${all ? "quote" : meta.noun} saved.`); };
 
   const who = (name: string | null, at: string | null) => (at ? `Last saved ${formatDateTime(at)} by ${name ?? "—"}.` : undefined);
+  // On Edit (all), each part in its own card; on one column's panel, just its fields.
+  const part = (p: Panel, children: ReactNode) => all
+    ? <FormSection title={PANELS[p].title} description={PANELS[p].description}>{children}</FormSection>
+    : <div className="space-y-4">{children}</div>;
+  const sashWho = who(line.sash_entered_by, line.sash_entered_at);
+  const numberField = (id: "moq" | "price" | "tooling", label: string, value: string, set: (v: string) => void, placeholder: string) => (
+    <Field label={label} htmlFor={`quote-${id}`} error={problems[id]}>
+      <Input id={`quote-${id}`} value={value} onChange={(e) => set(e.target.value)} inputMode="decimal" invalid={!!problems[id]} className="tabular w-full" placeholder={placeholder} />
+    </Field>
+  );
   return (
-    <Sheet open onClose={onClose} title={`Quote · ${line.part_number}`} icon={<PencilIcon size={18} />}
-           description={<>{line.description}{line.eau ? ` · EAU ${formatQty(line.eau)}` : ""}</>}
+    <Sheet open onClose={onClose} title={`${title} · ${line.part_number}`} icon={<PencilIcon size={18} />}
+           description={all ? <>{line.description}{line.eau ? ` · EAU ${formatQty(line.eau)}` : ""}</> : meta.description}
            footer={<>
-             <span className="mr-auto text-xs text-ink-muted">{changed ? "Not saved yet" : "No changes"}</span>
+             {removable
+               ? <Button variant="ghost" className="mr-auto" disabled={saving}
+                         onClick={() => void submit(Object.fromEntries(meta.clears.map((k) => [k, ""])), `${line.part_number}: ${meta.noun} removed.`)}>Remove {meta.noun}</Button>
+               : <span className="mr-auto text-xs text-ink-muted">{changed ? "Not saved yet" : "No changes"}</span>}
              <Button variant="ghost" onClick={onClose}>Cancel</Button>
-             <Button variant="primary" disabled={!changed || bad || saving} onClick={() => void submit()}>{saving ? "Saving…" : "Save"}</Button>
+             <Button variant="primary" disabled={!changed || bad || saving} onClick={save}>{saving ? "Saving…" : all ? "Save" : `Save ${meta.noun}`}</Button>
            </>}>
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <FormSection title="SASH quote" description="What SASH quotes Deere for one piece. Internal: never goes to a supplier.">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 [&>*]:min-w-0">
-            <Field label="MOQ" htmlFor="quote-moq" error={problems.moq}>
-              <Input id="quote-moq" value={moq} onChange={(e) => setMoq(e.target.value)} inputMode="decimal" invalid={!!problems.moq} className="tabular w-full" placeholder="e.g. 500" />
-            </Field>
-            <Field label="Price (USD)" htmlFor="quote-price" error={problems.price}>
-              <Input id="quote-price" value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" invalid={!!problems.price} className="tabular w-full" placeholder="e.g. 6.01" />
-            </Field>
-            <Field label="Tooling cost" htmlFor="quote-tooling" error={problems.tooling}>
-              <Input id="quote-tooling" value={tooling} onChange={(e) => setTooling(e.target.value)} inputMode="decimal" invalid={!!problems.tooling} className="tabular w-full" placeholder="e.g. 1200" />
-            </Field>
-          </div>
-          {who(line.sash_entered_by, line.sash_entered_at) && <p className="text-xs text-ink-muted">{who(line.sash_entered_by, line.sash_entered_at)}</p>}
+      <form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        {!all && <p className="text-ink-muted">{line.description}{line.eau ? ` · EAU ${formatQty(line.eau)}` : ""}</p>}
+        {show("moq") && part("moq", <>
+          {numberField("moq", "MOQ", moq, setMoq, "e.g. 500")}
+          {!all && sashWho && <p className="text-xs text-ink-muted">{sashWho}</p>}
+        </>)}
+        {show("price") && part("price", <>
+          {numberField("price", "Price (USD, 1 piece)", price, setPrice, "e.g. 6.01")}
+          {!all && sashWho && <p className="text-xs text-ink-muted">{sashWho}</p>}
           {line.invoice_rate && (
             <p className="rounded-lg border border-line bg-subtle px-3 py-2 text-xs text-ink-muted">
-              Our invoice rate: <b className="tabular text-ink">{formatQty(line.invoice_rate.price)}</b> · {line.invoice_rate.customer}
+              Invoice rate: <b className="tabular text-ink">{formatQty(line.invoice_rate.price)}</b> · {line.invoice_rate.customer}
               {line.invoice_rate.invoice_date ? ` · ${formatDate(line.invoice_rate.invoice_date)}` : ""}
             </p>
           )}
-        </FormSection>
-        <FormSection title="Supplier" description="The supplier the Price is based on, and the price that supplier quoted.">
+          {line.online_price && (
+            <p className="rounded-lg border border-line bg-subtle px-3 py-2 text-xs text-ink-muted">
+              Online price: <b className="tabular text-ink">{formatQty(line.online_price)} {line.price_currency ?? "USD"}</b>
+            </p>
+          )}
+        </>)}
+        {show("tooling") && part("tooling", <>
+          {numberField("tooling", "Tooling cost (USD)", tooling, setTooling, "e.g. 1200")}
+          {!all && sashWho && <p className="text-xs text-ink-muted">{sashWho}</p>}
+        </>)}
+        {all && sashWho && <p className="text-xs text-ink-muted">{sashWho}</p>}
+        {show("supplier") && part("supplier", <>
           <Field label="Supplier" htmlFor="quote-supplier" optional>
             <VendorPicker sections={[{ label: sent.length > 0 ? "Sent to" : undefined, vendors: sent }, { label: sent.length > 0 ? "All vendors" : undefined, vendors: others }]}
                           selectedId={vendorId} onPick={(v) => setVendorId(v)} onClear={() => setVendorId(null)} clearLabel="No supplier (clear)"
@@ -217,12 +254,12 @@ export function QuoteSheet({ rfqId, line, focus, onClose, onSave }: {
             </Field>
           </div>
           {who(line.supplier_price_by, line.supplier_price_at) && <p className="text-xs text-ink-muted">{who(line.supplier_price_by, line.supplier_price_at)}</p>}
-        </FormSection>
-        <FormSection title="Comment" description="Internal note on this part. Never goes to a supplier.">
+        </>)}
+        {show("comment") && part("comment", (
           <Field label="Comment" htmlFor="quote-comment" optional hint={who(line.internal_comment_by, line.internal_comment_at)}>
-            <Textarea id="quote-comment" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} rows={4} className="w-full" placeholder="e.g. Ask for a second sample" />
+            <Textarea id="quote-comment" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} rows={all ? 4 : 8} className="w-full" placeholder="e.g. Ask for a second sample" />
           </Field>
-        </FormSection>
+        ))}
       </form>
     </Sheet>
   );
