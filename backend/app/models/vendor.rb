@@ -32,7 +32,8 @@ class Vendor < ApplicationRecord
   before_save :track_commodity_edit, if: :commodity_tags_changed?
 
   normalizes :name, with: ->(value) { value.to_s.squish }
-  normalizes :email, with: ->(value) { value.to_s.strip.downcase.presence }
+  # Hidden spaces pasted in with an address (a non-breaking space, 28 Dec 2026: " rks90552@gmail.com") become plain ones.
+  normalizes :email, with: ->(value) { value.to_s.gsub(/[[:space:]]+/, " ").strip.downcase.presence }
   normalizes :address, :tax_officer_address, :remarks, with: ->(value) { value.to_s.strip.presence }
   normalizes :gst, :pan, with: ->(value) { value.to_s.strip.upcase.presence }
   normalizes :code, with: ->(value) { value.to_s.strip.upcase.presence }
@@ -57,9 +58,19 @@ class Vendor < ApplicationRecord
   validates :lead_days, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
   validates :gst_rate, numericality: { greater_than_or_equal_to: 0 }, allow_nil: true
 
-  # The addresses of `email` (one or several, separated by commas or semicolons).
+  # The addresses of `email` (one or several, separated by commas or semicolons). Hidden spaces around an address (a
+  # non-breaking space, which `strip` keeps) are taken off too, so a vendor saved before they were cleaned still works.
   def email_list
-    email.to_s.split(/\s*[,;]\s*/).map(&:strip).reject(&:empty?)
+    self.class.address_list(email)
+  end
+
+  # "a@b.com, c@d.com; e@f.com" => ["a@b.com", "c@d.com", "e@f.com"], without any kind of space around an address.
+  def self.address_list(text)
+    text.to_s.split(/[,;]/).map { |address| clean_address(address) }.reject(&:empty?)
+  end
+
+  def self.clean_address(address)
+    address.to_s.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
   end
 
   # Primary contact, e.g. "Mr. Amarjit Singh".

@@ -163,7 +163,7 @@ module Rfqs
         # to sajal.saini@…) never reached the supplier, so its first real email still introduces SASH.
         known = RfqSupplierSend.where(vendor_id: @picks.keys).distinct.pluck(:vendor_id, :recipients).filter_map do |id, to|
           own = vendors[id]&.email_list&.map(&:downcase).to_a
-          id if to.to_s.split(/\s*,\s*/).any? { |address| own.include?(address.strip.downcase) }
+          id if Vendor.address_list(to).any? { |address| own.include?(address.downcase) }
         end.to_set
         @picks.filter_map do |vendor_id, ids|
           vendor = vendors[vendor_id]

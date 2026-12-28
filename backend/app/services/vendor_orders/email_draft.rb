@@ -27,7 +27,7 @@ module VendorOrders
       @number = number
       @sender = sender
       @company = AppConfig.company
-      @to = vendor.email.to_s.split(/\s*[,;]\s*/).map(&:strip).reject(&:empty?)
+      @to = vendor.email_list
       @subject = "Purchase Order #{number} - #{@company[:name]}"
       @paragraphs = build_paragraphs
     end
