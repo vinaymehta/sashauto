@@ -45,6 +45,22 @@ module Rfqs
       hash.each_value.lazy.filter_map { |v| from(v, depth + 1) if v.is_a?(Hash) || v.is_a?(Array) }.first
     end
 
+    # The weight on a part's product page (its visible text): the search result has no weight field (checked 28 Dec 2026),
+    # the page does, under Product Details → Product Dimensions as a "Weight" row and its value on the next line
+    # ("Weight\n0.17 lb"), or on one line ("Weight: 0.17 lb"). Read by DeereShopPrices while it has the page open.
+    #
+    #   Rfqs::ShopWeight.in_page("Product Dimensions\nWeight\n0.17 lb\nHeight\n2 in")   # => { value: 0.17, unit: "lb" }
+    def in_page(text)
+      lines = text.to_s.lines.map(&:squish).reject(&:empty?)
+      lines.each_with_index do |line, i|
+        if (m = line.match(/\Aweight\s*:?\s*(.*)\z/i))
+          found = value(m[1].presence || lines[i + 1].to_s, nil)
+          return found if found
+        end
+      end
+      nil
+    end
+
     # A number with its unit: a string with the unit in it, else a number with the unit from the field's name.
     def value(raw, unit)
       raw = raw["value"] if raw.is_a?(Hash) && raw.key?("value")

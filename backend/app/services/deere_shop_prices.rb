@@ -171,7 +171,12 @@ class DeereShopPrices
   # Reads one part's price from its product page (the dealer is already set on this driver).
   # `dealer`: the name of the dealer chosen in set_dealer, whose prices this finder reads.
   Finder = Struct.new(:driver, :dealer) do
+    # The weight on the product page price_for last opened ({ value:, unit: } or nil, Rfqs::ShopWeight.in_page) and that
+    # page's address: read from the page already open for the price, whether it showed a price or not (point 1, 25 Dec).
+    attr_reader :last_weight, :last_url
+
     def price_for(part_number)
+      @last_weight = @last_url = nil
       search = DeereShopImages.new
       item = search.find(part_number)
       url = item && item["url"].presence
@@ -191,6 +196,7 @@ class DeereShopPrices
         amount = read_price(term)
       end
       log_no_price(part_number, url) unless amount
+      read_weight(term)
       amount && { price: amount, currency: "USD" }
     end
 
@@ -205,6 +211,17 @@ class DeereShopPrices
 
       DeereShopPrices.price_in(page["text"], title: page["title"])
     rescue Selenium::WebDriver::Error::WebDriverError, ArgumentError
+      nil
+    end
+
+    # The part's weight on the open page (a guessed address only when it shows the part number), and the page's address.
+    def read_weight(term = nil)
+      page = driver.execute_script(DeereShopPrices::PAGE_JS) || {}
+      return if term && !page["text"].to_s.upcase.include?(term)
+
+      @last_weight = Rfqs::ShopWeight.in_page(page["text"])
+      @last_url = driver.current_url if @last_weight
+    rescue Selenium::WebDriver::Error::WebDriverError
       nil
     end
 

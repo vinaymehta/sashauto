@@ -49,18 +49,20 @@ module Rfqs
       lines.each do |line|
         @tick&.call
         result = finder.price_for(line.part_number)
+        weight = shop_weight(line, finder)
         if result
           dealer = finder.respond_to?(:dealer) ? finder.dealer.to_s.squish.presence : nil
           # The shop's price replaces one a person typed: no longer "Entered by" on the working sheet (point 4, 25 Dec).
           line.update!(online_price: result[:price], price_currency: result[:currency], price_source: source,
-                       price_note: dealer && "Dealer: #{dealer}", price_looked_up_at: Time.current, price_entered_by: nil, price_entered_at: nil)
+                       price_note: dealer && "Dealer: #{dealer}", price_looked_up_at: Time.current, price_entered_by: nil, price_entered_at: nil,
+                       **weight)
           counts[:found] += 1
         else
           # Looked up, no price: the working sheet shows when. Re-pricing all, an online price the shop no longer has is
           # taken off (not left with today's lookup date as if it were current), so the next step (RDO) tries the part;
           # a price a person typed in stays.
           stale = @all && line.online_price && RfqLine::LOOKED_UP_SOURCES.include?(line.price_source) && line.price_entered_by_id.nil?
-          line.update!({ price_looked_up_at: Time.current }.merge(stale ? { online_price: nil, price_currency: nil, price_source: nil, price_note: nil } : {}))
+          line.update!({ price_looked_up_at: Time.current, **weight }.merge(stale ? { online_price: nil, price_currency: nil, price_source: nil, price_note: nil } : {}))
           counts[:not_found] += 1
         end
         failures = 0
@@ -70,6 +72,16 @@ module Rfqs
         break if (failures += 1) >= MAX_FAILURES_IN_A_ROW
       end
       counts
+    end
+
+    # The weight the product page showed (DeereShopPrices::Finder#last_weight, feedback 25 Dec 2026 point 1), with the page
+    # as its source. A weight a person typed is kept; a page without one leaves the part's weight as it is.
+    def shop_weight(line, finder)
+      found = finder.respond_to?(:last_weight) && finder.last_weight
+      return {} if !found || line.weight_entered_by_id
+
+      { weight: found[:value], weight_unit: found[:unit], weight_source: RfqLine::SHOP_WEIGHT_SOURCE,
+        weight_url: finder.last_url, weight_at: Time.current }
     end
   end
 end
