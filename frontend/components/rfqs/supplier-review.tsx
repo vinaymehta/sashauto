@@ -13,17 +13,29 @@ import { PdfViewer } from "@/components/ui/pdf-viewer";
 
 export type SupplierPick = { vendor_id: number; line_ids: number[] };
 type EmailFile = { drawing_id: number; name: string; size: number | null; attached: boolean };
-type EmailPart = { line_id: number; quote_number: string; sash_pn: string | null; category: string | null; eau: string | null; files: EmailFile[] };
+// eau: the EAU in the email (the one typed, else the part's own: default_eau); eau_error: what was typed when it is no number.
+type EmailPart = {
+  line_id: number; quote_number: string; sash_pn: string | null; category: string | null;
+  eau: string | null; default_eau: string | null; eau_edited: boolean; eau_error: string | null; files: EmailFile[];
+};
 export type SupplierEmail = {
   vendor_id: number; vendor_name: string; from: string; to: string[]; cc: string[]; reply_to: string[];
   subject: string; intro: string; closing: string; defaults: { subject: string; intro: string; closing: string; to: string[]; reply_to: string };
   subject_edited: boolean; text_edited: boolean; to_edited: boolean; reply_to_edited: boolean; html: string; text: string; parts: EmailPart[];
+  // The first email to this supplier: its default text carries the SASH company introduction.
+  first_mail: boolean;
 };
 export type SupplierReviewData = { problems: string[]; batches: SupplierEmail[] };
 // The user's changes to one supplier's email (only what was changed is sent; the server checks it again).
-type Choice = { subject?: string; intro?: string; closing?: string; to?: string[]; replyTo?: string; cc: string[]; removed: number[] };
+// eau: { line id => the EAU typed } (a part left out sends its own EAU).
+type Choice = { subject?: string; intro?: string; closing?: string; to?: string[]; replyTo?: string; cc: string[]; removed: number[]; eau?: Record<number, string> };
 
 const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+// An EAU typed: a positive number (thousands commas allowed), as the server takes it; blank sends the part's own.
+const eauOk = (typed: string) => {
+  const text = typed.replace(/[\s,_]/g, "");
+  return text === "" || (/^\d+(\.\d+)?$/.test(text) && Number(text) > 0 && Number(text) < 1e12);
+};
 const noChoice: Choice = { cc: [], removed: [] };
 
 // The picks with the user's changes, as the preview and send endpoints take them.
@@ -38,6 +50,7 @@ function withChoices(picks: SupplierPick[], choices: Record<number, Choice>) {
       ...(c.closing !== undefined && { closing: c.closing }),
       ...(c.to !== undefined && { to: c.to }),
       ...(c.replyTo !== undefined && { reply_to: c.replyTo }),
+      ...(c.eau && Object.keys(c.eau).length > 0 && { eau: c.eau }),
     };
   });
 }
@@ -123,7 +136,7 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
   const unfit = emails.filter((b) => {
     const c = choices[b.vendor_id];
     const reply = c?.replyTo?.trim();
-    return c?.to?.length === 0 || (reply !== undefined && reply !== "" && !EMAIL.test(reply));
+    return c?.to?.length === 0 || (reply !== undefined && reply !== "" && !EMAIL.test(reply)) || Object.values(c?.eau ?? {}).some((v) => !eauOk(v));
   });
   const blocked = review.problems.length > 0 || emptySubject.length > 0 || unfit.length > 0 || emails.length === 0;
   const totals = {
@@ -185,9 +198,11 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
                       <span className="block truncate text-sm font-semibold text-ink">{b.vendor_name}</span>
                       <span className="block truncate text-xs text-ink-muted">{b.to.join(", ") || "No email"}</span>
                       <span className="mt-1 block text-xs text-ink-faint">{plural(b.parts.length, "part")} · {plural(files, "drawing")}</span>
-                      {(b.subject_edited || b.text_edited || b.cc.length > 0 || removed > 0 || bare > 0) && (
+                      {(b.first_mail || b.subject_edited || b.text_edited || b.cc.length > 0 || removed > 0 || bare > 0 || b.parts.some((p) => p.eau_edited)) && (
                         <span className="mt-1.5 flex flex-wrap gap-1">
+                          {b.first_mail && <Tag>New supplier</Tag>}
                           {(b.subject_edited || b.text_edited) && <Tag>Edited</Tag>}
+                          {b.parts.some((p) => p.eau_edited) && <Tag>EAU changed</Tag>}
                           {b.cc.length > 0 && <Tag>CC {b.cc.length}</Tag>}
                           {removed > 0 && <Tag>{removed} left out</Tag>}
                           {bare > 0 && <Tag warn>{bare} without drawing</Tag>}
@@ -235,6 +250,8 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
                 {" "}· {plural(b.parts.length, "part")}
                 {b.cc.length > 0 && ` · CC ${b.cc.join(", ")}`}
                 {(b.subject_edited || b.text_edited) && " · edited"}
+                {b.parts.some((p) => p.eau_edited) && " · EAU changed"}
+                {b.first_mail && " · first email: company introduction"}
               </li>
             ))}
           </ul>
@@ -287,8 +304,8 @@ function EmailView({ rfqId, email, choice, others, onChange, onCcAll, onView }: 
       {/* Header, as a mail program shows it. */}
       <section className="overflow-hidden rounded-xl border border-line bg-white shadow-card">
         <HeaderRow label="From">
-          <span title="The app's sending address: it cannot be changed (replies go to the Reply-to)">{email.from}</span>
-          <span className="ml-2 text-xs text-ink-faint">sending address</span>
+          <span title="The SASH address RFQ emails are sent from (a server setting): it cannot be changed here (replies go to the Reply-to)">{email.from}</span>
+          <span className="ml-2 text-xs text-ink-faint">sending address (Admin Settings → Email)</span>
         </HeaderRow>
         <HeaderRow label="To">
           <AddressInput what="To" value={to} onChange={(next) => onChange((c) => ({ ...c, to: next }))}
@@ -346,13 +363,20 @@ function EmailView({ rfqId, email, choice, others, onChange, onCcAll, onView }: 
             <PencilIcon size={13} />{editing ? "Done editing" : "Edit text"}
           </button>
         </div>
+        <p className={`border-b border-neutral-100 px-5 py-2 text-xs ${email.first_mail ? "bg-tint-violet/50 text-tint-violet-ink" : "text-ink-muted"}`}>
+          {email.first_mail
+            ? "First mail to this supplier: company introduction included."
+            : "Supplier already sent an RFQ before: short text, without the company introduction."}
+          {email.text_edited && " The text was changed here, so it goes as you wrote it."}
+        </p>
         {editing && (
           <div className="space-y-3 border-b border-neutral-100 bg-neutral-50 px-5 py-4">
             <TextBox label="Text above the parts" value={choice.intro ?? email.intro} onChange={(v) => onChange((c) => ({ ...c, intro: v }))}
                      onReset={choice.intro !== undefined ? () => onChange((c) => ({ ...c, intro: undefined })) : undefined} />
             <p className="rounded-md border border-dashed border-neutral-300 bg-white px-3 py-2 text-xs text-ink-muted">
-              The parts table (SASH PN, category, annual quantity, drawings) is filled in by the app and cannot be edited, so it always
-              matches the drawings attached.
+              The parts table (SASH PN, category, annual quantity, drawings, and blank columns for the supplier&apos;s price, MOQ, tooling
+              cost, production and sample lead time) is filled in by the app, so it always matches the drawings attached. Change a
+              part&apos;s annual quantity (EAU) under Parts and attachments below.
             </p>
             <TextBox label="Text below the parts" value={choice.closing ?? email.closing} onChange={(v) => onChange((c) => ({ ...c, closing: v }))}
                      onReset={choice.closing !== undefined ? () => onChange((c) => ({ ...c, closing: undefined })) : undefined} />
@@ -367,8 +391,8 @@ function EmailView({ rfqId, email, choice, others, onChange, onCcAll, onView }: 
       {/* The drawings attached, per part; untick one to leave it out. */}
       <section className="rounded-xl border border-line bg-white shadow-card">
         <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-2.5">
-          <h3 className="text-sm font-semibold text-ink">Attachments</h3>
-          <span className="text-xs text-ink-faint">Untick a drawing to leave it out of this email</span>
+          <h3 className="text-sm font-semibold text-ink">Parts and attachments</h3>
+          <span className="text-xs text-ink-faint">Set the EAU sent; untick a drawing to leave it out of this email</span>
         </div>
         <ul className="divide-y divide-neutral-100">
           {email.parts.map((p) => {
@@ -377,9 +401,16 @@ function EmailView({ rfqId, email, choice, others, onChange, onCcAll, onView }: 
               <li key={p.line_id} className="px-5 py-3">
                 <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
                   <span className="font-semibold text-ink">{p.sash_pn ?? "No SASH PN"}</span>
-                  <span className="text-xs text-ink-muted">{[p.category, p.eau && `${formatQty(p.eau)} a year`].filter(Boolean).join(" · ")}</span>
+                  {p.category && <span className="text-xs text-ink-muted">{p.category}</span>}
                   <span className="ml-auto text-xs text-ink-faint" title="For you only: never in the supplier's email">Quote {p.quote_number}</span>
                 </div>
+                <EauInput part={p} typed={choice.eau?.[p.line_id]}
+                          onChange={(v) => onChange((c) => {
+                            const eau = { ...c.eau };
+                            if (v === undefined) delete eau[p.line_id];
+                            else eau[p.line_id] = v;
+                            return { ...c, eau };
+                          })} />
                 <div className="mt-2 flex flex-wrap gap-2">
                   {p.files.map((f) => {
                     const url = `/api/rfqs/${rfqId}/drawings/${f.drawing_id}/sanitised`;
@@ -409,6 +440,27 @@ function EmailView({ rfqId, email, choice, others, onChange, onCcAll, onView }: 
           })}
         </ul>
       </section>
+    </div>
+  );
+}
+
+// The EAU sent for one part: the part's own unless changed (a positive number); Reset puts the part's own back.
+function EauInput({ part, typed, onChange }: { part: EmailPart; typed: string | undefined; onChange: (v: string | undefined) => void }) {
+  const bad = typed !== undefined && !eauOk(typed);
+  return (
+    <div className="mt-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label htmlFor={`eau-${part.line_id}`} className="font-medium text-ink-soft">EAU sent</label>
+        <Input id={`eau-${part.line_id}`} inputMode="decimal" value={typed ?? part.default_eau ?? ""} onChange={(e) => onChange(e.target.value)}
+               maxLength={20} invalid={bad} placeholder="Annual quantity" className="h-7 w-32 text-right text-sm tabular-nums" />
+        <span className="text-ink-faint">a year</span>
+        {part.eau_edited && !bad && <span className="text-tint-violet-ink">{part.default_eau ? `Changed from ${formatQty(part.default_eau)}` : "Added (the part has none)"}</span>}
+        {typed !== undefined && (
+          <button type="button" onClick={() => onChange(undefined)} className="font-medium text-accent hover:underline">Reset to {part.default_eau ? formatQty(part.default_eau) : "the part's EAU"}</button>
+        )}
+      </div>
+      {bad && <p className="mt-1 text-xs text-status-fail">Enter a positive number (or leave it empty to send the part&apos;s EAU).</p>}
+      {!bad && typed === undefined && part.default_eau === null && <p className="mt-1 text-xs text-ink-faint">No EAU on this part: the email shows &quot;—&quot; unless you enter one.</p>}
     </div>
   );
 }

@@ -192,8 +192,10 @@ module Api
 
     # PATCH /api/rfqs/:id/lines/:line_id: a part's working sheet columns. `commodity_letter` (blank: chosen from the
     # description again), `sash_pn` (typed by hand; blank: worked out again), the online price (`online_price`,
-    # `price_currency`, `price_source`, `price_note`), SASH's `sash_moq`, `sash_price`, `sash_tooling_cost` and the
-    # `quoted_vendor_id` (point 12).
+    # `price_currency`, `price_source`, `price_note`), SASH's `sash_moq`, `sash_price`, `sash_tooling_cost`, the
+    # `quoted_vendor_id` (point 12) and, from the 25 Dec feedback, the typed weight (`weight`, `weight_unit`,
+    # `weight_source`, `weight_url`; blank weight: taken off), the supplier's price (`supplier_price`,
+    # `supplier_price_currency`) and the internal comment (`internal_comment`). Who and when are kept with each.
     def update_line
       rfq = Rfq.find(params[:id])
       line = rfq.lines.find(params[:line_id])
@@ -235,6 +237,22 @@ module Api
         return render_error("No such vendor.", :unprocessable_content) if vendor_id && !Vendor.exists?(vendor_id)
 
         line.quoted_vendor_id = vendor_id
+      end
+      if params.key?(:weight) # point 1 (25 Dec): a weight typed by a person, with its website and link
+        problem = assign_typed_weight(line)
+        return render_error(problem, :unprocessable_content) if problem
+      end
+      if params.key?(:supplier_price) # point 2a: the price the supplier quoted (beside SASH's own Price)
+        value = decimal_param(:supplier_price)
+        return render_error("The supplier price must be a number of 0 or more.", :unprocessable_content) if value == :invalid
+
+        currency = value ? (params[:supplier_price_currency].presence || line.supplier_price_currency || "USD").to_s.upcase.first(3) : nil
+        line.assign_attributes(supplier_price: value, supplier_price_currency: currency)
+        line.assign_attributes(supplier_price_by: current_user, supplier_price_at: Time.current) if line.changed.intersect?(%w[supplier_price supplier_price_currency])
+      end
+      if params.key?(:internal_comment) # point 2e: free text, internal only
+        line.internal_comment = params[:internal_comment].to_s.strip.first(2000).presence
+        line.assign_attributes(internal_comment_by: current_user, internal_comment_at: Time.current) if line.internal_comment_changed?
       end
       { sash_moq: "MOQ", sash_price: "Price", sash_tooling_cost: "Tooling cost" }.each do |field, name|
         next unless params.key?(field)
@@ -579,7 +597,8 @@ module Api
     end
 
     # The Log's values of a working sheet edit (Rfqs::ChangeLog#line_updated): the commodity letter, the online price
-    # (with its currency and where it came from) and the quoted supplier's name, before and after, when they changed.
+    # (with its currency and where it came from), the quoted supplier's name, the weight, the supplier's price and the
+    # comment, before and after, when they changed.
     def log_values(line)
       changed = line.previous_changes
       values = {}
@@ -592,7 +611,56 @@ module Api
         names = Vendor.where(id: pair.compact).pluck(:id, :name).to_h
         values[:quoted_vendor] = pair.map { |id| id && names[id] }
       end
+      # 25 Dec feedback: the weight with its source, the supplier's price with its currency and the comment, as text.
+      before = ->(field) { changed.key?(field) ? changed[field].first : line[field] }
+      if changed.keys.intersect?(%w[weight weight_unit weight_source weight_url])
+        values[:weight] = [ weight_text(before.("weight"), before.("weight_unit"), before.("weight_source")),
+                            weight_text(line.weight, line.weight_unit, line.weight_source) ]
+      end
+      if changed.keys.intersect?(%w[supplier_price supplier_price_currency])
+        values[:supplier_price] = [ [ before.("supplier_price"), before.("supplier_price_currency") ], [ line.supplier_price, line.supplier_price_currency ] ]
+                                  .map { |price, currency| price && "#{Serializers.qty(price)} #{currency}".strip }
+      end
+      values[:internal_comment] = changed["internal_comment"].map { |text| text&.truncate(300) } if changed.key?("internal_comment")
       values
+    end
+
+    # "1.2 kg (shop.deere.com)" for the Log; nil without a weight.
+    def weight_text(value, unit, source)
+      value && "#{Serializers.qty(value)} #{unit}#{" (#{source})" if source}"
+    end
+
+    # A weight typed on the working sheet (point 1, 25 Dec): a number with its unit, the website it came from and the
+    # link to the page (optional; "https://" is added when left out). A blank weight takes it off, so the next Deere
+    # shop lookup may fill it again. Returns the problem, or nil when assigned.
+    def assign_typed_weight(line)
+      value = decimal_param(:weight)
+      return "The weight must be a number more than 0." if value == :invalid || value&.zero?
+
+      if value.nil?
+        line.assign_attributes(weight: nil, weight_unit: nil, weight_source: nil, weight_url: nil, weight_entered_by: nil, weight_at: nil)
+        return nil
+      end
+      unit = params[:weight_unit].to_s.strip.downcase
+      return "Choose the weight's unit (#{RfqLine::WEIGHT_UNITS.join(', ')})." unless RfqLine::WEIGHT_UNITS.include?(unit)
+
+      source = params[:weight_source].to_s.squish.first(100).presence
+      return "Say which website the weight came from." unless source
+
+      url = params[:weight_url].to_s.strip.presence
+      url = "https://#{url}" if url && !url.match?(%r{\Ahttps?://}i)
+      return "The link must be a web address (https://…)." if url && !web_address?(url)
+
+      line.assign_attributes(weight: value, weight_unit: unit, weight_source: source, weight_url: url)
+      line.assign_attributes(weight_entered_by: current_user, weight_at: Time.current) if line.changed.intersect?(%w[weight weight_unit weight_source weight_url])
+      nil
+    end
+
+    def web_address?(url)
+      uri = URI.parse(url)
+      uri.is_a?(URI::HTTP) && uri.host.present? && url.length <= 1000
+    rescue URI::InvalidURIError
+      false
     end
 
     # A decimal param: nil when blank, :invalid when not a number of 0 or more.
@@ -621,9 +689,33 @@ module Api
         shop_url: l.shop_url, shop_description: l.shop_description, shop_checked_at: l.shop_checked_at,
         has_image: l.shop_image.attached?, online_price: Serializers.qty(l.online_price), price_currency: l.price_currency, price_source: l.price_source,
         price_note: l.price_note, price_entered_by: l.price_entered_by&.name, price_entered_at: l.price_entered_at, price_looked_up_at: l.price_looked_up_at,
+        price_origin: price_origin(l), **feedback_columns_json(l),
         value: Serializers.qty(l.value&.round(2)), sash_moq: Serializers.qty(l.sash_moq), **sash_price_json(l),
         sash_tooling_cost: Serializers.qty(l.sash_tooling_cost), sash_entered_by: l.sash_entered_by&.name, sash_entered_at: l.sash_entered_at,
         **supplier_json(l), other_rfqs: (@other_rfqs ||= Rfqs::OtherRfqs.call([ l ], today: request_today))[l.id] || [] }
+    end
+
+    # Online price (point 4, 25 Dec): "entered" when a person typed it (price_entered_by), "looked_up" when the Deere
+    # shop lookup filled it (Rfqs::ShopPrice), nil without a price. A typed price keeps the time of the last lookup that
+    # found none, so the time alone does not say who gave the price.
+    def price_origin(line)
+      return nil unless line.online_price
+      return "entered" if line.price_entered_by_id
+
+      "looked_up" if line.price_looked_up_at && RfqLine::LOOKED_UP_SOURCES.include?(line.price_source)
+    end
+
+    # The working sheet's columns from the 25 Dec feedback: the weight with its source (point 1; weight_entered_by empty:
+    # from the Deere shop), the supplier's price (2a), the internal comment (2e) and our current invoice rate with its
+    # customer (point 5, Rfqs::SashPrice.invoice_rates; internal only, never in anything sent to a supplier).
+    def feedback_columns_json(line)
+      rate = (@invoice_rates ||= Rfqs::SashPrice.invoice_rates([ line.part_number ], entity: line.rfq.entity))[line.part_number]
+      { weight: Serializers.qty(line.weight), weight_unit: line.weight_unit, weight_source: line.weight_source, weight_url: line.weight_url,
+        weight_entered_by: line.weight_entered_by&.name, weight_at: line.weight_at,
+        supplier_price: Serializers.qty(line.supplier_price), supplier_price_currency: line.supplier_price_currency,
+        supplier_price_by: line.supplier_price_by&.name, supplier_price_at: line.supplier_price_at,
+        internal_comment: line.internal_comment, internal_comment_by: line.internal_comment_by&.name, internal_comment_at: line.internal_comment_at,
+        invoice_rate: rate && rate.except(:source).merge(price: Serializers.qty(rate[:price])) }
     end
 
     # Points 11 and 12: the quoted supplier (picked next to Price), the suppliers the part was sent to (latest first) and
@@ -646,10 +738,11 @@ module Api
     end
 
     def detail_json(rfq)
-      lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, :decision_by, :sash_entered_by, :quoted_vendor, { supplier_sends: %i[vendor sent_by] }, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
+      lines = rfq.lines.listed.includes(:comment_requested_by, :price_entered_by, :decision_by, :sash_entered_by, :quoted_vendor, :weight_entered_by, :supplier_price_by, :internal_comment_by, { supplier_sends: %i[vendor sent_by] }, shop_image_attachment: :blob, drawings: [ { file_attachment: :blob }, { drawing_standards: { rfq_standard: { file_attachment: :blob } } } ])
                  .order(:quote_number)
       @line_counts = line_counts([ rfq.id ])
       @sash_prices = Rfqs::SashPrice.call(lines.map(&:part_number), entity: rfq.entity)
+      @invoice_rates = Rfqs::SashPrice.invoice_rates(lines.map(&:part_number), entity: rfq.entity)
       @last_quotes = Rfqs::LastQuotes.call(lines.to_a)
       @other_rfqs = Rfqs::OtherRfqs.call(lines.to_a, today: request_today) # point 6: the same Deere part on other RFQs
       rfq_json(rfq, RfqDump.latest_by_entity.values.map(&:id)).merge(

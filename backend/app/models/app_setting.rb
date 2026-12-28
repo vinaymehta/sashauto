@@ -54,6 +54,12 @@ class AppSetting < ApplicationRecord
     define("DEFAULT_SHIP_TO_GMBH", "Default Ship To (GMBH)", "Notifications", hint: "GMBH orders shipped anywhere else are flagged and emailed",
            default: AppConfig::DEFAULT_SHIP_TOS["gmbh"]),
     define("SLACK_WEBHOOK_URL", "Slack webhook URL", "Notifications", kind: :secret, hint: "Portal OTP requests and failures"),
+    # Email through Resend (AppConfig.mail_from / resend_api_key): blank here = the .env value.
+    define("RESEND_FROM", "Sender email", "Email",
+           hint: "From address of every email (alerts, digests, RFQs to suppliers), e.g. SASH Autotech <rfq@sashautotech.com>. " \
+                 "Its domain must be verified in Resend, or the emails fail. Blank: RESEND_FROM in .env"),
+    define("RESEND_API_KEY", "Resend API key", "Email", kind: :secret,
+           hint: "The key from resend.com → API Keys. Blank: RESEND_API_KEY in .env"),
     define("SECURE_PORTAL_USERNAME", "Deere portal username", "Deere portal"),
     define("SECURE_PORTAL_PASSWORD", "Deere portal password", "Deere portal", kind: :secret),
     define("PORTAL_SUPPLIER_DTP", "DTP supplier in the portal", "Deere portal",

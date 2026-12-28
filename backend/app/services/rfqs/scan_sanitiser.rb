@@ -18,7 +18,11 @@ module Rfqs
   # * the margins outside the frame (banner, side strip with the part number written upward, zone letters);
   # * by OCR (tesseract, word boxes): DEERE / JOHN / MOLINE / ILLINOIS / 61265 / CONFIDENTIAL / PROPRIETARY / COPYRIGHT
   #   (the cell they are in when it is a small box such as "RESTRICTED … DEERE & CO. PERSONNEL ONLY", else the phrase),
-  #   JD standard codes (JDM A4-3, JDS-G113: the code with them) and the Deere PN (read leniently: OCR's I for 1, O for 0).
+  #   JD standard codes (JDM A4-3, JDS-G113: the code with them) and the Deere PN (read leniently: OCR's I for 1, O for 0);
+  #   the child parts' Deere numbers (balloons, notes), which get SASH PNs in their place.
+  #
+  # The title block never takes more than its share of the sheet, its rows must end on its wall, and no edge of a region
+  # runs through a line OCR reads (SASH feedback 25 Dec 2026, point 7: on a long sheet it grew over a view and cut a note).
   #
   # Boxes are in points, origin top left, as DrawingSanitiser's. Whatever OCR cannot read is still blanked when it lies
   # in one of those regions; what lies elsewhere and OCR cannot read is the residual risk, and Rfqs::SanitiseDrawing's
@@ -30,7 +34,7 @@ module Rfqs
   #   scan.warnings     # => why it could not be cleaned (blocking), else []
   class ScanSanitiser
     Box = DrawingSanitiser::Box
-    OcrWord = Data.define(:text, :box, :conf)
+    OcrWord = Data.define(:text, :box, :conf, :raw) # raw: as OCR read it ("1:2"; text keeps letters, digits, & - . /)
 
     ANALYSIS_DPI = 100 # the line search runs on a 100 dpi black/white copy (a 1 px line at 300 dpi still shows)
     BRAND = /\A(?:JOHN|DEERE|DEERES|MOLINE|ILLINOIS|61265|CONFIDENTIAL|PROPRIETARY|COPYRIGHT|COPYRIGHTED|UNPUBLISHED|UNIMIL)\z/
@@ -41,11 +45,13 @@ module Rfqs
     CODE = /\A(?=[A-Z0-9.\-]*\d)[A-Z0-9][A-Z0-9.\-]{0,9}\z/ # the code after "JDM": A4-3, F11A3 (OCR: FIIA3), G113, 5160H
     REV_WORD = /\A(?:REV|REVISION|REVISIONS|DESCRIPTION|DATE|BY|APPR|APPROVED|DECISION|ZONE|SYM|CHANGE|ECN|DOC)\z/
 
-    attr_reader :boxes, :notes_area, :warnings, :part_number_boxes, :frame
+    attr_reader :boxes, :notes_area, :warnings, :part_number_boxes, :frame, :children, :facts
 
-    def initialize(png:, dpi:, width:, height:, deere_pn:)
+    # `ocr_png`: the same page at Rfqs::DrawingSanitiser::DPI for OCR, when `png` is coarser (a large sheet).
+    def initialize(png:, dpi:, width:, height:, deere_pn:, ocr_png: nil)
       @png = png
       @dpi = dpi.to_f
+      @ocr_png = ocr_png
       @width = width.to_f   # points
       @height = height.to_f
       @deere_pn = deere_pn.to_s.upcase.gsub(/[^A-Z0-9]/, "")
@@ -53,6 +59,8 @@ module Rfqs
       @part_number_boxes = []
       @warnings = []
       @notes_area = nil
+      @children = []
+      @facts = {}
     end
 
     def call
@@ -69,14 +77,19 @@ module Rfqs
       end
 
       title = keep_material(title, material_cell)
+      # No edge through a line of text (SASH feedback 25 Dec 2026, point 7: the block's edge cut a note beside it in two)
+      lines = text_lines
+      title = title.flat_map { |b| DrawingSanitiser.uncut(b, lines) }
       @boxes.concat(title)
-      @boxes.concat(revision_tables)
+      @boxes.concat(revision_tables.flat_map { |b| DrawingSanitiser.uncut(b, lines) })
       @boxes.concat(margins)
       @boxes.concat(brand_boxes(@boxes.dup))
       @boxes.concat(standard_boxes)
       @part_number_boxes = part_numbers
       @boxes.concat(@part_number_boxes)
       @boxes.concat(person_rows)
+      @children = child_numbers
+      @facts = facts_in(title)
       @notes_area = notes_area_of(title)
       if @part_number_boxes.empty?
         @warnings << "Scanned drawing held back: the Deere part number could not be read on it, so the SASH PN could not be placed."
@@ -154,9 +167,10 @@ module Rfqs
     def find_frame
       rows = [ 0.35, 0.5, 0.65 ].map { |f| (@h * f).round }
       cols = [ 0.35, 0.5, 0.65 ].map { |f| (@w * f).round }
-      # (a vector export often has a hairline round the page itself: the outer 1 % is skipped)
-      ex = (@w * 0.01).ceil
-      ey = (@h * 0.01).ceil
+      # (a vector export often has a hairline round the page itself: the outer 1 % is skipped, at most 0.12 in: on a long
+      # sheet 1 % of its width reached past the frame itself, 42 in sheet of the JXAE49261 look-alike, 25 Dec 2026)
+      ex = [ (@w * 0.01).ceil, (0.12 * ANALYSIS_DPI).round ].min
+      ey = [ (@h * 0.01).ceil, (0.12 * ANALYSIS_DPI).round ].min
       @right = ((@w * 0.9).round...(@w - ex)).to_a.reverse.find { |x| rows.any? { |y| dark?(x, y) && v_run(x, y) > @h * 0.45 } }
       @left = (ex..(@w * 0.1).round).find { |x| rows.any? { |y| dark?(x, y) && v_run(x, y) > @h * 0.45 } }
       @bottom = ((@h * 0.88).round...(@h - ey)).to_a.reverse.find { |y| cols.any? { |x| dark?(x, y) && h_run(x, y) > @w * 0.45 } }
@@ -187,6 +201,12 @@ module Rfqs
 
     # ---- the regions ---------------------------------------------------------------------------------------------
 
+    # The most of the sheet a title block takes, in points: never more than 35 % of its height (330 points on a small
+    # sheet), and on a sheet wider than 18 in never more than 40 % of its width (650 points). On a long, wide sheet (the
+    # 42 in JXAE49261, SASH feedback 25 Dec 2026, point 7) the block grew over the lower view and its overall length.
+    def cap_w = @width > 1300 ? [ @width * 0.4, 650.0 ].max : @width
+    def cap_h = [ @height * 0.35, 330.0 ].max
+
     def title_block
       return anchor_block unless @right && @bottom
 
@@ -198,6 +218,12 @@ module Rfqs
         break if previous - y > max_gap
         # a second border line just above the frame's bottom (a double border) is no title block
         next if y > @bottom - @h * 0.012 && left <= (@left || 0) + @w * 0.05
+        break if (@bottom - y) * @pt > cap_h || (@right - left) * @pt > cap_w
+
+        # A row of the block ends on the block's wall: a line from its left end down to the next row at least as wide (or
+        # to the frame). A line of the drawing that runs into the frame (a long view's edge) has none: the block stops.
+        below = kept.select { |_, l| l <= left + 3 }.map(&:first).min || @bottom
+        break unless wall_down?(left, y, below)
 
         kept << [ y, left ]
         previous = y
@@ -208,6 +234,14 @@ module Rfqs
       missed = anchors.reject { |a| blocks.any? { |b| inside?(a.box, b) } }
       blocks.concat(anchor_block(missed)) if missed.any?
       blocks
+    end
+
+    # A vertical line from (x, y) down to row `below` (a few pixels short is enough; a scan's line drifts and breaks).
+    def wall_down?(x, y, below)
+      need = below - y
+      return true if need <= 4
+
+      ((x - 2)..(x + 3)).any? { |cx| follow_v(cx, y, 1) >= below - [ need * 0.1, 4 ].max }
     end
 
     # The material cell of an older sheet (MATL / PURCHASE / 7/16-14 UNC-2A / SPECIAL … / HEX HEAD CAP SCREW, RFQ
@@ -250,14 +284,17 @@ module Rfqs
 
       blocks.map do |b|
         rows = b.y1 > cell.y0 && b.y0 < cell.y1
-        rows && b.x0 < cell.x1 && b.x1 > cell.x1 ? b.with(x0: cell.x1) : b
+        # (only a cell at the block's side: a MATERIAL row across the whole block, "MATERIAL: SEE PARTS LIST" on the
+        # JXAE49261 look-alike, left nothing of the block to blank)
+        narrow = cell.width < (b.x1 - b.x0) * 0.5
+        rows && narrow && b.x0 < cell.x1 && b.x1 > cell.x1 ? b.with(x0: cell.x1) : b
       end
     end
 
     # Words that only a title block holds, read low on the right of the sheet.
     def anchors
       @anchors ||= @ocr.select do |w|
-        w.box.x0 > @width * 0.45 && w.box.y0 > @height * 0.55 &&
+        w.box.x0 > [ @width * 0.45, @width - cap_w ].max && w.box.y0 > [ @height * 0.55, @height - cap_h ].max &&
           w.text.match?(/\A(?:DEERE|MOLINE|ILLINOIS|61265|ORIGINATOR|ORIGINATION|COPYRIGHT|PROPRIETARY)\z/)
       end
     end
@@ -267,7 +304,8 @@ module Rfqs
       return [] if words.empty?
 
       area = words.map(&:box).reduce(:union)
-      [ Box.new(kind: :title_block, x0: area.x0 - @width * 0.08, y0: area.y0 - @height * 0.04, x1: @width, y1: @height) ]
+      # (the margin round them: at most 100 x 40 points, so on a long sheet it does not reach over the drawing)
+      [ Box.new(kind: :title_block, x0: area.x0 - [ @width * 0.08, 100 ].min, y0: area.y0 - [ @height * 0.04, 40 ].min, x1: @width, y1: @height) ]
     end
 
     # Where the requirement notes go: the largest of the title block's parts, inside the frame, and above the SASH PN
@@ -286,7 +324,10 @@ module Rfqs
     # still loses its names).
     PERSON = /\A(?:DWN|DRN|DRAWN|DR|CHK|CHKD|CHECKED|ENGR|ENG|APVD|APPD|APPR|APPROVED|ORIGINATOR|DESIGNED|DRAFTER|RELEASED)\z/
     def person_rows
-      @ocr.select { |w| w.text.gsub(/[^A-Z]/, "").match?(PERSON) && w.box.y0 > @height * 0.5 && w.box.x0 > @width * 0.2 }.map do |w|
+      # (inside the title block's share of the sheet: on a long sheet a stray "DR" read in a lower view cut a strip through it)
+      @ocr.select do |w|
+        w.text.gsub(/[^A-Z]/, "").match?(PERSON) && w.box.y0 > [ @height * 0.5, @height - cap_h ].max && w.box.x0 > [ @width * 0.2, @width - cap_w ].max
+      end.map do |w|
         h = [ w.box.height, 5 ].max
         Box.new(kind: :title_block, x0: w.box.x0 - 3, y0: w.box.y0 - h * 0.6, x1: @width, y1: [ w.box.y1 + h * 2.2, @height ].min)
       end
@@ -395,10 +436,10 @@ module Rfqs
     # ---- OCR -----------------------------------------------------------------------------------------------------
 
     def read_ocr
-      out, _err, status = Open3.capture3("tesseract", @png, "-", "--psm", "11", "tsv")
+      out, _err, status = Open3.capture3("tesseract", @ocr_png || @png, "-", "--psm", "11", "tsv")
       return [] unless status.success?
 
-      scale = 72.0 / @dpi
+      scale = 72.0 / (@ocr_png ? DrawingSanitiser::DPI : @dpi)
       out.lines.drop(1).filter_map do |l|
         f = l.chomp.split("\t")
         next if f.size < 12 || f[11].to_s.strip.empty?
@@ -408,8 +449,70 @@ module Rfqs
         next if text.empty?
 
         OcrWord.new(text: text, box: Box.new(kind: nil, x0: x * scale, y0: y * scale, x1: (x + w) * scale, y1: (y + h) * scale),
-                    conf: f[10].to_f)
+                    conf: f[10].to_f, raw: f[11].strip)
       end
+    end
+
+    # The words OCR is sure of (not line art read as letters), as rows of text: neighbours on one row, less than two
+    # letter heights apart. Boxes in points.
+    def text_lines
+      sure = @ocr.select { |w| w.conf >= 60 && w.text.gsub(/[^A-Z0-9]/, "").length >= 2 }
+      rows = sure.sort_by { |w| [ w.box.y0, w.box.x0 ] }.each_with_object([]) do |w, out|
+        row = out.find { |r| (r.last.box.y0 - w.box.y0).abs < w.box.height * 0.6 && w.box.x0 >= r.last.box.x0 && w.box.x0 - r.last.box.x1 < w.box.height * 2 }
+        row ? row << w : out << [ w ]
+      end
+      rows.map { |r| r.map(&:box).reduce(:union) }
+    end
+
+    # The child parts' Deere numbers OCR reads (balloons "E73747", "57x H125892", a note's "E91253": SASH feedback 25 Dec
+    # 2026, point 9), not this part's own: { number:, prefix:, word: the box the SASH PN is written in, blank: }. Rfqs::
+    # DrawingSanitiser gives them their SASH PNs. A number OCR misreads is left; the OCR check of the result holds the
+    # drawing back then.
+    def child_numbers
+      @ocr.filter_map do |w|
+        h0 = w.box.height
+        before = @ocr.select { |o| (o.box.y0 - w.box.y0).abs < h0 * 0.6 && o.box.x1 <= w.box.x0 + 1 && w.box.x0 - o.box.x1 < h0 * 2 }.max_by { |o| o.box.x1 }
+        prefix, number = DrawingSanitiser.child_number(w.raw, before&.raw)
+        next unless number && w.conf >= 40 && !part_number?(number)
+
+        h = w.box.height
+        row = @ocr.select { |o| !o.equal?(w) && (o.box.y0 - w.box.y0).abs < h * 0.6 }
+        gap = row.map { |o| o.box.x0 >= w.box.x1 ? o.box.x0 - w.box.x1 : w.box.x0 - o.box.x1 }.select { |g| g >= 0 }.min
+        side = gap ? (gap / 2.0 - 0.3).clamp(0.6, 2.5) : 2.5
+        # OCR's box is the letters' own (`ink`): the SASH PN is lettered to the same capitals (Rfqs::DrawingSanitiser#stamp_child)
+        room = row.map { |o| o.box.x0 - w.box.x1 }.select { |g| g >= 0 }.min
+        { number: number, prefix: prefix, word: w.box.with(y0: w.box.y0 - h * 0.35, y1: w.box.y1 + h * 0.35), ink: w.box, room: room,
+          blank: w.box.with(kind: :child_number, x0: w.box.x0 - side, x1: w.box.x1 + side, y0: w.box.y0 - h * 0.3, y1: w.box.y1 + h * 0.3) }
+      end
+    end
+
+    # What the supplier needs from the title block (SASH feedback 25 Dec 2026, point 7), read by OCR inside the blanked
+    # block: the scale, the units, the general tolerance lines. (The part name comes from the RFQ line.)
+    def facts_in(blocks)
+      words = @ocr.select { |w| w.conf >= 50 && blocks.any? { |b| inside?(w.box, b) } }
+      facts = {}
+      scale = words.find { |w| w.text.match?(/\ASCALE\z/) }
+      if scale
+        h = scale.box.height
+        near = words.select do |w|
+          w.raw.match?(DrawingSanitiser::RATIO) &&
+            ((w.box.y0 - scale.box.y0).abs < h * 0.6 && (w.box.x0 - scale.box.x1).between?(-1, h * 8) ||
+             (w.box.y0 - scale.box.y1).between?(-1, h * 4) && (w.box.x0 - scale.box.x0).abs < h * 8)
+        end
+        facts[:scale] = near.min_by { |w| (w.box.x0 - scale.box.x0).abs + (w.box.y0 - scale.box.y0).abs }&.raw
+      end
+      facts[:units] = words.map(&:text).grep(/\A(?:METRIC|MILLIMET(?:ER|RE)S?|INCH(?:ES)?)\z/).uniq.join(", ").presence
+      rows = words.sort_by { |w| [ w.box.y0, w.box.x0 ] }.each_with_object([]) do |w, out|
+        row = out.find { |r| (r.last.box.y0 - w.box.y0).abs < w.box.height * 0.6 && w.box.x0 >= r.last.box.x0 && w.box.x0 - r.last.box.x1 < w.box.height * 2 }
+        row ? row << w : out << [ w ]
+      end
+      facts[:tolerances] = rows.select { |r| r.size >= 3 && r.map(&:text).join(" ").match?(/TOLERANC|UNLESS|UNTOLERANCED/) }.filter_map do |r|
+        kept = r.each_with_index.reject do |w, i|
+          brand?(w.text) || (w.text.match?(STANDARD) && !part_number?(w.text)) || (i.positive? && r[i - 1].text.match?(STANDARD) && w.text.match?(CODE))
+        end
+        kept.map { |w, _| w.raw }.join(" ").squish.sub(/\s+(?:PER|TO|SEE|IAW)[[:punct:]]*\z/i, "").presence
+      end
+      facts.compact.reject { |_, v| v.blank? }
     end
 
     # A Deere word: the small box it sits in (a stamp such as "FOR USE OF DEERE & CO. PERSONNEL ONLY"), else the phrase on

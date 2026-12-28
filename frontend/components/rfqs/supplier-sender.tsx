@@ -1,15 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDateOnly } from "@/lib/format";
-import { CheckIcon, CloseIcon, PlusIcon, SearchIcon, SendIcon } from "@/components/icons";
+import { CheckIcon, CloseIcon, PlusIcon, SendIcon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
 import { SupplierReview, type SupplierPick, type SupplierReviewData } from "./supplier-review";
+import { VendorPicker } from "./vendor-picker";
 
 export type SupplierVendor = { id: number; name: string; code: string | null; has_email: boolean; commodity_tags: string[]; process_tags: string[] };
 type SupplierLine = {
@@ -25,18 +26,22 @@ export type SuppliersData = { data: { lines: SupplierLine[]; vendors: SupplierVe
 // opens every email as it goes (SupplierReview: subject and text, CC and attachments can be changed there); Send queues
 // ONE email per supplier with only its parts: SASH PN, category, EAU and the sanitised drawings. The server refuses
 // when a part's SASH PN is missing or a Deere number, a drawing is not sanitised or stale, or a text carries Deere data.
-export function SupplierSender({ rfqId, onSent, primary = false }: { rfqId: number; onSent: () => void; primary?: boolean }) {
+// `lineIds` (the parts ticked on the working sheet, point 2c of 25 Dec 2026): only those parts are listed and sent;
+// empty or left out = every part.
+export function SupplierSender({ rfqId, onSent, primary = false, lineIds }: { rfqId: number; onSent: () => void; primary?: boolean; lineIds?: number[] }) {
   const notify = useToast();
   const [data, setData] = useState<SuppliersData["data"] | null>(null);
   const [loading, setLoading] = useState(false);
   const [picks, setPicks] = useState<Record<number, number[]>>({}); // line id => vendor ids
   const [review, setReview] = useState<{ picks: SupplierPick[]; data: SupplierReviewData } | null>(null);
   const [busy, setBusy] = useState(false);
+  const selected = lineIds?.length ?? 0;
 
   async function open() {
     setLoading(true);
     try {
       const res = await api.get<SuppliersData>(`/api/rfqs/${rfqId}/suppliers`);
+      if (selected > 0) res.data.lines = res.data.lines.filter((l) => lineIds?.includes(l.id));
       const emailed = new Set(res.data.vendors.filter((v) => v.has_email).map((v) => v.id));
       // Suggested suppliers ticked: not for an NQ part or one that cannot go yet (no SASH PN, no sanitised drawing), a
       // vendor without email or one the part already went to.
@@ -81,10 +86,10 @@ export function SupplierSender({ rfqId, onSent, primary = false }: { rfqId: numb
   return (
     <>
       <Button variant={primary ? "primary" : undefined} onClick={open} disabled={loading} title="Suggested suppliers per part, then one email per supplier with only the SASH PN and the sanitised drawings">
-        <SendIcon size={15} className={primary ? "" : "text-ink-muted"} />{loading ? "Loading…" : "Send to suppliers"}
+        <SendIcon size={15} className={primary ? "" : "text-ink-muted"} />{loading ? "Loading…" : selected > 0 ? `Send ${formatCount(selected)} selected to suppliers` : "Send to suppliers"}
       </Button>
       {data && (
-        <Sheet open wide onClose={() => { if (!busy && !review) setData(null); }} title="Send to suppliers" icon={<SendIcon size={18} />}
+        <Sheet open wide onClose={() => { if (!busy && !review) setData(null); }} title={selected > 0 ? `Send to suppliers · ${formatCount(selected)} selected part${selected === 1 ? "" : "s"}` : "Send to suppliers"} icon={<SendIcon size={18} />}
                description="Per part, the top 3 vendors tagged with its commodity are ticked. Add or remove any vendor, then review what each supplier gets."
                footer={<>
                  <span className="mr-auto self-center text-sm text-ink-muted">
@@ -179,49 +184,12 @@ function SupplierChip({ vendor, on, note, title, onToggle, removable }: {
   );
 }
 
-// "+ Add supplier": a searchable list of the other vendors (by name or code); Escape or a click outside closes it.
+// "+ Add supplier": a searchable list of the other vendors (by name or code); a vendor without email is greyed.
 function AddSupplier({ vendors, onAdd }: { vendors: SupplierVendor[]; onAdd: (id: number) => void }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
-    document.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey, true);
-    return () => { document.removeEventListener("pointerdown", onPointer); window.removeEventListener("keydown", onKey, true); };
-  }, [open]);
-  const term = q.trim().toLowerCase();
-  const shown = vendors.filter((v) => !term || v.name.toLowerCase().includes(term) || (v.code ?? "").toLowerCase().includes(term));
   return (
-    <div ref={box} className="relative inline-block">
-      <button type="button" onClick={() => { setOpen((o) => !o); setQ(""); }}
-              className="inline-flex items-center gap-1 rounded-full border border-dashed border-neutral-300 px-2.5 py-1 text-sm font-medium text-ink-muted hover:border-accent hover:text-accent">
-        <PlusIcon size={13} />Add supplier
-      </button>
-      {open && (
-        <div className="absolute left-0 top-full z-20 mt-1 w-80 overflow-hidden rounded-lg border border-line bg-white shadow-xl">
-          <div className="flex items-center gap-2 border-b border-neutral-100 px-3">
-            <SearchIcon size={14} className="text-ink-faint" />
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vendor or code"
-                   className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-ink-faint" />
-          </div>
-          <ul className="max-h-64 overflow-y-auto py-1">
-            {shown.length === 0 && <li className="px-3 py-2 text-sm text-ink-faint">No vendor found</li>}
-            {shown.map((v) => (
-              <li key={v.id}>
-                <button type="button" disabled={!v.has_email} onClick={() => { onAdd(v.id); setOpen(false); }}
-                        className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm text-ink hover:bg-neutral-50 disabled:cursor-not-allowed disabled:text-ink-faint">
-                  <span className="truncate">{v.name}</span>
-                  <span className="shrink-0 text-xs text-ink-faint">{v.has_email ? v.code ?? "" : "no email"}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
+    <VendorPicker sections={[{ vendors }]} unavailable={(v) => (v.has_email ? undefined : "no email")} onPick={onAdd}
+                  triggerClassName="inline-flex items-center gap-1 rounded-full border border-dashed border-neutral-300 px-2.5 py-1 text-sm font-medium text-ink-muted hover:border-accent hover:text-accent"
+                  trigger={<><PlusIcon size={13} />Add supplier</>} />
   );
 }
 

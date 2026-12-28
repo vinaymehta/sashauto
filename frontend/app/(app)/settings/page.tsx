@@ -3,6 +3,7 @@
 import { can } from "@/lib/permissions";
 import Link from "next/link";
 import { useSession } from "@/components/session";
+import { usePageTitle } from "@/components/use-page-title";
 import { CATEGORY_STYLE, SettingsTopBar } from "@/components/settings/settings-chrome";
 import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS, sectionHref } from "@/components/settings/sections";
 import { TINTS } from "@/components/ui/tint";
@@ -11,6 +12,7 @@ import { Alert } from "@/components/ui/feedback";
 // Admin Settings: every settings page in cards by category; a page opens the settings window (/settings/[section]).
 export default function SettingsPage() {
   const admin = can(useSession().user, "settings");
+  usePageTitle("Admin Settings");
   if (!admin) return <Alert title="No access">You do not have access to Admin Settings.</Alert>;
 
   return (

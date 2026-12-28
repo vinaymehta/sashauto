@@ -8,11 +8,13 @@ import { ApiError } from "@/lib/api";
 import { validateEmail, validatePassword } from "@/lib/validation";
 import { EyeIcon, EyeOffIcon } from "@/components/icons";
 import { useSession } from "@/components/session";
+import { usePageTitle } from "@/components/use-page-title";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Alert, Spinner } from "@/components/ui/feedback";
 
 export default function LoginPage() {
+  usePageTitle("Sign in");
   const { user, loading, signIn } = useSession();
   const router = useRouter();
   const [email, setEmail] = useState("");

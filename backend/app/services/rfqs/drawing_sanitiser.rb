@@ -10,12 +10,15 @@ module Rfqs
   # (render mode 3) on top. That layer is used only to FIND things (pdftotext -bbox-layout gives each word's box):
   #
   # * the Deere part number, every place it appears (the SASH PN is drawn there, at the same size);
+  # * the Deere numbers of an assembly's child parts (balloons "E73747", "27x E76370", a note's "E91253 SCREW …"): each
+  #   gets its own SASH PN written in its place (Rfqs::SashNumbers.children);
   # * "John Deere", "Deere & Company", the "Essentials by John Deere" box, PERMA-LOC and the like;
   # * confidentiality / proprietary / copyright notices (their whole text block);
   # * Deere standard references (JDM H30, JDS-G113 …): removed here; the requirement note is added by a later step;
   # * dates (origination dates);
   # * the title block (found by its labels, bottom right): blanked entirely, as the SOP says, its people's names and
-  #   internal codes with it; and the revision table (its header REV + DATE / DESCRIPTION / BY …): names, dates and
+  #   internal codes with it (what the supplier needs from it, the part name, scale, units, tolerances and material, is
+  #   written back as notes; no edge of a blanked region runs through a line of text); and the revision table (its header REV + DATE / DESCRIPTION / BY …): names, dates and
   #   change numbers.
   #
   # The page is rendered at 300 dpi (200 dpi for sheets larger than about 18 in), those boxes' pixels are painted white
@@ -48,8 +51,22 @@ module Rfqs
     LARGE_SIDE = 1300 # points: sheets with a side larger than this render at LARGE_DPI (keeps the image a sane size)
     PAD = 2.5 # points of white around each blanked word, so no stroke edge of a letter survives
     NOTICE = /confidential|proprietary|copyright|rights\s+reserved|trade\s+secret|unpublished|©/i
-    # Unimil (Brazil) is a John Deere company: its name and logo come off too.
-    BRAND = /\A(?:john|deere|deere's|deere&|essentials|perma-?loc|unimil)[[:punct:]®]*\z/i
+    # Unimil (Brazil) is a John Deere company: its name and logo come off too. "MOLINE, ILLINOIS 61265" is Deere's
+    # address in the title block (the scan path had it; the text path left it on a test drawing, 25 Dec 2026).
+    BRAND = /\A(?:john|deere|deere's|deere&|essentials|perma-?loc|unimil|moline|illinois|61265)[[:punct:]®]*\z/i
+    # A Deere part number of a child part (SASH feedback 25 Dec 2026, point 9: balloons "E73747", "27x E76370", "57x
+    # H125892", a note "E91253 SCREW HEADS …"): 1–3 letters and 4–6 digits, Deere's JX before it or not; or a Deere
+    # standard hardware number (19M7865). A quantity glued to it ("27XE76370") is kept apart. JD codes are standards
+    # (#standard_boxes); dimensions, zone letters and threads (M10, 11±2, A1) have too few digits.
+    CHILD_PN = /\A(?:JX)?(?!JD)[A-Z]{1,3}\d{4,6}\z|\A\d{2}[A-Z]{1,2}\d{4,5}\z/
+    # Letters before 4+ digits that are no Deere part: standards bodies (ISO2768, EN10204, SAE1045), change numbers,
+    # months (OCT2026).
+    NOT_CHILD = /\A(?:ISO|DIN|EN|SAE|ASTM|ANSI|ASME|BS|JIS|GB|IS|NF|UNI|AS|AMS|MIL|NAS|MS|ECN|ECO|DCN|SPC|REV|UNS|HRC|HV|HB|
+                   JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)\d/x
+    # A word after a standards body is that body's standard ("ASTM D2000", drawing 60's JXMT3040), and one after GRADE /
+    # CLASS / TYPE a material grade ("GRADE SC8620", drawing 75's JXUC15037): not a part.
+    STANDARD_BODY = /\A(?:ISO|DIN|EN|SAE|ASTM|ANSI|ASME|BS|JIS|GB|IS|NF|UNI|AS|AMS|MIL|NAS|MS|AWS|AISI|UNS|SPEC|STD|
+                       GRADE|GR|CLASS|CL|TYPE|ALLOY)[[:punct:]]*\z/ix
     # Any word that starts with JD is a Deere code: JDM A4, JDS-G113, JD90, and longer ones such as "JDV2-HT4" (heat
     # treatment, RFQ 700285) that the old pattern let through into the material line.
     STANDARD = /\A[[:punct:]]*JD[A-Z0-9-]*[[:punct:]]*\z/ # also "(JDV" in "(JDV 21 INSPECTION)"
@@ -66,13 +83,16 @@ module Rfqs
     # same line and just below (the name/date value) is blanked with the label.
     PERSON_LABEL = /\A(?:originator|drawn|drafter|draftsman|checked|checker|approved|approver|designed|designer|dwg|eng|mfg|appr|released|release|desenhado|verificado|aprovado|nome)[[:punct:]]*\z/i
     PREVIEW_COLOURS = { part_number: "blue", brand: "red", notice: "red", standard: "orange", date: "magenta",
-                        title_block: "green", revision_table: "purple", sibling: "blue" }.freeze
+                        title_block: "green", revision_table: "purple", sibling: "blue", child_number: "cyan" }.freeze
 
     def self.call(...)
       new(...).call
     end
 
-    def initialize(pdf_data, deere_pn:, sash_pn:, revision: nil, preview: false, requirements: nil)
+    # `commodity_letter`: the part's letter, for its child parts' SASH PNs (Rfqs::SashNumbers.children; read from the SASH
+    # PN when not given). `part_name`: the RFQ line's description, written in the notes when the title block's own part
+    # name cannot be read (a scan).
+    def initialize(pdf_data, deere_pn:, sash_pn:, revision: nil, preview: false, requirements: nil, commodity_letter: nil, part_name: nil)
       raise Error, "No SASH PN for this part yet: give it one first." if sash_pn.blank?
 
       @pdf_data = pdf_data
@@ -80,6 +100,9 @@ module Rfqs
       @sash_pn = sash_pn.to_s.strip
       @revision = revision.to_s.strip.presence
       @preview = preview
+      @commodity_letter = commodity_letter.to_s.strip.upcase.presence
+      @part_name = part_name.to_s.squish.presence
+      @children = [] # child part numbers found: { number:, prefix:, word: Box (the lettering), blank: Box }
       # The requirement notes to add in place of the removed Deere standard references (SOP Part F): [{ ref:, text: }].
       # A blank text leaves a "to be added" skeleton line so the checker fills it before handover.
       @requirements = Array(requirements)
@@ -96,13 +119,14 @@ module Rfqs
         boxes = @scan ? [] : find_boxes
         png, dpi = render(source, dir)
         if @scan
-          boxes = scan_boxes(png, dpi)
+          boxes = scan_boxes(png, dpi, ocr_page(source, dir, dpi))
         else
           boxes = boxes.map { |b| clipped.include?(b) ? fit_to_ink(png, dpi, b, clipped[b]) : b }
           boxes += margin_strips(png, dpi)
         end
         grid = pixels(png, dpi)
-        boxes = boxes.map { |b| snap_to_rules(grid, b) } if grid
+        @children.each { |c| c[:ink] ||= grid && ink_extent(grid, c[:word]) } # measured before it is blanked
+        boxes = boxes.flat_map { |b| settle(b, grid ? snap_to_rules(grid, b) : b) }
         preview = outline(png, boxes, dpi, dir) if @preview
         lines = grid ? kept_lines(grid, boxes) : []
         lines += frame_lines(grid, @scan_frame) if grid && @scan_frame
@@ -122,7 +146,9 @@ module Rfqs
                  Box.new(kind: :title_block, x0: @width * 0.78, y0: @height * 0.86, x1: @width * 0.97, y1: @height * 0.98)
         end
         stamps = boxes.select { |b| b.kind == :part_number }
-        @stamps = stamps
+        @child_numbers = number_children(boxes)
+        @facts = @scan ? @scan_facts.to_h.merge(part_name: (@part_name if @scan_area)).compact : title_facts(boxes)
+        @stamps = stamps + @children.map { |c| c[:word] }
         pdf = build_pdf(png, stamps, inside_lines(area, lines, dpi / 72.0, stamps))
         Result.new(pdf: pdf, filename: filename, report: report(boxes), preview_png: preview)
       end
@@ -161,16 +187,30 @@ module Rfqs
     # A scanned drawing: its regions found by its lines and OCR (Rfqs::ScanSanitiser), and the few text-layer words (the
     # "John Deere Confidential … Printed … By <name>" banner) by the usual finders. A scan it cannot clean carries a
     # "Scanned drawing" warning, which Rfqs::SanitiseDrawing treats as blocking; its OCR check of the result stays the gate.
-    def scan_boxes(png, dpi)
-      scan = ScanSanitiser.new(png: png, dpi: dpi, width: @width, height: @height, deere_pn: @deere_pn).call
+    def scan_boxes(png, dpi, ocr = nil)
+      scan = ScanSanitiser.new(png: png, dpi: dpi, width: @width, height: @height, deere_pn: @deere_pn, ocr_png: ocr).call
       @warnings.concat(scan.warnings)
       @scan_area = scan.notes_area
       @scan_frame = scan.frame
+      @scan_facts = scan.facts
+      @children = scan.children
       core = @deere_pn.delete_prefix("JX")
       text_pn = @words.select { |w| normal(w.text).include?(@deere_pn) || (core.length >= 5 && normal(w.text).include?(core)) }
                       .map { |w| w.box.with(kind: :part_number).padded(PAD) }
       dates = @words.select { |w| w.text.match?(DATE) }.map { |w| w.box.with(kind: :date).padded(PAD) }
-      text_pn + brand_boxes + notice_boxes + standard_boxes + dates + scan.boxes
+      text_pn + brand_boxes + notice_boxes + standard_boxes + dates + scan.boxes + @children.map { |c| c[:blank] }
+    end
+
+    OCR_LIMIT = 30_000 # pixels: tesseract reads no larger image
+
+    # A large sheet is cleaned at LARGE_DPI, but OCR there missed balloons that Rfqs::SanitiseDrawing's check then read at
+    # 300 dpi (the JXAE49261 look-alike, 25 Dec 2026: "E80451", "4x E86509"): its words are read on a 300 dpi copy.
+    def ocr_page(source, dir, dpi)
+      return nil if dpi >= DPI || [ @width, @height ].max / 72.0 * DPI > OCR_LIMIT
+
+      base = File.join(dir, "ocr")
+      run("pdftoppm", "-f", "1", "-l", "1", "-r", DPI.to_s, "-gray", "-png", "-singlefile", source, base)
+      "#{base}.png"
     end
 
     def box_of(node, kind = nil)
@@ -181,14 +221,136 @@ module Rfqs
       boxes = []
       boxes.concat(part_number_boxes)
       boxes.concat(sibling_boxes)
+      boxes.concat(child_boxes)
       boxes.concat(brand_boxes)
       boxes.concat(notice_boxes)
       boxes.concat(standard_boxes)
       boxes.concat(@words.select { |w| w.text.match?(DATE) }.map { |w| w.box.with(kind: :date).padded(PAD) })
-      boxes.concat(person_boxes)
-      boxes.concat(title_blocks)
-      boxes.concat(revision_tables)
+      # The regions: their edges are kept off lines of text once they sit on the sheet's rules (#settle).
+      @people = person_boxes
+      @regions = (@people + title_blocks + revision_tables).to_set
+      boxes.concat(@regions.to_a)
       boxes
+    end
+
+    # A region's edge never runs through a line of text (SASH feedback 25 Dec 2026, point 7: a blank box cut a note in
+    # two, "NOTE: E91253 SCREW HEADS MU…"; a person's box cut the tops off the SCALE row under it). Done after the box is
+    # snapped onto the table's own border (#snap_to_rules), which already keeps it off the notes beside the block.
+    def settle(original, box)
+      return [ box ] unless @regions&.include?(original)
+
+      self.class.uncut(box, @text_lines ||= text_lines, leave_out: !@people.include?(original))
+    end
+
+    # The text lines of the page as boxes: pdftotext's lines, cut where two words are far apart (two cells side by side).
+    def text_lines
+      @words.group_by(&:line).values.flat_map do |ws|
+        ws.sort_by { |w| w.box.x0 }.chunk_while { |a, b| b.box.x0 - a.box.x1 < [ a.box.height, b.box.height ].max * 1.5 }
+          .map { |run| run.map(&:box).reduce(:union) }
+      end
+    end
+
+    CUT_SLACK = 1.0 # points: a line this close to a box's edge counts as cut by it; one this far past it as inside
+
+    # `box` with no edge through a text line (boxes in points), as one or more boxes: a line mostly inside it is blanked
+    # whole with it (a box of its own: growing the region's edge to it would blank everything along that edge, as the
+    # side strip of drawing 62 did over a dimension); a line mostly outside is left out whole, by moving the one edge
+    # that loses the least of the box, or, when that would uncover other text the box held (a person's name under its
+    # caption: drawing 59's ORIGINATOR), by cutting the line's own rectangle out of the box. `leave_out: false` (a
+    # person's box, inside the title block, where a line under it may be the name): every line it touches is blanked
+    # whole. Used by both paths (word boxes from the text layer, or OCR's).
+    def self.uncut(box, lines, leave_out: true)
+      boxes = [ box ]
+      whole = []
+      lines.each do |line|
+        boxes = boxes.flat_map do |b|
+          next [ b ] if line.x0 >= b.x0 - CUT_SLACK && line.x1 <= b.x1 + CUT_SLACK && line.y0 >= b.y0 - CUT_SLACK && line.y1 <= b.y1 + CUT_SLACK
+
+          # (a line's box is about its capitals' height: one only touching the edge still loses its letters' tops)
+          l = line.padded(CUT_SLACK)
+          shared = overlap(l, b)
+          next [ b ] unless shared.positive?
+
+          if !leave_out || shared >= l.width * l.height * 0.5
+            # (a stroke font draws a little past its text box: drawing 66's "NOZZLE" kept a sliver at 1.5 points)
+            whole << line.padded([ 1.5, line.height * 0.25 ].max).with(kind: b.kind)
+            next [ b ]
+          end
+          options = []
+          options << b.with(x0: l.x1 + 1.5) if l.x0 < b.x0 && l.x1 < b.x1
+          options << b.with(x1: l.x0 - 1.5) if l.x1 > b.x1 && l.x0 > b.x0
+          options << b.with(y0: l.y1 + 1.5) if l.y0 < b.y0 && l.y1 < b.y1
+          options << b.with(y1: l.y0 - 1.5) if l.y1 > b.y1 && l.y0 > b.y0
+          best = options.select { |o| o.width.positive? && o.height.positive? && lines.none? { |m| !m.equal?(line) && overlap(m, o) < overlap(m, b) - 0.01 } }
+                        .max_by { |o| o.width * o.height }
+          best ? [ best ] : carve(b, line.padded(1.5))
+        end
+      end
+      boxes + whole.uniq
+    end
+
+    # `box` without the rectangle `hole`: up to four boxes round it.
+    def self.carve(box, hole)
+      h = hole.with(x0: [ hole.x0, box.x0 ].max, y0: [ hole.y0, box.y0 ].max, x1: [ hole.x1, box.x1 ].min, y1: [ hole.y1, box.y1 ].min)
+      [ box.with(y1: h.y0), box.with(y0: h.y1), box.with(y0: h.y0, y1: h.y1, x1: h.x0), box.with(y0: h.y0, y1: h.y1, x0: h.x1) ]
+        .select { |b| b.width > 0.5 && b.height > 0.5 }
+    end
+
+    def self.overlap(a, b)
+      [ [ a.x1, b.x1 ].min - [ a.x0, b.x0 ].max, 0 ].max * [ [ a.y1, b.y1 ].min - [ a.y0, b.y0 ].max, 0 ].max
+    end
+
+    # "27x E76370" → ["27x", "E76370"] for a word that is (or ends in) a child part's Deere number; nil otherwise.
+    # `before`: the word in front of it on its line.
+    def self.child_number(text, before = nil)
+      return nil if before.to_s.strip.match?(STANDARD_BODY)
+
+      word = text.to_s.strip.gsub(/\A[[:punct:]]+|[[:punct:]]+\z/, "")
+      prefix = word[/\A\d{1,3}[xX](?=[A-Za-z])/]
+      core = (prefix ? word.delete_prefix(prefix) : word).upcase
+      core.match?(CHILD_PN) && !core.match?(NOT_CHILD) ? [ prefix, core ] : nil
+    end
+
+    # The child parts' Deere numbers in the text layer (not this part's own number, nor its mirror part's: those are
+    # #part_number_boxes and #sibling_boxes). Each is blanked and gets its SASH PN written in its place (#number_children).
+    # Its white box reaches no further to the sides than halfway to the next word (it sits inside a note's sentence).
+    def child_boxes
+      core = @deere_pn.delete_prefix("JX")
+      @words.filter_map do |w|
+        before = @words.select { |o| o.line == w.line && o.box.x1 <= w.box.x0 + 1 }.max_by { |o| o.box.x1 }
+        prefix, number = self.class.child_number(w.text, before&.text)
+        next unless number
+
+        bare = number.delete_prefix("JX")
+        next if bare.include?(core) || core.include?(bare) || sibling?(bare)
+
+        row = @words.select { |o| o.line == w.line && !o.equal?(w) }
+        gap = row.map { |o| o.box.x0 >= w.box.x1 ? o.box.x0 - w.box.x1 : w.box.x0 - o.box.x1 }.select { |g| g >= 0 }.min
+        side = gap ? (gap / 2.0 - 0.3).clamp(0.6, PAD) : PAD
+        box = w.box.with(kind: :child_number, x0: w.box.x0 - side, x1: w.box.x1 + side, y0: w.box.y0 - PAD, y1: w.box.y1 + PAD)
+        box = clear_of_neighbours(box, [ w ])
+        room = row.map { |o| o.box.x0 - w.box.x1 }.select { |g| g >= 0 }.min
+        @children << { number: number, prefix: prefix, word: w.box, blank: box, room: room }
+        box
+      end
+    end
+
+    # The SASH PN of each child part found (Rfqs::SashNumbers.children), and its stamp: none for one inside a region that
+    # is blanked whole (the revision table, the title block): it is not on the cleaned drawing at all.
+    def number_children(boxes)
+      return {} if @children.empty?
+
+      regions = boxes.select { |b| %i[title_block revision_table notice].include?(b.kind) }
+      @children.reject! { |c| regions.any? { |r| inside?(c[:word], r) } }
+      numbers = SashNumbers.children(@children.map { |c| c[:number] }, parent_pn: @deere_pn, parent_sash: @sash_pn, letter: @commodity_letter)
+      @children.each { |c| c[:sash] = numbers[c[:number]] }
+      # for the person who checks the drawing (not blocking): which child numbers were replaced, and by what
+      @warnings << "Child part numbers replaced by SASH PNs: #{numbers.map { |d, n| "#{d} → #{n}" }.join(', ')}." if numbers.any?
+      @children.to_h { |c| [ c[:number], c[:sash] ] }
+    end
+
+    def inside?(inner, outer)
+      inner.x0 >= outer.x0 - 1 && inner.y0 >= outer.y0 - 1 && inner.x1 <= outer.x1 + 1 && inner.y1 <= outer.y1 + 1
     end
 
     # The title block's MATERIAL cell (SOP Part F: keep the material spec): the words just under the label, written back as
@@ -211,6 +373,13 @@ module Rfqs
       bottom = [ below || Float::INFINITY, label.box.y1 + 40 ].min
       value = @words.select { |w| w.box.y0 > label.box.y0 && w.box.y0 < bottom && column.(w) }
                     .reject { |w| w.text.match?(TITLE_LABEL) && label_only_on_row?(w) } # another cell's caption
+      # A value on the caption's own row ("MATERIAL: STEEL") is the whole value: the rows under it are other cells (test
+      # drawing JXA75275 printed the APPROVED cell under it, "C. ENGINEER DATE 03-NOV-2026", as the material).
+      same_row = @words.select { |w| (w.box.y0 - label.box.y0).abs < 3 && w.box.x0 >= label.box.x1 - 1 && w.box.x0 < right }
+      value = same_row.sort_by { |w| w.box.x0 } if same_row.any?
+      # A person's name or a date is never printed: a line holding a person's caption or a date is another cell.
+      other_cell = @words.group_by(&:line).select { |_, ws| ws.any? { |w| w.text.match?(PERSON_LABEL) || w.text.match?(DATE) || w.text.match?(/\ADATE[[:punct:]]*\z/i) } }.keys.to_set
+      value = value.reject { |w| other_cell.include?(w.line) || w.text.match?(DATE) }
       kept = []
       value.each_with_index do |w, i|
         after_standard = i.positive? && value[i - 1].text.match?(STANDARD) && w.text.match?(STANDARD_CODE)
@@ -219,6 +388,65 @@ module Rfqs
         kept << w.text
       end
       kept.join(" ").squish.presence
+    end
+
+    RATIO = /\A(?:\d+(?:[.,]\d+)?:\d+(?:[.,]\d+)?|NTS|NONE|FULL)\z/i
+    UNITS = /\A(?:METRIC|MILLIMET(?:ER|RE)S?|INCH(?:ES)?|INCH-POUND)[[:punct:]]*\z/i
+    TOLERANCE = /TOLERANC|UNLESS\s+OTHERWISE|UNTOLERANCED|±/i
+
+    # SASH feedback 25 Dec 2026, point 7: what a supplier needs from the title block — the part name, the scale, the units,
+    # the general tolerances — is written back as notes when the title block was blanked (its Deere names, codes, people
+    # and dates are not). Only what was blanked is written (a cell left on the sheet is not repeated). { part_name:,
+    # scale:, units:, tolerances: [] }
+    def title_facts(boxes)
+      blanked = boxes.reject { |b| %i[part_number child_number].include?(b.kind) }
+      covered = ->(w) { blanked.any? { |b| inside?(w.box, b) } }
+      zone = @words.select { |w| w.box.x0 > @width * 0.45 && w.box.y0 > @height * 0.5 }
+      facts = {}
+      return facts if @report
+
+      lines = zone.group_by(&:line)
+      # the value beside its caption, else just under it
+      value_of = lambda do |label, pattern = nil|
+        right = lines[label.line].select { |w| w.box.x0 > label.box.x1 - 1 }.sort_by { |w| w.box.x0 }
+        right = zone.select { |w| w.box.y0 > label.box.y1 - 1 && w.box.y0 < label.box.y1 + 30 && (w.box.x0 - label.box.x0).between?(-3, 150) }
+                    .sort_by { |w| [ w.box.y0.round, w.box.x0 ] } if right.empty?
+        pattern ? right.find { |w| w.text.match?(pattern) }&.text : clean_words(right.take_while { |w| !(w.text.match?(TITLE_LABEL) && (caption?(w) || w.text.end_with?(":"))) })
+      end
+      scale = zone.find { |w| w.text.match?(/\ASCALE[[:punct:]]*\z/i) && caption?(w) && !view_label?(w) && covered.(w) }
+      facts[:scale] = scale && value_of.(scale, RATIO)
+      title = zone.find { |w| w.text.match?(/\ATITLE[[:punct:]]*\z/i) && caption?(w) && covered.(w) }
+      facts[:part_name] = (title && value_of.(title)).presence
+      facts[:part_name] ||= @part_name if blanked.any? { |b| b.kind == :title_block && b.x0 > @width * 0.5 && b.y1 >= @height * 0.95 }
+      units = zone.select { |w| w.text.match?(UNITS) && covered.(w) && (lines[w.line].size <= 4 || lines[w.line].any? { |o| o.text.match?(/\ADIMENSION/i) }) }
+      facts[:units] = units.map { |w| clean_words(lines[w.line]) }.uniq.join(", ").presence
+      facts[:tolerances] = lines.values.select { |ws| ws.map(&:text).join(" ").match?(TOLERANCE) && ws.all?(&covered) }
+                                .map { |ws| clean_words(ws) }.compact.uniq
+      facts.compact
+    end
+
+    # Words of a kept title-block value as text, with Deere's codes, names, dates and part numbers left out.
+    def clean_words(words)
+      kept = []
+      words.sort_by { |w| [ w.box.y0.round, w.box.x0 ] }.each_with_index do |w, i|
+        after_standard = i.positive? && words[i - 1].text.match?(STANDARD) && w.text.match?(STANDARD_CODE)
+        next if w.text.match?(STANDARD) || after_standard || w.text.match?(BRAND) || w.text.match?(DATE) || w.text.match?(PERSON_LABEL)
+        next if normal(w.text).include?(@deere_pn) || self.class.child_number(w.text)
+
+        kept << w.text
+      end
+      kept.join(" ").squish.sub(/\s+(?:PER|TO|SEE|IAW)[[:punct:]]*\z/i, "").presence
+    end
+
+    # The notes written for the title block's facts (#title_facts), before the material and the requirements.
+    def fact_entries
+      f = @facts.to_h
+      entries = []
+      entries << "PART NAME: #{f[:part_name].upcase}" if f[:part_name].present?
+      entries << "SCALE: #{f[:scale].upcase}" if f[:scale].present?
+      entries << (f[:units].to_s.match?(/\s/) ? f[:units].upcase : "UNITS: #{f[:units].upcase}") if f[:units].present?
+      entries.concat(Array(f[:tolerances]).map(&:upcase))
+      entries.map { |t| { heading: t, points: [] } }
     end
 
     # A label word that is the cell's own caption (alone on its pdftotext line), not a word inside a value.
@@ -263,16 +491,20 @@ module Rfqs
     # The Deere number of the mirror part drawn on the same sheet (N130194 R.H. beside N130195 L.H., RFQ 705250): same
     # letters and length, only the last two digits differ. It is blanked, not replaced: it is not this part.
     def sibling_boxes
-      core = @deere_pn.delete_prefix("JX")
-      return [] unless (m = core.match(/\A([A-Z]{1,3})(\d{4,})([A-Z]?)\z/))
-
-      head = "#{m[1]}#{m[2][0..-3]}"
       @words.filter_map do |w|
         text = normal(w.text)[/[A-Z]{1,3}\d{4,}[A-Z]?/]
-        next unless text && text != core && text.size == core.size && text.start_with?(head) && !text.include?(core)
+        next unless text && sibling?(text)
 
         w.box.with(kind: :sibling).padded(PAD)
       end
+    end
+
+    # The mirror part's number (see #sibling_boxes): same letters and length as this part's, only the last two digits differ.
+    def sibling?(text)
+      core = @deere_pn.delete_prefix("JX")
+      return false unless (m = core.match(/\A([A-Z]{1,3})(\d{4,})([A-Z]?)\z/))
+
+      text != core && text.size == core.size && text.start_with?("#{m[1]}#{m[2][0..-3]}") && !text.include?(core)
     end
 
     # A brand word: the word itself; a short line with one (a label such as "Essentials by John Deere" or "Deere &
@@ -944,6 +1176,8 @@ module Rfqs
       doc.image png, at: [ 0, @height ], width: @width, height: @height
       doc.fill_color "000000"
       part_number_boxes.each { |b| stamp(doc, b.padded(-PAD)) }
+      # each child part's SASH PN where its Deere number was, after the quantity glued to it ("27x"), if any
+      @children.each { |c| stamp_child(doc, c) if c[:sash] }
       requirement_notes(doc, notes_area)
       doc.render
     end
@@ -959,6 +1193,7 @@ module Rfqs
       if @material.present? && entries.none? { |e| e[:heading].start_with?("MATERIAL:") }
         entries.unshift({ heading: "MATERIAL: #{@material.upcase}", points: [] })
       end
+      entries = fact_entries + entries
       # Last check before anything is printed (SOP "Check every drawing": zero hits for DEERE, JOHN, JX, JD, the Deere PN,
       # CONFIDENTIAL …): a heading or point that would bring one back is left off, with a warning.
       dropped = 0
@@ -977,7 +1212,8 @@ module Rfqs
       edges = notes_edges(area)
       width = (edges[:right] || area.x1 - 4) - (edges[:left] || area.x0 + 4)
       place = notes_area(doc, area, entries)
-      size = notes_size_for(doc, place, entries, width: width)
+      # (a cleared area narrower than a word cannot take the notes at all: Prawn cannot lay a word out in it)
+      size = width >= 60 ? notes_size_for(doc, place, entries, width: width) : 0
       if size >= READABLE && notes_layout(doc, entries, width, size)[:height] <= place.height - 2
         notes_block(doc, place, entries, size: size, edges: edges, fill_top: area.y0 - 4)
       else
@@ -1203,7 +1439,14 @@ module Rfqs
       stamps.each do |s|
         next unless s.x1 > a.x0 && s.x0 < a.x1 && s.y1 > a.y0 && s.y0 < a.y1
 
-        a = a.with(y1: [ a.y1, s.y0 - 4 ].min) if s.y0 > (a.y0 + a.y1) / 2
+        # Above it, else below or beside it (a low title block row with the SASH PN in its upper half, the JXAE49261
+        # look-alike, had the notes reference written over the SASH PN): the first that leaves room for a line of notes.
+        above = a.with(y1: [ a.y1, s.y0 - 4 ].min)
+        if s.y0 > (a.y0 + a.y1) / 2
+          a = above
+        else
+          a = [ above, a.with(y0: [ a.y0, s.y1 + 4 ].max), a.with(x0: [ a.x0, s.x1 + 6 ].max) ].find { |c| c.height >= 16 && c.width >= 60 } || a
+        end
       end
       a
     end
@@ -1214,20 +1457,53 @@ module Rfqs
         (@deere_pn.present? && normal(text).include?(@deere_pn))
     end
 
-    # The SASH PN at the Deere PN's place and size: horizontal, or reading bottom to top for a vertical one.
-    def stamp(doc, box)
+    # The SASH PN at the Deere PN's place and size: horizontal, or reading bottom to top for a vertical one. A child
+    # part's number (`text`, in a balloon or a note's sentence) may only run a little past the old number's width, so it
+    # does not write over the next word.
+    def stamp(doc, box, text = @sash_pn, stretch: 1.3)
       length = box.vertical? ? box.height : box.width
       size = [ (box.vertical? ? box.width : box.height) * 0.82, 4 ].max
       doc.font("Helvetica")
-      width = doc.width_of(@sash_pn, size: size)
-      size *= (length * 1.3) / width if width > length * 1.3
+      width = doc.width_of(text, size: size)
+      size *= (length * stretch) / width if width > length * stretch
       bottom = @height - box.y1
       if box.vertical?
         origin = [ box.x1 - size * 0.2, bottom ]
-        doc.rotate(90, origin: origin) { doc.draw_text(@sash_pn, at: origin, size: size) }
+        doc.rotate(90, origin: origin) { doc.draw_text(text, at: origin, size: size) }
       else
-        doc.draw_text(@sash_pn, at: [ box.x0, bottom + size * 0.2 ], size: size)
+        doc.draw_text(text, at: [ box.x0, bottom + size * 0.2 ], size: size)
       end
+    end
+
+    # A child part's SASH PN (with its quantity, "27x") where its Deere number was, its capitals as tall as the Deere
+    # number's lettering (`ink`, measured on the page) and on the same baseline; narrower when it would run into the next
+    # word (`room`: the gap to it).
+    def stamp_child(doc, child)
+      text = "#{child[:prefix]}#{child[:sash]}"
+      word = child[:word]
+      ink = child[:ink]
+      return stamp(doc, word, text) if word.vertical? || !ink || ink.height < 2
+
+      doc.font("Helvetica")
+      size = ink.height / 0.718 # Helvetica's capitals and digits are 0.718 of its size
+      room = [ word.width + [ (child[:room] || Float::INFINITY) - size * 0.3, 0 ].max, word.width * 1.3 ].min
+      width = doc.width_of(text, size: size)
+      size *= room / width if width > room
+      doc.draw_text(text, at: [ ink.x0, @height - ink.y1 ], size: size)
+    end
+
+    # The box of the ink inside `box` (points), from the page's pixels; nil when there is none.
+    def ink_extent(grid, box)
+      w, h, raw, scale = grid.values_at(:w, :h, :raw, :scale)
+      x0 = (box.x0 * scale).floor.clamp(0, w - 1)
+      x1 = (box.x1 * scale).ceil.clamp(0, w - 1)
+      y0 = (box.y0 * scale).floor.clamp(0, h - 1)
+      y1 = (box.y1 * scale).ceil.clamp(0, h - 1)
+      rows = (y0..y1).select { |y| (x0..x1).any? { |x| raw.getbyte(y * w + x) < INK_LEVEL } }
+      return nil if rows.empty?
+
+      cols = (x0..x1).select { |x| rows.any? { |y| raw.getbyte(y * w + x) < INK_LEVEL } }
+      Box.new(kind: nil, x0: cols.first / scale, y0: rows.first / scale, x1: cols.last / scale, y1: (rows.last + 1) / scale)
     end
 
     # "<SASH PN>_<revision>.pdf" (SOP Section 4: nothing in the sanitised folder carries a Deere part number).
@@ -1238,7 +1514,8 @@ module Rfqs
 
     def report(boxes)
       { boxes: boxes.map(&:kind).tally, title_block: boxes.any? { |b| b.kind == :title_block },
-        revision_table: boxes.any? { |b| b.kind == :revision_table }, page_size: [ @width, @height ], warnings: @warnings }
+        revision_table: boxes.any? { |b| b.kind == :revision_table }, page_size: [ @width, @height ], warnings: @warnings,
+        child_numbers: @child_numbers.to_h }
     end
 
     def normal(text)

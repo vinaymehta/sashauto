@@ -38,9 +38,9 @@ module AppConfig
     required("REDIS_URL", "redis://localhost:6379/0")
   end
 
-  # Sender of every email: an address on the domain verified in Resend.
+  # Sender of every email: an address on the domain verified in Resend. Admin Settings → Email first, else .env.
   def mail_from
-    required("RESEND_FROM", "order-tracker@localhost")
+    setting("RESEND_FROM").presence || required("RESEND_FROM", "order-tracker@localhost")
   end
 
   # Comma-separated. When blank, notifications go to every active Admin user.
@@ -241,14 +241,16 @@ module AppConfig
     Integer(env("MAX_UPLOAD_BYTES", 20.megabytes))
   end
 
-  # Emails are sent only through the Resend API. Production requires RESEND_API_KEY; in development
-  # without a key, emails are written to tmp/mails instead.
+  # Emails are sent only through the Resend API. The key saved in Admin Settings → Email comes first, else .env
+  # (config/initializers/resend.rb sets it before every email, so a new key needs no restart). Production needs one of
+  # the two; in development without a key, emails are written to tmp/mails instead.
   def resend_api_key
-    required("RESEND_API_KEY", nil)
+    setting("RESEND_API_KEY").presence || required("RESEND_API_KEY", nil)
   end
 
-  # :resend when a Resend API key is configured, otherwise nil (development only: file delivery).
+  # :resend when .env has a Resend API key, otherwise nil (development only: file delivery). Read when the app starts
+  # (config/environments/development.rb, before the settings table can be read), so it looks at .env only.
   def mail_delivery_method
-    resend_api_key ? :resend : nil
+    env("RESEND_API_KEY") ? :resend : nil
   end
 end

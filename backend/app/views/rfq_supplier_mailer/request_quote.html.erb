@@ -9,6 +9,10 @@
         <th style="padding:8px 10px;font-weight:600;">Category</th>
         <th style="padding:8px 10px;font-weight:600;text-align:right;">Annual quantity</th>
         <th style="padding:8px 10px;font-weight:600;">Drawings attached</th>
+        <%# Left blank for the supplier's reply (lead time split into production and sample, client feedback 25 Dec 2026). %>
+        <% RfqSupplierMailer::REPLY_COLUMNS.each do |column| %>
+          <th style="padding:8px 10px;font-weight:600;background:#fffbeb;"><%= column %></th>
+        <% end %>
       </tr>
     </thead>
     <tbody>
@@ -18,6 +22,9 @@
           <td style="padding:8px 10px;color:#171717;"><%= send.category || "—" %></td>
           <td style="padding:8px 10px;color:#171717;text-align:right;white-space:nowrap;"><%= send.eau ? format_qty(send.eau) : "—" %></td>
           <td style="padding:8px 10px;color:#171717;"><%= send.file_names.join(", ").presence || "None attached" %></td>
+          <% RfqSupplierMailer::REPLY_COLUMNS.size.times do %>
+            <td style="padding:8px 10px;background:#fffbeb;border-left:1px solid #fef3c7;">&nbsp;</td>
+          <% end %>
         </tr>
       <% end %>
     </tbody>

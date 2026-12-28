@@ -8,6 +8,7 @@ import { AlertIcon, BoxIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, Chevro
   SearchIcon, TableIcon, TruckIcon, UploadIcon } from "@/components/icons";
 import { TINTS, type Tint } from "@/components/ui/tint";
 import { useApi } from "@/components/use-api";
+import { usePageTitle } from "@/components/use-page-title";
 import { Button } from "@/components/ui/button";
 import { Alert, EmptyState } from "@/components/ui/feedback";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,6 +18,7 @@ import type { HelpResponse, HelpSection, HelpStep, HelpTopic } from "@/lib/types
 // its steps, the messages the app can show, a PDF of the same text and a short video.
 // ?topic=<key> opens a topic (the "?" links on other pages).
 export default function HelpPage() {
+  usePageTitle("Help");
   return (
     <Suspense fallback={<HelpSkeleton />}>
       <Help />

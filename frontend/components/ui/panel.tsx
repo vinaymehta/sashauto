@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { PageTitle } from "@/components/use-page-title";
 
 export function Panel({ title, description, actions, children, flush = false }: {
   title?: string; description?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean;
@@ -19,9 +20,11 @@ export function Panel({ title, description, actions, children, flush = false }: 
   );
 }
 
+// A page's heading; its title is also the browser tab's ("Working sheet · RFQ 724887 · SASH").
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+      <PageTitle title={title} />
       <div className="min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">{title}</h1>
         {description && <p className="mt-1 text-base text-ink-muted">{description}</p>}

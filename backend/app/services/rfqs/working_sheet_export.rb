@@ -1,12 +1,12 @@
 require "zip"
 
 module Rfqs
-  # "RFQ <number> Working Sheet.xlsx" (SOP Part D): one row per part with exactly the SOP's columns — Deere PN, SASH PN,
+  # "RFQ <number> Working Sheet.xlsx" (SOP Part D): one row per part with the SOP's columns — Deere PN, SASH PN,
   # Description, Image (the Deere shop photo, in the cell), Deere Shop Link (a link), EAU, Value (EAU × online price), MOQ,
-  # Price, Tooling Cost (blank unless SASH filled them in). When the price did not come from shop.deere.com, Value has a
-  # cell comment saying where it came from; a price in another currency keeps its currency (shown in the cell). Under the
-  # parts: the RFQ's total Value (one row per currency, USD never added to another currency) and when the online prices
-  # were last looked up on the Deere shop.
+  # Price, Tooling Cost (blank unless SASH filled them in) — then the columns added since (HEADERS). When the price did
+  # not come from shop.deere.com, Value has a cell comment saying where it came from; a price in another currency keeps
+  # its currency (shown in the cell). Under the parts: the RFQ's total Value (one row per currency, USD never added to
+  # another currency) and when the online prices were last looked up on the Deere shop.
   #
   # Internal only: the one file where the Deere PN and the SASH PN sit side by side (never for a supplier).
   #
@@ -15,10 +15,14 @@ module Rfqs
   #
   #   Rfqs::WorkingSheetExport.call(rfq)   # => binary String
   class WorkingSheetExport
-    # The last four: our last quote of the exact same Deere PN on another RFQ (point 12, Rfqs::LastQuotes).
+    # After the SOP's columns: the supplier's price and our current invoice rate with where it came from (client feedback
+    # 25 Dec 2026, points 2a and 5), our last quote of the exact same Deere PN on another RFQ (point 12,
+    # Rfqs::LastQuotes), then the weight with its source (the source a link to the page; point 1) and the comment (2e).
     HEADERS = [ "Deere PN", "SASH PN", "Description", "Image", "Deere Shop Link", "EAU", "Value", "MOQ", "Price", "Tooling Cost",
-                "Last Quoted Price", "Last Quoted Date", "Last Quoted RFQ", "Last Quoted Supplier" ].freeze
-    WIDTHS = [ 16, 16, 34, 12, 30, 10, 14, 10, 12, 14, 16, 14, 14, 24 ].freeze
+                "Supplier Price", "Our Invoice Rate", "Invoice Rate From",
+                "Last Quoted Price", "Last Quoted Date", "Last Quoted RFQ", "Last Quoted Supplier",
+                "Weight", "Weight Unit", "Weight Source", "Comments" ].freeze
+    WIDTHS = [ 16, 16, 34, 12, 30, 10, 14, 10, 12, 14, 14, 14, 30, 16, 14, 14, 24, 10, 8, 22, 40 ].freeze
     IMAGE_PX = 60
     EMU_PER_PX = 9525
     ROW_HEIGHT_PT = 50
@@ -29,10 +33,11 @@ module Rfqs
 
     def initialize(rfq)
       @rfq = rfq
-      @lines = rfq.lines.listed.includes(shop_image_attachment: :blob).order(:quote_number).to_a
+      @lines = rfq.lines.listed.includes(:price_entered_by, shop_image_attachment: :blob).order(:quote_number).to_a
       @sash_prices = Rfqs::SashPrice.call(@lines.map(&:part_number), entity: rfq.entity) # Price not typed in: invoices / Products
+      @invoice_rates = Rfqs::SashPrice.invoice_rates(@lines.map(&:part_number), entity: rfq.entity)
       @last_quotes = Rfqs::LastQuotes.call(@lines)
-      @currencies = (@lines.filter_map(&:price_currency) + @last_quotes.values.pluck(:currency) - [ "USD" ]).uniq
+      @currencies = (@lines.filter_map(&:price_currency) + @lines.filter_map(&:supplier_price_currency) + @last_quotes.values.pluck(:currency) - [ "USD" ]).uniq
     end
 
     def call
@@ -77,14 +82,15 @@ module Rfqs
         @images << { row: r - 1, col: 3, data: image } if image
         @links << { ref: "E#{r}", url: line.shop_url } if line.shop_url.present?
         value_style = line.price_currency.present? && line.price_currency != "USD" ? 6 + @currencies.index(line.price_currency) : 3
-        @comments << { ref: "G#{r}", row: r - 1, col: 6, text: price_note(line) } if line.online_price && line.price_source != "deere_shop"
+        @comments << { ref: "G#{r}", row: r - 1, col: 6, text: price_note(line) } if line.online_price && (line.price_source != "deere_shop" || line.price_entered_by_id)
         fallback = line.sash_price ? nil : @sash_prices[line.part_number]
         @comments << { ref: "I#{r}", row: r - 1, col: 8, text: fallback_note(fallback) } if fallback
         cells = [
           text_cell(line.part_number, 2), text_cell(line.sash_pn, 2), text_cell(line.description, 2), text_cell(nil, 2),
           text_cell(line.shop_url, 4), number_cell(line.eau, 5), number_cell(line.value, value_style),
           number_cell(line.sash_moq, 5), number_cell(line.sash_price || @sash_prices.dig(line.part_number, :price), 3), number_cell(line.sash_tooling_cost, 3),
-          *last_quote_cells(@last_quotes[line.id])
+          number_cell(line.supplier_price, currency_style(line.supplier_price_currency)), *invoice_rate_cells(@invoice_rates[line.part_number]),
+          *last_quote_cells(@last_quotes[line.id]), *weight_cells(line, r), text_cell(line.internal_comment, 2)
         ]
         rows << row_xml(r, cells, height: image ? ROW_HEIGHT_PT : nil)
       end
@@ -129,6 +135,25 @@ module Rfqs
         text_cell(quote[:vendor_name], 2) ]
     end
 
+    # Our latest invoice rate of the part and where it came from: "John Deere (DTP), invoice EX/26-27/012 of 12 Dec 2026".
+    def invoice_rate_cells(rate)
+      return Array.new(2) { text_cell(nil, 2) } unless rate
+
+      from = [ rate[:customer], "invoice #{rate[:invoice]}#{" of #{rate[:invoice_date].strftime('%-d %b %Y')}" if rate[:invoice_date]}" ].compact.join(", ")
+      [ number_cell(rate[:price], 3), text_cell(from, 2) ]
+    end
+
+    # Weight, its unit and its source (a link to the page it was read from, when there is one).
+    def weight_cells(line, row)
+      @links << { ref: "#{column(HEADERS.index('Weight Source'))}#{row}", url: line.weight_url } if line.weight && line.weight_url.present?
+      [ number_cell(line.weight, 0), text_cell(line.weight && line.weight_unit, 2), text_cell(line.weight && line.weight_source, line.weight_url.present? ? 4 : 2) ]
+    end
+
+    # A price's number style: USD with 2 decimals, another currency with its code (blank currency: USD).
+    def currency_style(currency)
+      currency.present? && currency != "USD" ? 6 + @currencies.index(currency) : 3
+    end
+
     # A Price not typed in (Rfqs::SashPrice): where it came from, so nobody takes it for a quoted price.
     def fallback_note(found)
       from = if found[:source] == "invoice"
@@ -149,7 +174,9 @@ module Rfqs
     def price_note(line)
       source = RfqLine::PRICE_SOURCES[line.price_source] || "entered by hand (source not given)"
       price = "#{line.online_price.to_s('F')} #{line.price_currency.presence || 'USD'}"
-      [ "Online price #{price} from #{source}.", line.price_note.presence ].compact.join(" ")
+      # A price a person typed says so (client feedback 25 Dec 2026, point 4), so nobody takes it for one the portal fetched.
+      typed = line.price_entered_by_id && "Typed in by #{line.price_entered_by&.name || 'a user'}#{line.price_entered_at&.in_time_zone&.strftime(' on %-d %b %Y %H:%M IST')}."
+      [ "Online price #{price} from #{source}.", line.price_note.presence, typed ].compact.join(" ")
     end
 
     def row_xml(number, cells, height: nil)

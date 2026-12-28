@@ -22,7 +22,8 @@ module Rfqs
     # The Type filter, in this order.
     TYPES = {
       "sash_pn" => "SASH PN", "commodity" => "Commodity letter", "online_price" => "Online price",
-      "sash_values" => "MOQ / Price / Tooling cost", "quoted_supplier" => "Quoted supplier", "decision" => "Quote / NQ",
+      "sash_values" => "MOQ / Price / Tooling cost", "supplier_price" => "Supplier price", "weight" => "Weight",
+      "internal_comment" => "Comment", "quoted_supplier" => "Quoted supplier", "decision" => "Quote / NQ",
       "supplier" => "Sent to supplier", "drawing" => "Drawings", "comment" => "No-drawing comment",
       "part" => "Parts added / removed", "part_fields" => "Part details (JDSN)", "due_date" => "Due date", "rfq" => "RFQ",
       "read" => "Read from JDSN / lookups", "download" => "Supplier pack"
@@ -142,7 +143,8 @@ module Rfqs
       end
     end
 
-    # A working sheet edit: one line per kind of change (SASH PN, letter, online price, supplier, MOQ / Price / Tooling).
+    # A working sheet edit: one line per kind of change (SASH PN, letter, online price, supplier, MOQ / Price / Tooling,
+    # weight, supplier price, comment).
     # Rows saved before 24 Dec 2026 hold the old and new values of the SASH PN and MOQ / Price / Tooling only.
     def line_updated(m)
       changes = Array(m["changes"])
@@ -166,6 +168,25 @@ module Rfqs
 
         pair = m[field]
         out << [ "sash_values", p, pair.is_a?(Array) ? "#{label}: #{number(pair[0])} → #{number(pair[1])}" : "#{label} changed" ]
+      end
+      out.concat(feedback_changes(m, changes, p))
+    end
+
+    # The 25 Dec 2026 columns: the weight with its source, the supplier's price and the internal comment, before → after
+    # (the controller logs them as text: "1.2 kg (shop.deere.com)", "12.5 USD").
+    def feedback_changes(m, changes, p)
+      out = []
+      if changes.intersect?(%w[weight weight_unit weight_source weight_url])
+        was, now = m["weight"]
+        out << [ "weight", p, now.nil? ? "Weight removed (was #{was || 'none'})" : "Weight: #{was || 'none'} → #{now}" ]
+      end
+      if changes.intersect?(%w[supplier_price supplier_price_currency])
+        was, now = m["supplier_price"]
+        out << [ "supplier_price", p, now.nil? ? "Supplier price removed (was #{was || 'none'})" : "Supplier price: #{was || 'none'} → #{now}" ]
+      end
+      if changes.include?("internal_comment")
+        was, now = m["internal_comment"]
+        out << [ "internal_comment", p, now.nil? ? "Comment removed (was “#{was}”)" : "Comment: “#{now}”#{" (was “#{was}”)" if was}" ]
       end
       out
     end

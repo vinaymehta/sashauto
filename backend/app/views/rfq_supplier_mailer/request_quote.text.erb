@@ -4,5 +4,6 @@ Request for quotation
 <%= @intro %>
 <% @sends.each do |send| %>
 <%= send.sash_pn %> · <%= send.category || "—" %> · annual quantity <%= send.eau ? format_qty(send.eau) : "—" %> · drawings: <%= send.file_names.join(", ").presence || "none attached" %>
+  Your quote: <%= RfqSupplierMailer::REPLY_COLUMNS.map { |column| "#{column}: …" }.join(" · ") %>
 <% end %>
 <%= @closing %>

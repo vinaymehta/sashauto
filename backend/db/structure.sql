@@ -2188,6 +2188,19 @@ CREATE TABLE public.rfq_lines (
     sash_entered_at timestamp(6) without time zone,
     quoted_vendor_id bigint,
     sash_pn_copied boolean DEFAULT false NOT NULL,
+    weight numeric(12,4),
+    weight_unit character varying(3),
+    weight_source character varying,
+    weight_url character varying,
+    weight_entered_by_id bigint,
+    weight_at timestamp(6) without time zone,
+    supplier_price numeric(15,4),
+    supplier_price_currency character varying(3),
+    supplier_price_by_id bigint,
+    supplier_price_at timestamp(6) without time zone,
+    internal_comment text,
+    internal_comment_by_id bigint,
+    internal_comment_at timestamp(6) without time zone,
     CONSTRAINT rfq_lines_comment_status_valid CHECK (((comment_status IS NULL) OR ((comment_status)::text = ANY ((ARRAY['queued'::character varying, 'posted'::character varying, 'failed'::character varying])::text[])))),
     CONSTRAINT rfq_lines_decision_valid CHECK (((decision IS NULL) OR ((decision)::text = ANY ((ARRAY['quote'::character varying, 'nq'::character varying])::text[])))),
     CONSTRAINT rfq_lines_drawing_status_valid CHECK (((drawing_status)::text = ANY ((ARRAY['unknown'::character varying, 'found'::character varying, 'none'::character varying])::text[]))),
@@ -2277,7 +2290,8 @@ CREATE TABLE public.rfq_supplier_sends (
     intro text,
     closing text,
     removed_files jsonb DEFAULT '[]'::jsonb NOT NULL,
-    reply_to character varying
+    reply_to character varying,
+    company_intro boolean DEFAULT false NOT NULL
 );
 
 
@@ -4036,6 +4050,13 @@ CREATE INDEX index_rfq_lines_on_decision_by_id ON public.rfq_lines USING btree (
 
 
 --
+-- Name: index_rfq_lines_on_internal_comment_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_internal_comment_by_id ON public.rfq_lines USING btree (internal_comment_by_id);
+
+
+--
 -- Name: index_rfq_lines_on_price_entered_by_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4075,6 +4096,20 @@ CREATE INDEX index_rfq_lines_on_sash_entered_by_id ON public.rfq_lines USING btr
 --
 
 CREATE INDEX index_rfq_lines_on_sash_pn ON public.rfq_lines USING btree (sash_pn);
+
+
+--
+-- Name: index_rfq_lines_on_supplier_price_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_supplier_price_by_id ON public.rfq_lines USING btree (supplier_price_by_id);
+
+
+--
+-- Name: index_rfq_lines_on_weight_entered_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_rfq_lines_on_weight_entered_by_id ON public.rfq_lines USING btree (weight_entered_by_id);
 
 
 --
@@ -4604,6 +4639,14 @@ ALTER TABLE ONLY public.product_conflicts
 
 
 --
+-- Name: rfq_lines fk_rails_22337f44f1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT fk_rails_22337f44f1 FOREIGN KEY (weight_entered_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: vendor_order_placements fk_rails_23e3d928f2; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4860,6 +4903,14 @@ ALTER TABLE ONLY public.quantity_changes
 
 
 --
+-- Name: rfq_lines fk_rails_73b26ff66e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT fk_rails_73b26ff66e FOREIGN KEY (supplier_price_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: vendor_order_receipts fk_rails_7575b9c029; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4881,6 +4932,14 @@ ALTER TABLE ONLY public.rfq_lines
 
 ALTER TABLE ONLY public.order_deliveries
     ADD CONSTRAINT fk_rails_7a7f674dbb FOREIGN KEY (order_row_id) REFERENCES public.order_rows(id);
+
+
+--
+-- Name: rfq_lines fk_rails_7c7d0ca4c2; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.rfq_lines
+    ADD CONSTRAINT fk_rails_7c7d0ca4c2 FOREIGN KEY (internal_comment_by_id) REFERENCES public.users(id);
 
 
 --
@@ -5258,6 +5317,8 @@ ALTER TABLE ONLY public.address_changes
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261228000004'),
+('20261228000002'),
 ('20261228000001'),
 ('20261224000007'),
 ('20261224000004'),

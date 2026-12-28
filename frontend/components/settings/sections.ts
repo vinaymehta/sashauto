@@ -23,6 +23,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: "Export council registration, export period and signatory printed on the letter." },
   { slug: "notifications", title: "Alerts and Slack", category: "Notifications", group: "Notifications",
     description: "Who gets the alert emails, the default Ship To and the Slack webhook." },
+  { slug: "email", title: "Email", category: "Notifications", group: "Email",
+    description: "Sender address and Resend API key for every email the app sends. Blank: the values in .env." },
   { slug: "ai-assistant", title: "AI assistant", category: "AI", group: "AI assistant",
     description: "Which AI company and model answer Ask AI questions, and its API key. Change it any time; no restart needed." },
   // { slug: "deere-portal", title: "Deere portal", category: "Integrations", group: "Deere portal",

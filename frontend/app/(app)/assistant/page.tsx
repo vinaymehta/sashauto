@@ -13,6 +13,7 @@ import {
 } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import { useApi } from "@/components/use-api";
+import { usePageTitle } from "@/components/use-page-title";
 import { Button } from "@/components/ui/button";
 import { Alert, Spinner } from "@/components/ui/feedback";
 import { Sheet } from "@/components/ui/sheet";
@@ -44,6 +45,7 @@ const istDay = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-dig
 // centred conversation column, and the question box at the bottom (in the middle of the page for a new chat). Answers
 // come from the app's data by read-only queries, shown under each answer (Analysed, Data) so every figure can be checked.
 export default function AssistantPage() {
+  usePageTitle("Ask AI");
   return (
     <Suspense fallback={<div className="flex justify-center py-16"><Spinner /></div>}>
       <AssistantChat />

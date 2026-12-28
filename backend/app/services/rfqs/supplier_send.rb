@@ -16,9 +16,14 @@ module Rfqs
   # (.text_problems: no Deere number, quote number, RFQ number or name; .cc_problems), and kept on the sends. A part
   # whose drawings were all removed may still go: the email then says "None attached" for it (the review window says so).
   #
+  # Sender and contents (point 8, 25 Dec 2026): a pick may also carry `eau` ({ line id => the EAU to send }, a positive
+  # number; blank or the part's own EAU: the part's EAU), kept on the send (RfqSupplierSend#eau) and shown in the email.
+  # A supplier never sent to before (no RfqSupplierSend) gets the SASH company introduction in its email's default text
+  # (`first_mail`, kept on the sends as `company_intro`); a known supplier gets the short text.
+  #
   #   send = Rfqs::SupplierSend.new(rfq, [{ vendor_id: 3, line_ids: [11, 12], cc: ["a@b.com"] }], user: current_user)
-  #   send.batches    # => [{ vendor:, recipients:, cc:, subject:, intro:, closing:, defaults:,
-  #                   #       parts: [{ line:, category:, files: [[drawing, name], …], removed: […], all_files: […] }] }]
+  #   send.batches    # => [{ vendor:, recipients:, cc:, subject:, intro:, closing:, defaults:, first_mail:,
+  #                   #       parts: [{ line:, category:, eau:, eau_edited:, eau_error:, files: [[drawing, name], …], removed: […], all_files: […] }] }]
   #   send.problems   # => [] or ["…"]
   #   send.previews   # => [{ batch:, message: }]: each email as it would go (rendered, never delivered)
   #   send.call       # => the RfqSupplierSend records made (the emails queued); Blocked when #problems
@@ -36,6 +41,8 @@ module Rfqs
     MAX_CC = 10
     MAX_SUBJECT = 200
     MAX_TEXT = 4000
+    # The largest EAU a send can hold (rfq_supplier_sends.eau is numeric(15,3)).
+    MAX_EAU = 10**12
     # Words an email to a supplier never holds.
     FORBIDDEN_WORDS = /DEERE|JOHN\s*DEERE|JDSN/i
     # In text a user typed: also "JD" on its own, and a number with Deere's JX prefix (e.g. JXRE545573).
@@ -151,6 +158,8 @@ module Rfqs
         vendors = Vendor.where(id: @picks.keys).index_by(&:id)
         names = RfqCommodity.pluck(:letter, :name).to_h
         company = RfqSupplierMailer.company_of(@rfq)
+        # Suppliers sent an RFQ email before: theirs leaves out the company introduction.
+        known = RfqSupplierSend.where(vendor_id: @picks.keys).distinct.pluck(:vendor_id).to_set
         @picks.filter_map do |vendor_id, ids|
           vendor = vendors[vendor_id]
           next unless vendor
@@ -159,12 +168,15 @@ module Rfqs
           parts = ids.filter_map { |id| lines[id] }.sort_by(&:quote_number).map do |line|
             all = files_by_line[line.id] || []
             removed, kept = all.partition { |drawing, _name| change[:removed]&.include?(drawing.id) }
-            { line: line, category: self.class.category(line, names), files: kept, removed: removed, all_files: all }
+            { line: line, category: self.class.category(line, names), files: kept, removed: removed, all_files: all,
+              **eau_of(line, change.dig(:eau, line.id)) }
           end
           next if parts.empty?
 
+          first_mail = !known.include?(vendor.id)
           defaults = { subject: RfqSupplierMailer.default_subject(company, parts.size, Date.current),
-                       intro: RfqSupplierMailer.default_intro(vendor), closing: RfqSupplierMailer.default_closing(@user, company),
+                       intro: RfqSupplierMailer.default_intro(vendor, company, first: first_mail),
+                       closing: RfqSupplierMailer.default_closing(@user, company),
                        to: vendor.email_list, reply_to: @user&.email.to_s }
           # A text left as it was (or emptied) is not a change: the email's default is used.
           own = %i[subject intro closing].to_h { |key| [ key, (change[key] if change[key].present? && change[key] != defaults[key]) ] }
@@ -172,7 +184,7 @@ module Rfqs
           to = change[:to] if change[:to] && change[:to].map(&:downcase).sort != defaults[:to].map(&:downcase).sort
           reply_to = change[:reply_to] if change[:reply_to].present? && change[:reply_to].casecmp?(defaults[:reply_to]) == false
           { vendor: vendor, recipients: to || vendor.email_list, to_edited: !to.nil?, reply_to: reply_to, cc: change[:cc] || [], parts: parts,
-            defaults: defaults, **own }
+            defaults: defaults, first_mail: first_mail, **own }
         end
       end
     end
@@ -195,6 +207,12 @@ module Rfqs
           %i[intro closing].each { |key| list << "#{label}: the text is longer than #{MAX_TEXT} characters." if batch[key].to_s.length > MAX_TEXT }
           list.concat(self.class.text_problems(@rfq, label, subject: batch[:subject], "text above the parts": batch[:intro], "text below the parts": batch[:closing]))
           list.concat(self.class.cc_problems(label, batch[:cc]))
+          batch[:parts].each do |part|
+            next unless part[:eau_error]
+
+            list << "#{label}: the EAU of #{part[:line].sash_pn.presence || "quote #{part[:line].quote_number}"} " \
+                    "(\"#{part[:eau_error]}\") must be a positive number below #{MAX_EAU.to_fs(:delimited)}."
+          end
           # A copy to another supplier would show it this supplier's request (and prices asked): not in To or CC, nor as
           # the Reply-to (its replies would reach that supplier).
           { "CC" => batch[:cc], "To" => batch[:recipients], "Reply-to" => [ batch[:reply_to] ].compact }.each do |what, addresses|
@@ -257,7 +275,7 @@ module Rfqs
         line = part[:line]
         RfqSupplierSend.new(
           rfq_line: line, vendor: batch[:vendor], sent_by: @user, sent_at: now, batch: key, sash_pn: line.sash_pn,
-          category: part[:category], eau: line.eau, unit: nil, recipients: batch[:recipients].join(", "),
+          category: part[:category], eau: part[:eau], unit: nil, recipients: batch[:recipients].join(", "), company_intro: batch[:first_mail],
           files: part[:files].map { |drawing, name| { "drawing_id" => drawing.id, "name" => name } },
           removed_files: part[:removed].map { |drawing, name| { "drawing_id" => drawing.id, "name" => name } },
           subject: batch[:subject], intro: batch[:intro], closing: batch[:closing], cc: batch[:cc].join(", ").presence,
@@ -266,14 +284,30 @@ module Rfqs
       end
     end
 
+    # The EAU sent for `line`: the one the user typed (`typed`: "1,200" or 1200; blank: none), else the part's own.
+    # { eau:, eau_edited:, eau_error: the text typed when it is no positive number (the part's EAU is kept meanwhile) }.
+    def eau_of(line, typed)
+      text = typed.to_s.delete(", _")
+      return { eau: line.eau, eau_edited: false, eau_error: nil } if text.empty?
+
+      value = (text.to_d if text.match?(/\A\d+(\.\d+)?\z/))
+      return { eau: line.eau, eau_edited: false, eau_error: typed.to_s.strip } unless value&.positive? && value < MAX_EAU
+
+      value = value.round(3)
+      edited = line.eau.nil? || value != line.eau.to_d
+      { eau: edited ? value : line.eau, eau_edited: edited, eau_error: nil }
+    end
+
     # The user's changes in one pick: texts trimmed (Windows line ends made plain), CC and To addresses split and
-    # deduplicated (To: nil when not sent, so the vendor's emails stay), the Reply-to trimmed.
+    # deduplicated (To: nil when not sent, so the vendor's emails stay), the Reply-to trimmed, the EAUs typed
+    # ({ line id => text }).
     def changes_of(pick)
       text = ->(value) { value.to_s.gsub(/\r\n?/, "\n").strip }
       addresses = ->(value) { Array(value).flat_map { |v| v.to_s.split(/[\s,;]+/) }.map(&:strip).reject(&:empty?).uniq(&:downcase) }
       { subject: text.call(pick[:subject]).squish.presence, intro: text.call(pick[:intro]).presence, closing: text.call(pick[:closing]).presence,
         cc: addresses.call(pick[:cc]), to: (addresses.call(pick[:to]) if pick.key?(:to)), reply_to: pick[:reply_to].to_s.strip.presence,
-        removed: Array(pick[:removed_drawing_ids]).map(&:to_i).to_set }
+        removed: Array(pick[:removed_drawing_ids]).map(&:to_i).to_set,
+        eau: (pick[:eau].is_a?(Hash) ? pick[:eau] : {}).to_h { |id, value| [ id.to_s.to_i, value.to_s ] } }
     end
 
     # { email (lower case) => vendor } of every vendor.

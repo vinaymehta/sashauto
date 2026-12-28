@@ -8,6 +8,7 @@ module Rfqs
   # result itself:
   #
   # * text search finds none of DEERE, JOHN, JX, JD, the Deere PN (or its digits), CONFIDENTIAL, PROPRIETARY, COPYRIGHT;
+  # * no Deere-shaped part number (a child part's: E73747, H125892) is left, other than the SASH PNs written on it;
   # * the PDF metadata is empty;
   # * the SASH PN is on the drawing and the file name is <SASH PN>_<rev>.pdf;
   # * the sanitiser had no warning (Deere PN not found, no title block …).
@@ -101,7 +102,8 @@ module Rfqs
     # treatment and its own title block) is split, each sheet cleaned on its own (the requirement notes go on sheet 1
     # only), and the cleaned sheets joined again: no sheet is lost, every title block is blanked.
     def sanitise_sheets(data, line, requirements)
-      args = { deere_pn: line.part_number, sash_pn: line.sash_pn, revision: line.revision }
+      args = { deere_pn: line.part_number, sash_pn: line.sash_pn, revision: line.revision, commodity_letter: line.commodity_letter,
+               part_name: line.description.presence || line.shop_description }
       Dir.mktmpdir("sheets") do |dir|
         source = File.join(dir, "drawing.pdf")
         File.binwrite(source, data)
@@ -116,8 +118,9 @@ module Rfqs
         joined = File.join(dir, "joined.pdf")
         run("pdfunite", *parts, joined)
         warnings = results.each_with_index.flat_map { |r, i| r.report[:warnings].map { |w| "Sheet #{i + 1}: #{w}" } }
+        children = results.map { |r| r.report[:child_numbers].to_h }.reduce({}, :merge)
         DrawingSanitiser::Result.new(pdf: File.binread(joined), filename: results.first.filename,
-                                     report: results.first.report.merge(warnings: warnings), preview_png: nil)
+                                     report: results.first.report.merge(warnings: warnings, child_numbers: children), preview_png: nil)
       end
     end
 
@@ -161,6 +164,31 @@ module Rfqs
       end.join("\n")
     end
 
+    # Deere-shaped part numbers (a child part's, SASH feedback 25 Dec 2026, point 9: "E73747", "57x H125892") still on the
+    # cleaned drawing, in its text or in what OCR reads. The SASH PNs written on it look the same (EK74737), so those are
+    # left out, also as OCR misreads them (one letter off, I for 1 …).
+    def child_numbers_left(text, seen, result, line)
+      fold = ->(t) { t.tr("ILOSZBQD", "11052800") }
+      ours = ([ line.sash_pn ] + result.report[:child_numbers].to_h.values).compact.map { |n| fold.(SashPartNumber.bare(n)) }
+      ours_hit = lambda do |n|
+        f = fold.(n)
+        ours.any? { |o| f.include?(o) || o.include?(f) || ((f.length - o.length).abs <= 1 && distance(f, o) <= 1) }
+      end
+      words = text.split + [ "" ] + seen.split
+      words.each_with_index.filter_map { |word, i| DrawingSanitiser.child_number(word, i.positive? ? words[i - 1] : nil)&.last }
+           .uniq.reject { |n| ours_hit.(n) }
+    end
+
+    def distance(a, b)
+      prev = (0..b.length).to_a
+      a.each_char.with_index(1) do |ca, i|
+        cur = [ i ]
+        b.each_char.with_index(1) { |cb, j| cur << [ prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca == cb ? 0 : 1) ].min }
+        prev = cur
+      end
+      prev.last
+    end
+
     # The SOP's checks on the sanitised PDF: each failure as a warning line.
     def failed_checks(result, line)
       text, seen, info = Dir.mktmpdir("check") do |dir|
@@ -199,6 +227,8 @@ module Rfqs
                                    (core.length >= 5 && seen_up.split.any? { |w| fold.(w).include?(fold.(core)) }))
       seen_hits << "the Deere PN" if pn_seen
       failed << "Check failed: #{seen_hits.join(', ')} can still be read on the cleaned drawing (OCR)." if seen_hits.any?
+      left = child_numbers_left(text, seen, result, line)
+      failed << "Check failed: Deere part number(s) #{left.join(', ')} can still be read on the cleaned drawing." if left.any?
       # The drawing's own number, when it was not the line's (Rfqs::DrawingSanitiser#use_drawing_part_number): it must be
       # gone too, from the text and from what OCR reads.
       if (own = result.report[:warnings].join(" ")[/shows Deere part number ([A-Z0-9]+)/, 1])

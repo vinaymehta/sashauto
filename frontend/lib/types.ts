@@ -1211,11 +1211,33 @@ export interface RfqLine {
   price_entered_by: string | null;
   price_entered_at: string | null;
   price_looked_up_at: string | null; // last Deere shop price lookup of the part (found a price or not)
+  // Who gave the online price (25 Dec feedback, point 4): typed by a person or filled by the Deere shop lookup; null: no price.
+  price_origin: "entered" | "looked_up" | null;
   value: string | null; // EAU × online price, in the price's currency
   sash_moq: string | null;
   sash_price: string | null;
   // Where SASH's Price came from: typed in, the part's latest invoice, or the Product table (null: no price anywhere).
-  sash_price_source: { source: "entered" | "invoice" | "product"; invoice?: string; invoice_date?: string; kind?: "inc" | "india" } | null;
+  sash_price_source: { source: "entered" | "invoice" | "product"; invoice?: string; invoice_date?: string; kind?: "inc" | "india"; customer?: string } | null;
+  // 25 Dec 2026 feedback. Point 1: the part's weight with its source (website name and link); weight_entered_by null =
+  // filled by the Deere shop lookup, else who typed it (weight_at: when either happened).
+  weight: string | null;
+  weight_unit: "kg" | "g" | "lb" | "oz" | null;
+  weight_source: string | null;
+  weight_url: string | null;
+  weight_entered_by: string | null;
+  weight_at: string | null;
+  // Point 2a: the price the supplier quoted (beside SASH's own Price), who saved it and when.
+  supplier_price: string | null;
+  supplier_price_currency: string | null;
+  supplier_price_by: string | null;
+  supplier_price_at: string | null;
+  // Point 2e: free-text internal comment.
+  internal_comment: string | null;
+  internal_comment_by: string | null;
+  internal_comment_at: string | null;
+  // Point 5: our current rate, the part's price on the latest SASH invoice (the RFQ's entity first), with its customer.
+  // Internal only. null: never invoiced.
+  invoice_rate: { price: string; invoice: string; invoice_date: string | null; kind: "inc" | "india"; customer: string } | null;
   sash_tooling_cost: string | null;
   sash_entered_by: string | null; // who last typed MOQ / Price / Tooling Cost, and when
   sash_entered_at: string | null;
@@ -1233,7 +1255,8 @@ export interface RfqLine {
 }
 
 export type RfqTab = "current" | "past_due" | "archived";
-export interface RfqOtherRfq { id: number; rfq_number: string; entity: string; tab: RfqTab; due_date: string | null; open: boolean }
+// eau: the part's EAU on that RFQ (25 Dec feedback, point 10; null when JDSN gave none).
+export interface RfqOtherRfq { id: number; rfq_number: string; entity: string; tab: RfqTab; due_date: string | null; open: boolean; eau: string | null }
 
 // One line of an RFQ's Log (point 1): what changed, when, by whom (a person, "JDSN sync" or "System"), on which part.
 export interface RfqLogEntry {

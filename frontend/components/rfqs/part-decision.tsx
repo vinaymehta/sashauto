@@ -19,7 +19,8 @@ async function decide(rfqId: number, lineIds: number[], decision: RfqDecision | 
 }
 
 // One part's Quote / NQ switch, with who chose it and when. Clicking the chosen one again clears it (not decided).
-export function PartDecision({ rfqId, line, onSaved }: { rfqId: number; line: RfqLine; onSaved: () => void }) {
+// `compact`: the working sheet's narrow Quote / NQ column (the two buttons stacked, who and when in the tooltip).
+export function PartDecision({ rfqId, line, onSaved, compact = false }: { rfqId: number; line: RfqLine; onSaved: () => void; compact?: boolean }) {
   const notify = useToast();
   const [busy, setBusy] = useState(false);
   const part = line.part_number ?? `Quote # ${line.quote_number}`;
@@ -36,6 +37,29 @@ export function PartDecision({ rfqId, line, onSaved }: { rfqId: number; line: Rf
     } finally {
       setBusy(false);
     }
+  }
+
+  const by = line.decision
+    ? (line.decision_auto ? (line.decision === "quote" ? "Quote by itself: quote submitted, price typed" : "NQ by itself: due date passed") : `${line.decision_by ?? "—"} · ${formatDateOnly(line.decision_at)}`)
+    : "Not decided yet";
+  if (compact) {
+    return (<>
+      <div role="group" aria-label={`Quote or NQ for ${part}`} className="flex flex-col gap-1" title={by}>
+        {(["quote", "nq"] as const).map((v) => {
+          const on = line.decision === v;
+          return (
+            <button key={v} type="button" aria-pressed={on} disabled={busy} onClick={() => set(v)}
+                    title={`${by}${on && !line.decision_auto ? "\nClick again to clear the decision" : ""}`}
+                    className={`h-6 w-full rounded-md border px-1 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                      on ? (v === "quote" ? "border-inc bg-inc text-white shadow-sm" : "border-dec bg-dec text-white shadow-sm")
+                        : "border-neutral-300 bg-white text-ink hover:border-neutral-400 hover:bg-neutral-50"}`}>
+              {LABEL[v]}
+            </button>
+          );
+        })}
+      </div>
+      {!line.decision && <span className="mt-0.5 block text-2xs text-tint-amber-ink">Not decided</span>}
+    </>);
   }
 
   return (
@@ -55,9 +79,7 @@ export function PartDecision({ rfqId, line, onSaved }: { rfqId: number; line: Rf
         })}
       </div>
       {line.decision ? (
-        <span className="mt-1 block text-2xs text-ink-faint" title={line.decision_at ? formatDateTime(line.decision_at) : undefined}>
-          {line.decision_auto ? (line.decision === "quote" ? "Quote by itself: quote submitted, price typed" : "NQ by itself: due date passed") : `${line.decision_by ?? "—"} · ${formatDateOnly(line.decision_at)}`}
-        </span>
+        <span className="mt-1 block text-2xs text-ink-faint" title={line.decision_at ? formatDateTime(line.decision_at) : undefined}>{by}</span>
       ) : <span className="mt-1 block text-2xs text-ink-faint">Not decided yet</span>}
     </div>
   );

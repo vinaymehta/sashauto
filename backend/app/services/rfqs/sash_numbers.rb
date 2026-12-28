@@ -54,6 +54,71 @@ module Rfqs
       "#{letters}#{letter}#{digits}"
     end
 
+    # The commodity letter that made `sash_pn` from `part_number` by the rule (EAK16294 from JXAE49261: "K"), or nil when
+    # the number did not come from the rule (Products' "SA-2015", one typed by hand).
+    def self.letter_of(part_number, sash_pn)
+      code = SashPartNumber.bare(part_number).delete_prefix("JX")
+      letters = code.scan(/[A-Z]/).reverse.join
+      digits = code.scan(/\d/).reverse.join
+      m = SashPartNumber.bare(sash_pn).match(/\A#{letters}([A-Z])#{digits}\z/)
+      m && m[1]
+    end
+
+    # SASH feedback 25 Dec 2026, point 9: the Deere numbers of an assembly's child parts on its drawing (balloons
+    # "E73747", "27x E76370", a note "E91253 SCREW HEADS …") are replaced by SASH PNs as well, so no Deere number reaches a
+    # supplier. Each child gets:
+    #
+    # 1. the SASH PN it already has (an RFQ line of that part, or Products), when it is usable, so the same part carries
+    #    the same number on every drawing;
+    # 2. else the rule's number with the PARENT's commodity letter (the child's own letter is not known): E73747 with K is
+    #    EK74737;
+    # 3. else (no letter, or that number clashes: it is a Deere part number, or another part's SASH PN) the parent's SASH
+    #    PN with -1, -2 … in the order the children come.
+    #
+    #   Rfqs::SashNumbers.children(%w[E73747 AE48125], parent_pn: "JXAE49261", parent_sash: "EAK16294", letter: "K")
+    #   # => { "E73747" => "EK74737", "AE48125" => "EAK52184" }
+    def self.children(numbers, parent_pn:, parent_sash:, letter: nil)
+      letter = letter.presence || letter_of(parent_pn, parent_sash)
+      used = [ SashPartNumber.bare(parent_sash) ]
+      serial = 0
+      numbers.uniq.each_with_object({}) do |child, out|
+        number = existing_number(child, used) || (letter && free_number(generate(child, letter), child, used))
+        until number
+          serial += 1
+          number = free_number("#{parent_sash}-#{serial}", child, used)
+        end
+        used << SashPartNumber.bare(number)
+        out[child] = number
+      end
+    end
+
+    # The bare forms a Deere number is stored under (RFQ lines carry Deere's JX prefix, a drawing does not).
+    def self.deere_forms(number)
+      bare = SashPartNumber.bare(number).delete_prefix("JX")
+      [ bare, "JX#{bare}" ]
+    end
+
+    # The SASH PN the child part already has (an RFQ line, else Products), when it is free and no Deere number.
+    def self.existing_number(child, used)
+      forms = deere_forms(child)
+      line = RfqLine.where("#{bare_sql('rfq_lines.part_number')} IN (?)", forms).where.not(sash_pn: [ nil, "" ]).order(updated_at: :desc).first
+      product = Product.where("#{bare_sql('products.part_number')} IN (?)", forms).where.not(sash_part: [ nil, "" ]).first
+      [ line&.sash_pn, product&.sash_part ].compact.find { |n| free_number(n, child, used) }
+    end
+
+    # `number` when the child may carry it: not a Deere part number (its own or any other part's), not another part's
+    # SASH PN, not one already given on this drawing; else nil.
+    def self.free_number(number, child, used)
+      return nil if number.blank? || used.include?(SashPartNumber.bare(number))
+      return nil if SashPartNumber.problem(number, child) || taken_by(number, child)
+
+      forms = deere_forms(number)
+      deere = RfqLine.where("#{bare_sql('rfq_lines.part_number')} IN (?)", forms).exists? ||
+              Product.where("#{bare_sql('products.part_number')} IN (?)", forms).exists?
+      deere ? nil : number
+    end
+    private_class_method :existing_number, :free_number
+
     def initialize
       @commodities = RfqCommodity.order(:letter).to_a
     end

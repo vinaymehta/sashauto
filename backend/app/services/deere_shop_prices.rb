@@ -29,9 +29,21 @@ class DeereShopPrices
   # While the page hydrates a click on "Select Dealer" is lost, so it is clicked again after this many seconds.
   CLICK_RETRY_SECONDS = 8
   # A product page with no price yet is read again this many times, 3 seconds apart, before the part counts as not stocked.
-  PRICE_RETRIES = 4
+  # Dec 2026: 4 tries (12 s) left parts without a price that the shop does show (RFQ 727145): the price can come later
+  # than that on a page that also loads an "Alternatives" block.
+  PRICE_RETRIES = 8
   # A money amount on the page: "$1,234.56".
   PRICE_RE = /\$\s?(\d[\d,]*\.\d{2})/
+  # Headings of the shop's blocks of other parts, below the part's own price: never read past them.
+  OTHER_PARTS_RE = /\A(you may also|related|recommended|customers also|people also|frequently bought|recently viewed|similar)\b/i
+  # The shop's cheaper stand-ins for a part ("Alternatives $4.83", or an "Alternatives" heading over a list): their prices
+  # are not the part's. "Original" is the part's own tier, where its price is.
+  ALTERNATIVES_RE = /\A(alternatives?|alternate)\b/i
+  ORIGINAL_RE = /\Aoriginal\b/i
+  # Lines with an amount that is not the part's price: shipping offers, savings, totals, taxes, core charges.
+  NOT_PRICE_RE = /shipping|orders? over|subtotal|\bsave\b|savings?|\bwas\b|\btax|core charge|deposit|\boff\b/i
+  # What the price is read from: the product's name (h1) and the page's visible text, in reading order.
+  PAGE_JS = "const h = document.querySelector('h1'); return { title: h ? h.innerText : null, text: document.body ? document.body.innerText : '' };".freeze
 
   # SOP Part D step 2: RDO Equipment, a John Deere dealer, chosen on shop.deere.com itself (near Fargo, ND).
   RDO_ZIP = "58102".freeze
@@ -41,6 +53,37 @@ class DeereShopPrices
   # RDO_DEALER).
   def self.session(zip: ZIP, dealer: nil, &block)
     new.session(zip:, dealer:, &block)
+  end
+
+  # The part's own price in a product page's visible text (`title`: the page's h1, the product's name), or nil. Read from
+  # the product's name down to the first block of other parts; the "Alternatives" tier is skipped (its price is a
+  # stand-in part's) and the "Original" tier taken; shipping offers, savings and a $0.00 (an empty cart) are never a
+  # price. A plain method on text, so it can be checked without a browser:
+  #
+  #   DeereShopPrices.price_in("Hex Nut\nN283800\nAlternatives $4.83\n$10.76", title: "Hex Nut")   # => 10.76
+  def self.price_in(text, title: nil)
+    # A price split over elements ("$" "15" ".51") can come out on separate lines: joined first.
+    lines = text.to_s.gsub(/\$\s+(?=\d)/, "$").gsub(/(\$\d[\d,]*)\s+(\.\d{2})\b/, '\1\2').lines.map(&:squish).reject(&:empty?)
+    name = title.to_s.lines.map(&:squish).find(&:present?)
+    # From the product's name: the header's cart and banners above it are not the part's.
+    start = name && lines.index { |line| line.casecmp?(name) }
+    alternatives = false
+    lines.drop(start || 0).each do |line|
+      break if line.match?(OTHER_PARTS_RE)
+
+      if line.match?(ORIGINAL_RE)
+        alternatives = false
+      elsif line.match?(ALTERNATIVES_RE)
+        # A one-line "Alternatives $4.83" link is skipped alone; a heading starts a block of stand-ins, up to "Original".
+        alternatives = !line.match?(PRICE_RE)
+        next
+      end
+      next if alternatives || line.match?(NOT_PRICE_RE)
+
+      amount = line.scan(PRICE_RE).flatten.map { |value| BigDecimal(value.delete(",")) }.find(&:positive?)
+      return amount if amount
+    end
+    nil
   end
 
   # Opens one browser, sets the dealer once, yields a finder, and always quits the browser.
@@ -127,48 +170,51 @@ class DeereShopPrices
   # `dealer`: the name of the dealer chosen in set_dealer, whose prices this finder reads.
   Finder = Struct.new(:driver, :dealer) do
     def price_for(part_number)
-      item = DeereShopImages.new.find(part_number)
+      search = DeereShopImages.new
+      item = search.find(part_number)
       url = item && item["url"].presence
-      return nil unless url
+      # Not in the shop's search, which misses some parts the shop sells: the shop's own address for a part
+      # (shop.deere.com/us/p/AH150219), read only if that page shows the part number (not a "not found" page).
+      term = search.search_term(part_number) unless url
+      url ||= "/us/p/#{ERB::Util.url_encode(term)}"
 
       driver.navigate.to(url.start_with?("http") ? url : "#{DeereShopPrices::SHOP}#{url}")
       sleep DeereShopPrices::PAUSE
       # On a busy box the price can show a few seconds after the pause; give it a little longer before "not stocked".
-      amount = read_price
+      amount = read_price(term)
       DeereShopPrices::PRICE_RETRIES.times do
         break if amount
 
         sleep 3
-        amount = read_price
+        amount = read_price(term)
       end
+      log_no_price(part_number, url) unless amount
       amount && { price: amount, currency: "USD" }
     end
 
     private
 
-    # Only a price element of the product page: the first "$x.xx" anywhere on the page could be a cart total, a shipping
-    # banner or another item's price, so a page without one gives no price (the part goes to the next step).
-    def read_price
-      text = price_from_elements
-      return nil unless text
+    # Only the part's own price (DeereShopPrices.price_in): the first "$x.xx" anywhere on the page could be the cart, a
+    # shipping banner or an alternative part's price, so a page without one gives no price (the part goes to the next step).
+    # `term`: a part number the page must show (a guessed address).
+    def read_price(term = nil)
+      page = driver.execute_script(DeereShopPrices::PAGE_JS) || {}
+      return nil if term && !page["text"].to_s.upcase.include?(term)
 
-      BigDecimal(text.delete(","))
-    rescue ArgumentError
+      DeereShopPrices.price_in(page["text"], title: page["title"])
+    rescue Selenium::WebDriver::Error::WebDriverError, ArgumentError
       nil
     end
 
-    def price_from_elements
-      driver.find_elements(css: "[itemprop=price], [data-testid*=price i], [class*=price i]").each do |element|
-        match = element_text(element).match(DeereShopPrices::PRICE_RE)
-        return match[1] if match
-      end
-      nil
-    end
-
-    def element_text(element)
-      element.text.to_s
+    # What the page showed instead of a price, for the log (the part's name and the start of the text under it).
+    def log_no_price(part_number, url)
+      page = driver.execute_script(DeereShopPrices::PAGE_JS) || {}
+      text = page["text"].to_s.squish
+      name = page["title"].to_s.squish
+      text = text[(text.index(name) || 0), 300] if name.present?
+      Rails.logger.info("[rfq_shop_price] #{part_number}: no price on #{url} (#{dealer}): #{text.to_s.first(300)}")
     rescue Selenium::WebDriver::Error::WebDriverError
-      ""
+      nil
     end
   end
 end

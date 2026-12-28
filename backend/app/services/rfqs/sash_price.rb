@@ -20,6 +20,25 @@ module Rfqs
       @entity = KIND_ORDER.include?(entity.to_s) ? entity.to_s : nil
     end
 
+    # Our current rate of each part (client feedback 25 Dec 2026, point 5): its price on the latest SASH invoice, the
+    # RFQ's own entity first, with the customer it was invoiced to; never the Product table. The working sheet shows it
+    # beside the Price typed in, internal only (never in anything sent to a supplier).
+    #
+    #   Rfqs::SashPrice.invoice_rates(%w[JXN283804], entity: "inc")
+    #   # => { "JXN283804" => { price:, source: "invoice", invoice:, invoice_date:, kind: "inc", customer: "John Deere (DTP)" } }
+    def self.invoice_rates(part_numbers, entity: nil)
+      new(part_numbers, entity).invoice_rates
+    end
+
+    def invoice_rates
+      return {} if @parts.empty?
+
+      first, last = @entity ? [ [ @entity ], KIND_ORDER - [ @entity ] ] : [ KIND_ORDER, [] ]
+      found = from_invoices(first)
+      from_invoices(last).each { |part, info| found[part] ||= info } if last.any?
+      found
+    end
+
     def call
       return {} if @parts.empty?
 
@@ -45,9 +64,19 @@ module Rfqs
           price = line["price"].presence && (BigDecimal(line["price"].to_s) rescue nil)
           next unless @parts.include?(part) && price&.positive? && !found.key?(part)
 
-          found[part] = { price: price, source: "invoice", invoice: invoice.invoice_number, invoice_date: invoice.invoice_date, kind: invoice.kind }
+          found[part] = { price: price, source: "invoice", invoice: invoice.invoice_number, invoice_date: invoice.invoice_date, kind: invoice.kind,
+                          customer: customer(invoice) }
         end
       end
+    end
+
+    # Who the invoice went to: SASH Inc invoices John Deere (the Deere business it was for: DTP or GMBH), SASH India
+    # invoices Lotus Automotive (Invoices::Reader).
+    def customer(invoice)
+      return "Lotus Automotive" if invoice.kind == "india"
+
+      business = Business::LABELS[invoice.business.to_s]
+      business && invoice.business != "all" ? "John Deere (#{business})" : "John Deere"
     end
   end
 end

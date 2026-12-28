@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useState } from "react";
-import { formatDate } from "@/lib/format";
+import { useState } from "react";
+import { formatDate, formatQty } from "@/lib/format";
 import type { RfqLine, RfqOtherRfq, RfqTab } from "@/lib/types";
 
 // The RFQ list's tab names (Open = due today or later, or no due date yet).
@@ -10,13 +10,15 @@ const TAB_LABEL: Record<RfqTab, string> = { current: "Open", past_due: "Past due
 const ENTITY_LABEL: Record<string, string> = { india: "SASH India", inc: "SASH Inc" };
 
 function describe(r: RfqOtherRfq): string {
-  return [`RFQ ${r.rfq_number}`, ENTITY_LABEL[r.entity] ?? r.entity, TAB_LABEL[r.tab], r.due_date ? `due ${formatDate(r.due_date)}` : "no due date",
+  return [`RFQ ${r.rfq_number}`, r.eau ? `EAU ${formatQty(r.eau)}` : "no EAU", ENTITY_LABEL[r.entity] ?? r.entity, TAB_LABEL[r.tab],
+    r.due_date ? `due ${formatDate(r.due_date)}` : "no due date",
     r.open ? null : "no longer listed in JDSN"].filter(Boolean).join(" · ");
 }
 
 // Under a part's Deere PN (client feedback 24 Dec 2026, point 6): the other RFQs the same Deere part is on, each with
-// the tab of the RFQ list it is in and a link to its working sheet: "Also in RFQ 714026 (Archived)". Two are shown,
-// "+3 more" opens the rest.
+// the part's EAU on that RFQ (25 Dec feedback, point 10: the real volume, to bargain with the supplier), the tab of the
+// RFQ list it is in and a link to its working sheet: "Also in RFQ 714026 · EAU 3,500 (Archived)". Two are shown, "+3
+// more" opens the rest.
 export function OtherRfqs({ line, max = 2 }: { line: RfqLine; max?: number }) {
   const [all, setAll] = useState(false);
   const list = line.other_rfqs ?? [];
@@ -25,14 +27,12 @@ export function OtherRfqs({ line, max = 2 }: { line: RfqLine; max?: number }) {
   const rest = list.length - shown.length;
   return (
     <span className="mt-1 block whitespace-normal text-xs text-tint-amber-ink" title={`Same Deere part on:\n${list.map(describe).join("\n")}`}>
-      Also in{" "}
-      {shown.map((r, i) => (
-        <Fragment key={r.id}>
-          {i > 0 && ", "}
-          RFQ <Link href={`/rfqs/${r.id}`} title={`Open the working sheet of ${describe(r)}`}
-                    className="font-medium underline decoration-tint-amber-ink/40 underline-offset-2 hover:text-accent">{r.rfq_number}</Link>
-          {" "}<span className="text-ink-muted">({TAB_LABEL[r.tab]})</span>
-        </Fragment>
+      {shown.map((r) => (
+        <span key={r.id} className="block">
+          Also in RFQ <Link href={`/rfqs/${r.id}`} title={`Open the working sheet of ${describe(r)}`}
+                            className="font-medium underline decoration-tint-amber-ink/40 underline-offset-2 hover:text-accent">{r.rfq_number}</Link>
+          <span className="block text-ink-muted"><span className="tabular">{r.eau ? `EAU ${formatQty(r.eau)}` : "No EAU"}</span> · {TAB_LABEL[r.tab]}</span>
+        </span>
       ))}
       {rest > 0 && (
         <button type="button" onClick={() => setAll(true)} className="ml-1 font-medium text-accent hover:underline">+{rest} more</button>

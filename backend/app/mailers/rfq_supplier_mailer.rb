@@ -11,7 +11,17 @@
 # kept on the sends (RfqSupplierSend) and checked again here. The review window shows this very email:
 # `with(vendor:, sends: [unsaved RfqSupplierSend, …])` builds it from sends not saved (nothing recorded, no drawing
 # downloaded, no check that would take a send back) and `.message` renders it without delivering anything.
+#
+# Sender and contents (point 8, 25 Dec 2026): sent from the app's sender (RESEND_FROM, set it to the SASH address); the
+# annual quantity is the EAU the user chose at "Review and send" (kept on the send); the supplier
+# is asked for production and sample lead time apart; the SASH company introduction is in the first email to a supplier
+# only (RfqSupplierSend#company_intro, decided when the email was reviewed).
 class RfqSupplierMailer < ApplicationMailer
+  # Who SASH is, in the first email to a supplier (the client's words, 25 Dec 2026).
+  COMPANY_INTRO = "%<company>s is a manufacturer and trader of tractor components, serving North America for 23 years."
+  # The columns of the parts table left blank for the supplier to fill in when replying (and asked for in the text below).
+  REPLY_COLUMNS = [ "Unit price (currency)", "MOQ", "Tooling cost", "Production lead time", "Sample lead time" ].freeze
+
   # The texts of the email when the user changes nothing at "Review and send".
   def self.company_of(rfq)
     Rfq::ENTITIES.dig(rfq.entity, :name) || "SASH"
@@ -21,12 +31,15 @@ class RfqSupplierMailer < ApplicationMailer
     "Request for quotation from #{company}: #{count} part#{'s' unless count == 1} (#{date.strftime('%-d %b %Y')})"
   end
 
-  def self.default_intro(vendor)
-    "Dear #{vendor.contact_name || vendor.name},\n\nPlease quote for the parts below. The drawing of each part is attached, named by our part number."
+  # `first`: the first email to this supplier, which introduces SASH; later ones go straight to the parts.
+  def self.default_intro(vendor, company, first: false)
+    about = "#{Kernel.format(COMPANY_INTRO, company: company)}\n\n" if first
+    "Dear #{vendor.contact_name || vendor.name},\n\n#{about}Please quote for the parts below. The drawing of each part is attached, named by our part number."
   end
 
   def self.default_closing(sender, company)
-    "For each part, please reply with the unit price (and currency), MOQ, tooling cost if any, and lead time.\n\n" \
+    "For each part, please reply with the unit price (and currency), MOQ, tooling cost if any, production lead time and " \
+      "sample lead time.\n\n" \
       "Regards,\n#{sender&.name.presence || company}\n#{company}"
   end
 
@@ -45,7 +58,7 @@ class RfqSupplierMailer < ApplicationMailer
     @sender = first.sent_by
     @company = self.class.company_of(first.rfq_line.rfq)
     @date = first.sent_at.to_date
-    @intro = first.intro.presence || self.class.default_intro(@vendor)
+    @intro = first.intro.presence || self.class.default_intro(@vendor, @company, first: first.company_intro)
     @closing = first.closing.presence || self.class.default_closing(@sender, @company)
     unless @preview
       @sends.each do |send|

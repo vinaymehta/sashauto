@@ -3,11 +3,14 @@ module Api
   #   GET  /api/rfqs/:id/suppliers           each part's top 3 suggested suppliers (Rfqs::SupplierSuggestions), the
   #                                           suppliers it was sent to (RfqSupplierSend) and every vendor (add any);
   #                                           ?only=vendors: the vendors alone
-  #   POST /api/rfqs/:id/suppliers/preview   { picks: [{ vendor_id, line_ids, subject?, intro?, closing?, cc?, to?, reply_to?, removed_drawing_ids? }] }
+  #   POST /api/rfqs/:id/suppliers/preview   { picks: [{ vendor_id, line_ids, subject?, intro?, closing?, cc?, to?, reply_to?, removed_drawing_ids?,
+  #                                                       eau?: { line id => EAU to send } }] }
   #                                           each supplier's email exactly as it would go ("Review and send", point 4):
-  #                                           From, To, CC, Reply-to, subject, the rendered HTML and text, the drawings
-  #                                           attached (name, size) and left out; and why it cannot go
-  #                                           (Rfqs::SupplierSend#problems). Rendered only: nothing is delivered or saved.
+  #                                           From (the RFQ sender, point 8), To, CC, Reply-to, subject, the rendered HTML
+  #                                           and text, the drawings attached (name, size) and left out, each part's EAU
+  #                                           sent, whether the company introduction is in (first email to the supplier);
+  #                                           and why it cannot go (Rfqs::SupplierSend#problems). Rendered only: nothing is
+  #                                           delivered or saved.
   #   POST /api/rfqs/:id/suppliers/send      the same: one email per supplier with the user's changes, deliver_later;
   #                                           recorded (RfqSupplierSend) and audited
   # Users with RFQ access only (as RfqsController).
@@ -48,9 +51,10 @@ module Api
                                       recipients: batch[:recipients], batch: batch[:batch],
                                       email_subject: batch[:subject] || batch[:defaults][:subject], subject_edited: batch[:subject].present?,
                                       text_edited: batch[:intro].present? || batch[:closing].present?, cc: batch[:cc],
-                                      to_edited: batch[:to_edited], reply_to: batch[:reply_to],
+                                      to_edited: batch[:to_edited], reply_to: batch[:reply_to], from: AppConfig.mail_from,
+                                      company_intro: batch[:first_mail],
                                       removed_files: batch[:parts].flat_map { |p| p[:removed].map(&:last) },
-                                      parts: batch[:parts].map { |p| { quote_number: p[:line].quote_number, part_number: p[:line].part_number, sash_pn: p[:line].sash_pn, files: p[:files].map(&:last), removed_files: p[:removed].map(&:last) } })
+                                      parts: batch[:parts].map { |p| audit_part(p) })
       end
       render json: { data: { sent: sender.batches.map { |b| { vendor: b[:vendor].name, parts: b[:parts].size } }, records: records.size } }
     rescue Rfqs::SupplierSend::Blocked => e
@@ -64,8 +68,15 @@ module Api
       return [] unless list.is_a?(Array)
 
       list.first(Rfqs::SupplierSend::MAX_VENDORS).filter_map do |pick|
-        pick.permit(:vendor_id, :subject, :intro, :closing, :reply_to, line_ids: [], cc: [], to: [], removed_drawing_ids: []).to_h.symbolize_keys if pick.respond_to?(:permit)
+        pick.permit(:vendor_id, :subject, :intro, :closing, :reply_to, line_ids: [], cc: [], to: [], removed_drawing_ids: [], eau: {}).to_h.symbolize_keys if pick.respond_to?(:permit)
       end
+    end
+
+    # One part of an email as audited: what went, the EAU sent and the part's own when the user changed it.
+    def audit_part(part)
+      line = part[:line]
+      { quote_number: line.quote_number, part_number: line.part_number, sash_pn: line.sash_pn, eau: Serializers.qty(part[:eau]),
+        eau_default: Serializers.qty(line.eau), eau_edited: part[:eau_edited], files: part[:files].map(&:last), removed_files: part[:removed].map(&:last) }
     end
 
     def refresh_sash_numbers(rfq)
@@ -97,12 +108,13 @@ module Api
         from: message[:from].to_s, to: batch[:recipients], cc: batch[:cc], reply_to: Array(message.reply_to),
         subject: message.subject.to_s, intro: batch[:intro] || batch[:defaults][:intro], closing: batch[:closing] || batch[:defaults][:closing],
         defaults: batch[:defaults], subject_edited: batch[:subject].present?, text_edited: batch[:intro].present? || batch[:closing].present?,
-        to_edited: batch[:to_edited], reply_to_edited: batch[:reply_to].present?,
+        to_edited: batch[:to_edited], reply_to_edited: batch[:reply_to].present?, first_mail: batch[:first_mail],
         html: email_html(message), text: message.text_part&.decoded.to_s,
         parts: batch[:parts].map do |p|
           files = p[:files].map { |d, name| file_json(d, name, sizes, true) } + p[:removed].map { |d, name| file_json(d, name, sizes, false) }
           { line_id: p[:line].id, quote_number: p[:line].quote_number, sash_pn: p[:line].sash_pn, category: p[:category],
-            eau: p[:line].eau && Serializers.qty(p[:line].eau), files: files }
+            eau: Serializers.qty(p[:eau]), default_eau: Serializers.qty(p[:line].eau), eau_edited: p[:eau_edited], eau_error: p[:eau_error],
+            files: files }
         end }
     end
 

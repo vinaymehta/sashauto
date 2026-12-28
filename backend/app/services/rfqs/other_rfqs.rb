@@ -5,7 +5,7 @@ module Rfqs
   # other RFQ counts, in whichever tab of the RFQ list it is (Open, Past due, Archived: Api::RfqsController#in_view),
   # closed in JDSN or not; a part no longer listed on an RFQ does not. One query for all the lines.
   #
-  #   Rfqs::OtherRfqs.call(lines)   # => { line id => [{ id:, rfq_number:, entity:, tab:, due_date:, open: }] }
+  #   Rfqs::OtherRfqs.call(lines)   # => { line id => [{ id:, rfq_number:, entity:, tab:, due_date:, open:, eau: }] }
   module OtherRfqs
     module_function
 
@@ -14,18 +14,27 @@ module Rfqs
       return {} if by_bare.empty?
 
       found = RfqLine.listed.joins(:rfq).where("#{SashNumbers.bare_sql('rfq_lines.part_number')} IN (?)", by_bare.keys)
-                     .distinct.pluck(Arel.sql(SashNumbers.bare_sql("rfq_lines.part_number")), :rfq_id, "rfqs.rfq_number", "rfqs.entity",
-                                     "rfqs.due_date", "rfqs.archived_at", "rfqs.open")
+                     .pluck(Arel.sql(SashNumbers.bare_sql("rfq_lines.part_number")), :rfq_id, "rfqs.rfq_number", "rfqs.entity",
+                            "rfqs.due_date", "rfqs.archived_at", "rfqs.open", "rfq_lines.eau")
                      .group_by(&:first)
       by_bare.each_with_object({}) do |(bare, own), result|
         own.each do |line|
-          others = Array(found[bare]).reject { |row| row[1] == line.rfq_id }.uniq { |row| row[1] }
+          rows = Array(found[bare]).reject { |row| row[1] == line.rfq_id }
+          others = rows.uniq { |row| row[1] }
           # The latest due date first: the RFQ most likely to matter now.
           result[line.id] = others.sort_by { |row| [ row[4] ? 0 : 1, -(row[4]&.jd || 0) ] }.map do |_, id, number, entity, due, archived_at, open|
-            { id: id, rfq_number: number, entity: entity, tab: tab(due, archived_at, today), due_date: due, open: open }
+            { id: id, rfq_number: number, entity: entity, tab: tab(due, archived_at, today), due_date: due, open: open,
+              eau: eau(rows.select { |row| row[1] == id }) }
           end
         end
       end
+    end
+
+    # The part's EAU on that RFQ (client feedback 25 Dec 2026, point 10: the real volume Deere asks for, to bargain with
+    # the supplier): the sum when the part is on two of its quote lines; nil when JDSN gave none.
+    def eau(rows)
+      values = rows.filter_map(&:last)
+      values.any? ? Serializers.qty(values.sum) : nil
     end
 
     # The RFQ list's tab (Rfq scopes current / past_due / archived).

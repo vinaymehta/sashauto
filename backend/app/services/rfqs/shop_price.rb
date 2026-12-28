@@ -51,8 +51,9 @@ module Rfqs
         result = finder.price_for(line.part_number)
         if result
           dealer = finder.respond_to?(:dealer) ? finder.dealer.to_s.squish.presence : nil
+          # The shop's price replaces one a person typed: no longer "Entered by" on the working sheet (point 4, 25 Dec).
           line.update!(online_price: result[:price], price_currency: result[:currency], price_source: source,
-                       price_note: dealer && "Dealer: #{dealer}", price_looked_up_at: Time.current)
+                       price_note: dealer && "Dealer: #{dealer}", price_looked_up_at: Time.current, price_entered_by: nil, price_entered_at: nil)
           counts[:found] += 1
         else
           # Looked up, no price: the working sheet shows when. Re-pricing all, an online price the shop no longer has is

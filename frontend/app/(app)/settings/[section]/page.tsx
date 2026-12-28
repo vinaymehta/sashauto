@@ -4,6 +4,7 @@ import { can } from "@/lib/permissions";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useSession } from "@/components/session";
+import { usePageTitle } from "@/components/use-page-title";
 import { SettingsNav, SettingsTopBar } from "@/components/settings/settings-chrome";
 import { SettingsForm } from "@/components/settings/settings-form";
 import { PoTermsEditor } from "@/components/settings/po-terms-editor";
@@ -17,6 +18,7 @@ export default function SettingsSectionPage() {
   const admin = can(me, "settings");
   const { section: slug } = useParams<{ section: string }>();
   const section = SETTINGS_SECTIONS.find((s) => s.slug === slug);
+  usePageTitle(section ? `${section.title} · Admin Settings` : "Admin Settings");
   if (!admin) return <Alert title="No access">You do not have access to Admin Settings.</Alert>;
   if (!section?.group) {
     return <Alert title="Settings page not found"><Link href="/settings" className="font-medium underline">Back to Admin Settings</Link></Alert>;

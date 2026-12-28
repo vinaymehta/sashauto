@@ -2,10 +2,11 @@ require "net/http"
 
 module Rfqs
   # The Deere shop columns of the working sheet (SOP Part D): each part's page on shop.deere.com (Deere Shop Link), the
-  # shop's short description (it also helps pick the commodity letter) and the part's photo (Image: from the Deere
-  # website, never a crop of the drawing). Found with the shop's own search, as Products' images are (DeereShopImages);
-  # the photo is taken as JPEG (the shop's image server converts it), so Excel can show it. A part the shop does not
-  # list keeps empty columns. Stops after a few failures in a row (the search refusing us or changed).
+  # shop's short description (it also helps pick the commodity letter), the part's weight when the shop gives one
+  # (Rfqs::ShopWeight) and the part's photo (Image: from the Deere website, never a crop of the drawing). Found with the
+  # shop's own search, as Products' images are (DeereShopImages); the photo is taken as JPEG (the shop's image server
+  # converts it), so Excel can show it. A part the shop does not list keeps empty columns. Stops after a few failures in
+  # a row (the search refusing us or changed).
   #
   #   Rfqs::ShopLookup.call(rfq.lines.listed)   # => { found:, not_found:, failed: }
   class ShopLookup
@@ -26,11 +27,12 @@ module Rfqs
 
         item = finder.find(line.part_number)
         if item
-          line.update!(shop_url: item["url"].presence, shop_description: item["description"].to_s.first(200).presence, shop_checked_at: Time.current)
+          line.update!(shop_url: item["url"].presence, shop_description: item["description"].to_s.first(200).presence, shop_checked_at: Time.current,
+                       **weight(line, item))
           attach_image(line, item["image_url"]) if item["image_url"].present? && !line.shop_image.attached?
           counts[:found] += 1
         else
-          line.update!(shop_url: nil, shop_description: nil, shop_checked_at: Time.current)
+          line.update!(shop_url: nil, shop_description: nil, shop_checked_at: Time.current, **weight(line, nil))
           counts[:not_found] += 1
         end
         failures = 0
@@ -44,6 +46,22 @@ module Rfqs
     end
 
     private
+
+    # The weight columns from the shop's answer (Rfqs::ShopWeight, point 1): the shop's weight with the part's page as its
+    # link. A weight a person typed is never overwritten; one the shop gave before and no longer gives is taken off.
+    def weight(line, item)
+      return {} if line.weight_entered_by_id
+
+      found = item && ShopWeight.from(item)
+      if found
+        { weight: found[:value], weight_unit: found[:unit], weight_source: RfqLine::SHOP_WEIGHT_SOURCE,
+          weight_url: item["url"].presence, weight_at: Time.current }
+      elsif line.weight
+        { weight: nil, weight_unit: nil, weight_source: nil, weight_url: nil, weight_at: nil }
+      else
+        {}
+      end
+    end
 
     def attach_image(line, src)
       response = get(URI(jpeg(src)))

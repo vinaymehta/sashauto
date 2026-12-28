@@ -73,9 +73,10 @@ class DeereShopImages
     find_part(search_term(part_number))
   end
 
-  # JXAL117012 → AL117012; a part number without JX is searched as it is.
+  # JXAL117012 → AL117012; a part number without JX is searched as it is. Spaces, dashes and lower case (a part number
+  # typed or read as "jx n283801") are dropped, as the shop's ids have none.
   def search_term(part_number)
-    part_number.to_s.strip.sub(/\AJX/i, "")
+    part_number.to_s.upcase.gsub(/[^A-Z0-9]/, "").delete_prefix("JX")
   end
 
   private
@@ -110,7 +111,15 @@ class DeereShopImages
     products = JSON.parse(response.body).dig("sections", "Products")
     raise "shop search answered without products (has the shop changed?)" unless products.is_a?(Array)
 
-    products.map { |p| p["data"] || {} }.find { |data| data["id"].to_s.casecmp?(query) }
+    # A variation (another pack size …) keeps its product's page and picture where it has none of its own.
+    items = products.flat_map do |product|
+      data = product["data"] || {}
+      [ data, *Array(product["variations"]).map { |variation| data.merge((variation["data"] || {}).compact_blank) } ]
+    end
+    # The id is the part number; failing that, a product page whose address has it as one of its parts (…/p/N283801), as
+    # the id of some items is not the bare part number.
+    items.find { |data| data["id"].to_s.casecmp?(query) } ||
+      items.find { |data| data["url"].present? && data["url"].to_s.split(%r{[/?#]}).any? { |segment| segment.casecmp?(query) } }
   end
 
   # The image address with the larger size (w= / h= / position of Deere's image server); other servers unchanged.

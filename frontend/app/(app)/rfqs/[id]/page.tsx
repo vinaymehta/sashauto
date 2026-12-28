@@ -6,7 +6,7 @@ import { useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { RfqDetail, RfqLine } from "@/lib/types";
-import { AlertIcon, CheckIcon, ChevronLeftIcon, DownloadIcon, HistoryIcon, ImageOffIcon, PencilIcon, RefreshIcon, TableIcon } from "@/components/icons";
+import { AlertIcon, ChevronLeftIcon, DownloadIcon, HistoryIcon, ImageOffIcon, PencilIcon, RefreshIcon, TableIcon } from "@/components/icons";
 import { ImageViewer } from "@/components/products/product-images";
 import { useToast } from "@/components/toast";
 import { useApi } from "@/components/use-api";
@@ -16,9 +16,12 @@ import { RelatedLink } from "@/components/orders/related-popover";
 import { Dropdown } from "@/components/orders/orders-menu";
 import { useSupplierPack } from "@/components/rfqs/supplier-pack-button";
 import { SupplierSender } from "@/components/rfqs/supplier-sender";
-import { PartSupplierNotes, QuotedSupplier } from "@/components/rfqs/part-supplier-info";
+import { PartSupplierNotes } from "@/components/rfqs/part-supplier-info";
 import { OutdatedDrawingNote, SashPnWarnings } from "@/components/rfqs/sash-pn-warnings";
 import { OtherRfqs } from "@/components/rfqs/other-rfqs";
+import { InvoiceRate, QuoteSheet, WeightSheet, WeightSource, type QuoteField } from "@/components/rfqs/sheet-fields";
+import { OeDrawing } from "@/components/rfqs/oe-drawing";
+import { PartDecision } from "@/components/rfqs/part-decision";
 import { RfqLog } from "@/components/rfqs/rfq-log";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,26 +36,42 @@ import { Tabs } from "@/components/ui/tabs";
 type SheetData = { data: RfqDetail; commodities: { letter: string; name: string }[] };
 const CURRENCIES = ["USD", "EUR", "CAD", "GBP", "AUD", "BRL", "INR", "MXN", "ZAR"];
 const dash = <span className="text-ink-faint">—</span>;
-// The columns of the working sheet (Columns chooses and orders them per user), with their widths; Description takes
-// what is left. Headers wrap (two lines at most), so none is cut by its column; the widths fit a 1366px laptop screen
-// with the menu open (client feedback 22 Dec 2026, point 9: all columns fit); from 1536px the number columns widen,
-// so a wide screen gives the space to the fields instead of only to Description.
-const SHEET_COLUMNS: (ColumnDef & { width?: string })[] = [
-  { key: "image", label: "Image", width: "w-20" },
-  { key: "deere_pn", label: "Deere PN", width: "w-28" },
-  { key: "sash_pn", label: "SASH PN", width: "w-32 2xl:w-40" },
+// The columns of the working sheet (Columns chooses and orders them per user), with their widths (px); Description takes
+// what is left. Headers wrap (two lines at most), so none is cut by its column.
+const SHEET_COLUMNS: (ColumnDef & { px?: number })[] = [
+  { key: "image", label: "Image", px: 76 },
+  { key: "deere_pn", label: "Deere PN", px: 116 },
+  { key: "sash_pn", label: "SASH PN", px: 124 },
   { key: "description", label: "Description" },
-  { key: "shop", label: "Deere shop", width: "w-16 2xl:w-20" },
-  { key: "eau", label: "EAU", align: "right", width: "w-16" },
-  { key: "online_price", label: "Online price", width: "w-28 2xl:w-44" },
-  { key: "value", label: "Value", align: "right", width: "w-24 2xl:w-28" },
-  { key: "moq", label: "MOQ", align: "right", width: "w-20 2xl:w-28" },
-  { key: "price", label: "Price", align: "right", width: "w-28 2xl:w-40" },
-  { key: "tooling", label: "Tooling cost", align: "right", width: "w-24 2xl:w-32" },
+  { key: "eau", label: "EAU", align: "right", px: 72 },
+  // Client feedback 25 Dec 2026, point 1: the weight with its source (the Deere shop, or typed with the website).
+  { key: "weight", label: "Weight", px: 104 },
+  { key: "online_price", label: "Online price", px: 116 },
+  { key: "value", label: "Value", align: "right", px: 92 },
+  { key: "moq", label: "MOQ", align: "right", px: 76 },
+  { key: "price", label: "Price", align: "right", px: 108 },
+  // Points 5 and 2a: our latest invoice rate (with customer and date) beside the Price typed, then the supplier's price.
+  { key: "invoice_rate", label: "Our invoice rate", align: "right", px: 104 },
+  { key: "supplier_price", label: "Supplier price", align: "right", px: 100 },
+  { key: "tooling", label: "Tooling cost", align: "right", px: 88 },
+  // Quote / NQ per part on the sheet (client feedback 25 Dec 2026, point 2f): the two buttons stacked, so it stays narrow.
+  { key: "decision", label: "Quote / NQ", px: 84 },
+  // Point 2e: a free-text internal comment per part (clicked open to edit).
+  { key: "comments", label: "Comments", px: 120 },
 ];
-// The first column stays put while the table scrolls sideways (narrow screens).
-const STICKY_FIRST = "[&_td:first-child]:sticky [&_td:first-child]:left-0 [&_td:first-child]:z-[1] [&_td:first-child]:bg-white [&_tr:hover_td:first-child]:bg-neutral-50 "
-  + "[&_th:first-child]:sticky [&_th:first-child]:left-0 [&_th:first-child]:z-[2]";
+// Every column but Description has a fixed width; Description takes what is left, never less than DESCRIPTION_MIN. The
+// table's least width is the sum of the columns shown (+ the tick column), so when they don't fit the screen the table
+// scrolls sideways inside its card instead of squeezing Description.
+const TICK_WIDTH = 36;
+const EDIT_WIDTH = 84; // the Action column (see the OE drawing, Edit), always last
+const DESCRIPTION_MIN = 130;
+function sheetMinWidth(shown: { key: string; px?: number }[]): number {
+  return shown.reduce((sum, c) => sum + (c.px ?? (c.key === "description" ? DESCRIPTION_MIN : 0)), TICK_WIDTH + EDIT_WIDTH);
+}
+// Tighter cells than the usual dense table, so every column fits a 1920px screen with the menu open; narrower screens
+// scroll the table sideways inside its card (nothing pinned).
+// Number columns (right-aligned) get more room on their right, so they never run into the next column's text.
+const SHEET_CELLS = "[&_td]:px-2.5! [&_th]:px-2.5! [&_td.text-right]:pr-4! [&_th.text-right]:pr-4! [&_td:last-child]:pr-3! [&_th:last-child]:pr-3!";
 const money = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // "23 Dec, 10:33" (IST): the price lookup time in the narrow Online price column (the full date is in its tooltip).
 const shortDateTime = (iso: string) => new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Kolkata" });
@@ -102,6 +121,10 @@ export default function RfqWorkingSheetPage() {
   const { data, error, loading, reload } = useApi<SheetData>(`/api/rfqs/${encodeURIComponent(id)}/sheet`);
   const rfq = data?.data;
   const [pricing, setPricing] = useState<RfqLine | null>(null);
+  const [weighing, setWeighing] = useState<RfqLine | null>(null); // the part whose weight is being typed (point 1)
+  // The part whose quote fields (MOQ, Price, supplier, supplier price, tooling, comment) are open in the side panel, and
+  // the field that was clicked.
+  const [quoting, setQuoting] = useState<{ line: RfqLine; focus: QuoteField } | null>(null);
   const [numbering, setNumbering] = useState<RfqLine | null>(null);
   const [looking, setLooking] = useState(false);
   const [pricingUp, setPricingUp] = useState(false);
@@ -109,6 +132,8 @@ export default function RfqWorkingSheetPage() {
   // The sheet, or its Log (point 1: part-wise what changed, when and by whom).
   const [view, setView] = useState<"sheet" | "log">("sheet");
   const columns = useTableColumns("rfq_working_sheet", SHEET_COLUMNS);
+  // The parts ticked on the sheet (point 2c): Send to suppliers then works on these only (none ticked = every part).
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const pack = useSupplierPack(Number(id));
   // The parts' Deere shop photos, for the large view (previous / next go through them in the sheet's order).
   const photos = (rfq?.lines ?? []).filter((l) => l.has_image).map((l) => ({
@@ -165,6 +190,10 @@ export default function RfqWorkingSheetPage() {
   const totals = rfq ? valueTotals(rfq.lines) : [];
   const noValue = rfq?.lines.filter((l) => !l.value).length ?? 0;
   const lookedUp = rfq ? lastLookup(rfq.lines) : null;
+  // Only ticks of parts still on the sheet count (a reload may drop a part).
+  const selectedIds = rfq?.lines.filter((l) => selected.has(l.id)).map((l) => l.id) ?? [];
+  const allSelected = !!rfq && rfq.lines.length > 0 && selectedIds.length === rfq.lines.length;
+  const toggle = (lineId: number) => setSelected((s) => { const next = new Set(s); if (!next.delete(lineId)) next.add(lineId); return next; });
   return (
     <>
       <BackLink />
@@ -210,7 +239,7 @@ export default function RfqWorkingSheetPage() {
                       )}
                     </Dropdown>
                     {pack.dialogs}
-                    <SupplierSender rfqId={rfq.id} onSent={reload} primary />
+                    <SupplierSender rfqId={rfq.id} lineIds={selectedIds} onSent={() => { setSelected(new Set()); reload(); }} primary />
                   </>} />
       {rfq && (
         <div className="mb-4 border-b border-line">
@@ -237,7 +266,15 @@ export default function RfqWorkingSheetPage() {
       )}
       <Panel flush>
         {rfq && rfq.lines.length > 0 && (
-          <div className="flex justify-end gap-1 border-b border-line px-4 py-2 sm:px-6"><ColumnsMenu {...columns.menu} /></div>
+          <div className="flex items-center justify-end gap-1 border-b border-line px-4 py-2 sm:px-6">
+            {selectedIds.length > 0 && (
+              <span className="mr-auto text-sm text-ink-muted">
+                {formatCount(selectedIds.length)} of {formatCount(rfq.lines.length)} parts selected for Send to suppliers ·{" "}
+                <button type="button" onClick={() => setSelected(new Set())} className="font-medium text-accent hover:underline">Clear</button>
+              </span>
+            )}
+            <ColumnsMenu {...columns.menu} />
+          </div>
         )}
         {loading && !rfq ? <TableSkeleton rows={6} columns={10} />
           : rfq && rfq.lines.length === 0 ? (
@@ -245,16 +282,25 @@ export default function RfqWorkingSheetPage() {
               No parts read from JDSN yet. On the RFQs page, open RFQ {rfq.rfq_number} and use Get details from JDSN.
             </div>
           ) : rfq ? (
-            // Description takes what is left (at least ~12rem); narrower screens scroll the table inside its card, with the
-            // first column kept in view.
-            <div className={STICKY_FIRST}>
-            <Table fixed dense minWidth="min-w-[1070px]">
+            // Description takes what is left; narrower screens scroll the table inside its card.
+            <div className={SHEET_CELLS}>
+            <Table fixed dense minWidthPx={sheetMinWidth(columns.shown)}>
               <colgroup>
-                {columns.shown.map((c) => <col key={c.key} className={c.width} />)}
+                <col className="w-9" />
+                {columns.shown.map((c) => <col key={c.key} style={c.px ? { width: c.px } : undefined} />)}
+                <col style={{ width: EDIT_WIDTH }} />
               </colgroup>
               <thead>
                 <tr>
+                  <Th className="pl-4! pr-0!">
+                    <input type="checkbox" checked={allSelected} aria-label="Select all parts"
+                           title={allSelected ? "Clear the selection" : "Select every part (Send to suppliers then sends only the selected parts)"}
+                           ref={(el) => { if (el) el.indeterminate = selectedIds.length > 0 && !allSelected; }}
+                           onChange={() => setSelected(allSelected ? new Set() : new Set(rfq.lines.map((l) => l.id)))}
+                           className="h-4 w-4 cursor-pointer align-middle accent-[var(--color-accent)]" />
+                  </Th>
                   {columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align} className="whitespace-normal! leading-tight">{c.label}</Th>))}
+                  <Th align="center">Action</Th>
                 </tr>
               </thead>
               <tbody>
@@ -267,10 +313,14 @@ export default function RfqWorkingSheetPage() {
                             <button type="button" onClick={() => setViewing(photos.findIndex((p) => p.id === l.id))} title="View the photo large"
                                     aria-label={`View the photo of ${l.part_number} large`} className="block cursor-zoom-in rounded hover:ring-2 hover:ring-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
                               {/* eslint-disable-next-line @next/next/no-img-element -- served by the API (RFQ users only), not a static asset */}
-                              <img src={`/api/rfqs/${id}/lines/${l.id}/image`} alt={`${l.part_number} from the Deere shop`} className="h-14 w-14 rounded border border-line bg-white object-contain" />
+                              <img src={`/api/rfqs/${id}/lines/${l.id}/image`} alt={`${l.part_number} from the Deere shop`} className="h-12 w-12 rounded border border-line bg-white object-contain" />
                             </button>
                           )
-                          : <span className="flex h-14 w-14 items-center justify-center rounded border border-dashed border-line text-ink-faint" title={l.shop_checked_at ? "The Deere shop has no photo" : "Not looked up yet"}><ImageOffIcon size={18} /></span>}
+                          : <span className="flex h-12 w-12 items-center justify-center rounded border border-dashed border-line text-ink-faint" title={l.shop_checked_at ? (l.shop_url ? "The Deere shop has no photo" : "Not on the Deere shop") : "Not looked up on the Deere shop yet (Look up → Images and links)"}><ImageOffIcon size={18} /></span>}
+                        {/* The part's page on the Deere shop (it was its own column). */}
+                        {l.shop_url
+                          ? <a href={l.shop_url} target="_blank" rel="noopener noreferrer" title="Open the part page on the Deere shop" className="mt-1 block text-xs font-medium text-accent hover:underline">Shop ↗</a>
+                          : null}
                       </Td>
                     ),
                     deere_pn: (
@@ -291,10 +341,14 @@ export default function RfqWorkingSheetPage() {
                           ) : <span className="font-semibold text-dec">Choose letter…</span>}
                           <span className="mt-0.5 block">
                             {l.sash_pn_source === "product" && <Badge tone="up">From Products</Badge>}
-                            {l.sash_pn_source === "rule" && <Badge>Rule · {l.commodity_letter}{l.commodity_manual ? " (chosen)" : ""}</Badge>}
+                            {l.sash_pn_source === "rule" && (
+                              <span title={`Made by the rule with commodity letter ${l.commodity_letter}${l.commodity_manual ? ", chosen by hand" : ", picked from the description"}`}>
+                                <Badge>Rule · {l.commodity_letter}{l.commodity_manual ? " ✓" : ""}</Badge>
+                              </span>
+                            )}
                             {l.sash_pn_source === "manual" && <Badge tone="warn">Typed by hand</Badge>}
                           </span>
-                          {l.sash_pn_note && <span className={`mt-1 block text-xs ${l.sash_pn ? "text-ink-muted" : "text-dec"}`}>{l.sash_pn_note}</span>}
+                          {l.sash_pn_note && <span title={l.sash_pn_note} className={`mt-1 line-clamp-2 text-xs ${l.sash_pn ? "text-ink-muted" : "text-dec"}`}>{l.sash_pn_note}</span>}
                         </button>
                         <OutdatedDrawingNote rfqId={rfq.id} line={l} onChanged={reload} />
                       </Td>
@@ -308,26 +362,36 @@ export default function RfqWorkingSheetPage() {
                         <PartSupplierNotes line={l} />
                       </Td>
                     ),
-                    shop: (
-                      <Td key="shop" className="whitespace-normal! py-3 align-top">
-                        {l.shop_url
-                          ? <a href={l.shop_url} target="_blank" rel="noopener noreferrer" title="Open the part page on the Deere shop" className="whitespace-nowrap font-medium text-accent hover:underline">Open ↗</a>
-                          : <span className="text-xs text-ink-faint">{l.shop_checked_at ? "Not on the Deere shop" : "Not looked up yet"}</span>}
+                    eau: <Td key="eau" align="right" className="tabular py-3 align-top">{l.eau ? formatQty(l.eau) : dash}</Td>,
+                    weight: (
+                      <Td key="weight" className="whitespace-normal! py-3 align-top">
+                        <button type="button" onClick={() => setWeighing(l)} className="block w-full min-w-0 text-left"
+                                title={l.weight ? "Change the weight (typed: website and link)" : "Type the weight, the website and the link"}>
+                          {l.weight
+                            ? <span className="tabular block font-medium text-ink">{formatQty(l.weight)} {l.weight_unit}</span>
+                            : <span className="font-medium text-accent hover:underline">Add weight</span>}
+                        </button>
+                        <WeightSource line={l} />
                       </Td>
                     ),
-                    eau: <Td key="eau" align="right" className="tabular py-3 align-top">{l.eau ? formatQty(l.eau) : dash}</Td>,
                     online_price: (
                       <Td key="online_price" className="whitespace-normal! py-3 align-top">
                         <button type="button" onClick={() => setPricing(l)} className="block w-full min-w-0 text-left">
                           {l.online_price ? (<>
-                            <span className="tabular block font-medium text-ink">{formatQty(l.online_price)} {l.price_currency}</span>
+                            <span className="tabular block font-medium text-ink">{money.format(Number(l.online_price))} {l.price_currency}</span>
                             <span className="block text-xs text-ink-muted">{l.price_source ? SOURCE_SHORT[l.price_source] : "—"}</span>
                             {l.price_note && <span className="block truncate text-xs text-ink-muted" title={l.price_note}>{l.price_note}</span>}
                           </>) : <span className="font-medium text-accent hover:underline">Add price</span>}
                         </button>
-                        {l.price_looked_up_at && (
-                          <span className="mt-0.5 block whitespace-nowrap text-2xs text-ink-faint" title={`Last price lookup on the Deere shop: ${formatDateTime(l.price_looked_up_at)} (IST)`}>
-                            {l.online_price ? "Looked up" : "No price"} {shortDateTime(l.price_looked_up_at)}
+                        {/* Point 4 (25 Dec): a price a person typed says who and when; "Looked up" only for one the portal fetched. */}
+                        {l.price_origin === "entered" && l.price_entered_at ? (
+                          <span className="mt-0.5 block text-2xs text-ink-faint"
+                                title={`Typed in by ${l.price_entered_by ?? "—"}, ${formatDateTime(l.price_entered_at)} (IST)${l.price_looked_up_at ? `. Last Deere shop lookup: ${formatDateTime(l.price_looked_up_at)}` : ""}`}>
+                            Entered by {l.price_entered_by ?? "—"}, {shortDateTime(l.price_entered_at)}
+                          </span>
+                        ) : l.price_looked_up_at && (
+                          <span className="mt-0.5 block text-2xs text-ink-faint" title={`Last price lookup on the Deere shop: ${formatDateTime(l.price_looked_up_at)} (IST)`}>
+                            {!l.online_price ? "No price" : l.price_origin === "looked_up" ? "Looked up" : "Shop checked"} {shortDateTime(l.price_looked_up_at)}
                           </span>
                         )}
                       </Td>
@@ -337,34 +401,84 @@ export default function RfqWorkingSheetPage() {
                         {l.value ? (
                           <span className="tabular inline-flex items-center gap-1 font-medium" title={l.price_source !== "deere_shop" ? `Price from ${l.price_source ? rfq.price_sources[l.price_source] : "—"}${l.price_note ? `: ${l.price_note}` : ""}` : undefined}>
                             {l.price_source && l.price_source !== "deere_shop" && <AlertIcon size={12} className="text-tint-amber-ink" />}
-                            {formatQty(l.value)}{l.price_currency && l.price_currency !== "USD" ? ` ${l.price_currency}` : ""}
+                            {money.format(Number(l.value))}{l.price_currency && l.price_currency !== "USD" ? ` ${l.price_currency}` : ""}
                           </span>
                         ) : dash}
                       </Td>
                     ),
                     moq: (
-                      <Td key="moq" className="py-2 align-top">
-                        <NumberInput key={`m${l.sash_moq}`} label={`MOQ of ${l.part_number}`} placeholder="MOQ" value={l.sash_moq} entered={entered(l)}
-                                     onSave={(v) => save(l, { sash_moq: v }, `${l.part_number}: MOQ ${v ? "saved" : "cleared"}.`)} />
+                      <Td key="moq" className="py-3 align-top">
+                        <CellButton align="right" add="Add MOQ" title={entered(l)} onClick={() => setQuoting({ line: l, focus: "moq" })}
+                                    value={l.sash_moq ? formatQty(l.sash_moq) : null} />
                       </Td>
                     ),
                     price: (
-                      <Td key="price" className="whitespace-normal! py-2 align-top">
-                        <NumberInput key={`p${l.sash_price}`} label={`Price of ${l.part_number}`} placeholder="Price" value={l.sash_price} entered={entered(l)}
-                                     onSave={(v) => save(l, { sash_price: v }, `${l.part_number}: Price ${v ? "saved" : "cleared"}.`)} />
-                        {l.sash_price_source && <span className="block px-2 text-right text-xs text-ink-muted">{priceSource(l.sash_price_source, l.part_number)}</span>}
-                        <QuotedSupplier rfqId={rfq.id} line={l}
-                                        onSave={(v) => save(l, { quoted_vendor_id: v }, `${l.part_number}: supplier ${v ? "saved" : "cleared"}.`)} />
+                      <Td key="price" className="whitespace-normal! py-3 align-top">
+                        <CellButton align="right" add="Add price" title={entered(l)} onClick={() => setQuoting({ line: l, focus: "price" })}
+                                    value={l.sash_price ? money.format(Number(l.sash_price)) : null} />
+                        {l.sash_price_source && <span className="block text-right text-xs text-ink-muted">{priceSource(l.sash_price_source, l.part_number, l.sash_entered_by)}</span>}
+                        <button type="button" onClick={() => setQuoting({ line: l, focus: "supplier" })} title={l.quoted_vendor_name ? `Supplier: ${l.quoted_vendor_name} (click to change)` : "The supplier this Price is based on"}
+                                className={`mt-0.5 line-clamp-2 w-full wrap-break-word text-right text-xs leading-snug ${l.quoted_vendor_id ? "text-ink-muted hover:text-accent" : "text-ink-faint hover:text-accent"}`}>
+                          {l.quoted_vendor_id ? `Supplier: ${l.quoted_vendor_name ?? "—"}` : "No supplier"}
+                        </button>
+                      </Td>
+                    ),
+                    invoice_rate: (
+                      <Td key="invoice_rate" align="right" className="whitespace-normal! py-3 align-top">
+                        <InvoiceRate rate={l.invoice_rate} part={l.part_number} />
+                      </Td>
+                    ),
+                    supplier_price: (
+                      <Td key="supplier_price" className="py-3 align-top">
+                        <CellButton align="right" add="Add price" onClick={() => setQuoting({ line: l, focus: "supplier_price" })}
+                                    title={l.supplier_price_at ? `Last saved ${formatDateTime(l.supplier_price_at)} by ${l.supplier_price_by ?? "—"}` : "The price the supplier quoted (1 piece)"}
+                                    value={l.supplier_price ? `${money.format(Number(l.supplier_price))} ${l.supplier_price_currency ?? "USD"}` : null} />
+                      </Td>
+                    ),
+                    comments: (
+                      <Td key="comments" className="whitespace-normal! py-3 align-top">
+                        <button type="button" onClick={() => setQuoting({ line: l, focus: "comment" })} className="group block w-full min-w-0 text-left"
+                                title={l.internal_comment ? `${l.internal_comment}\n\nClick to edit` : "Add an internal comment (never goes to a supplier)"}>
+                          {l.internal_comment ? (<>
+                            <span className="line-clamp-3 whitespace-pre-line wrap-break-word text-sm text-ink group-hover:text-accent">{l.internal_comment}</span>
+                            {l.internal_comment_at && <span className="mt-0.5 block text-2xs text-ink-faint">{l.internal_comment_by ?? "—"}, {shortDateTime(l.internal_comment_at)}</span>}
+                          </>) : <span className="font-medium text-accent group-hover:underline">Add comment</span>}
+                        </button>
                       </Td>
                     ),
                     tooling: (
-                      <Td key="tooling" className="py-2 align-top">
-                        <NumberInput key={`t${l.sash_tooling_cost}`} label={`Tooling cost of ${l.part_number}`} placeholder="Cost" value={l.sash_tooling_cost} entered={entered(l)}
-                                     onSave={(v) => save(l, { sash_tooling_cost: v }, `${l.part_number}: Tooling cost ${v ? "saved" : "cleared"}.`)} />
+                      <Td key="tooling" className="py-3 align-top">
+                        <CellButton align="right" add="Add cost" title={entered(l)} onClick={() => setQuoting({ line: l, focus: "tooling" })}
+                                    value={l.sash_tooling_cost ? money.format(Number(l.sash_tooling_cost)) : null} />
+                      </Td>
+                    ),
+                    decision: (
+                      <Td key="decision" data-keep className="whitespace-normal! py-2.5 align-top">
+                        <PartDecision compact rfqId={rfq.id} line={l} onSaved={reload} />
                       </Td>
                     ),
                   };
-                  return <tr key={l.id} className="text-sm hover:bg-neutral-50">{columns.shown.map((c) => cells[c.key])}</tr>;
+                  // An NQ part is faded (its cells' contents); its tick, Quote / NQ and Action stay clear.
+                  const nq = l.decision === "nq";
+                  return (
+                    <tr key={l.id} className={`text-sm hover:bg-neutral-50 ${nq ? "[&>td:not([data-keep])>*]:opacity-50" : ""}`}>
+                      <Td data-keep className="pl-4! pr-0! py-3 align-top">
+                        <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.part_number ?? `quote # ${l.quote_number}`}`}
+                               className="h-4 w-4 cursor-pointer accent-[var(--color-accent)]" />
+                      </Td>
+                      {columns.shown.map((c) => cells[c.key])}
+                      <Td data-keep align="center" className="py-2.5 align-top">
+                        <span className="inline-flex items-center gap-1">
+                        <OeDrawing rfqId={rfq.id} line={l} icon />
+                        <button type="button" onClick={() => setQuoting({ line: l, focus: "price" })} aria-label={`Edit the quote of ${l.part_number}`}
+                                title="Edit MOQ, Price, supplier, supplier price, tooling cost and comment"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-white text-ink-muted hover:border-accent hover:text-accent">
+                          <PencilIcon size={14} />
+                        </button>
+                        </span>
+                      </Td>
+                    </tr>
+                  );
                 })}
               </tbody>
             </Table>
@@ -372,6 +486,10 @@ export default function RfqWorkingSheetPage() {
           ) : null}
       </Panel>
       </>}
+      {quoting && rfq && <QuoteSheet key={`${quoting.line.id}-${quoting.focus}`} rfqId={rfq.id} line={quoting.line} focus={quoting.focus} onClose={() => setQuoting(null)}
+                                     onSave={async (body, done) => { const ok = await save(quoting.line, body, done); if (ok) setQuoting(null); return ok; }} />}
+      {weighing && <WeightSheet line={weighing} onClose={() => setWeighing(null)}
+                                onSave={async (body, done) => { if (await save(weighing, body, done)) setWeighing(null); }} />}
       {pricing && rfq && <PriceSheet line={pricing} sources={rfq.price_sources} onClose={() => setPricing(null)}
                                      onSave={async (body, done) => { if (await save(pricing, body, done)) setPricing(null); }} />}
       {viewing !== null && photos[viewing] && <ImageViewer images={photos} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />}
@@ -390,8 +508,8 @@ function BackLink() {
 }
 
 // Under SASH's Price: where it came from; the SASH invoice opens in a window (at the part's rows of a dispatched list).
-function priceSource(s: NonNullable<RfqLine["sash_price_source"]>, part: string | null): ReactNode {
-  if (s.source === "entered") return "Typed in";
+function priceSource(s: NonNullable<RfqLine["sash_price_source"]>, part: string | null, by: string | null): ReactNode {
+  if (s.source === "entered") return by ? `Typed by ${by}` : "Typed in";
   if (s.source === "product") return "From Product table";
   if (!s.invoice) return "From invoice";
   return <>From invoice <InvoiceNumberLink number={s.invoice} kind={s.kind} part={part ?? undefined} />{s.invoice_date ? ` (${formatDate(s.invoice_date)})` : ""}</>;
@@ -402,43 +520,16 @@ function entered(l: RfqLine): string | undefined {
   return l.sash_entered_at ? `Last saved ${formatDateTime(l.sash_entered_at)} by ${l.sash_entered_by ?? "—"}` : undefined;
 }
 
-// A number SASH fills in (MOQ, Price, Tooling Cost): a box, saved when it is left or on Enter (Escape puts the saved
-// value back); blank clears it. Only numbers of 0 or more (commas allowed): anything else stays in the box in red and is
-// not sent. Shows Saving…, a tick once saved, red when the save failed (the toast says why). Rendered with key = the
-// saved value, so a reload with a new value starts it afresh.
-function NumberInput({ label, placeholder, value, entered, onSave }: {
-  label: string; placeholder: string; value: string | null; entered?: string; onSave: (value: string) => Promise<boolean>;
+// A value on the sheet that opens its side panel: the value, or "Add …" when there is none.
+function CellButton({ value, add, align = "left", title, onClick }: {
+  value: ReactNode | null; add: string; align?: "left" | "right"; title?: string; onClick: () => void;
 }) {
-  const [text, setText] = useState(value ?? "");
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "invalid" | "failed">("idle");
-  async function commit() {
-    const typed = text.trim();
-    if (state === "saving") return;
-    if (typed === (value ?? "")) { setState((s) => (s === "saved" ? s : "idle")); return; }
-    const n = Number(typed.replace(/,/g, ""));
-    if (typed && (!Number.isFinite(n) || n < 0)) { setState("invalid"); return; }
-    setState("saving");
-    setState((await onSave(typed)) ? "saved" : "failed");
-  }
-  const bad = state === "invalid" || state === "failed";
   return (
-    <span className="relative block">
-      {state === "saved" && <CheckIcon size={13} className="pointer-events-none absolute left-1.5 top-2.5 text-inc" aria-hidden />}
-      <input value={text} onChange={(e) => { setText(e.target.value); if (state !== "saving") setState("idle"); }} onBlur={commit}
-             onKeyDown={(e) => {
-               if (e.key === "Enter") e.currentTarget.blur();
-               if (e.key === "Escape") { setText(value ?? ""); setState("idle"); }
-             }}
-             inputMode="decimal" aria-label={label} aria-invalid={bad || undefined} placeholder={placeholder} disabled={state === "saving"}
-             title={state === "invalid" ? "A number of 0 or more (blank clears it)" : entered}
-             className={`tabular h-8 w-full rounded-md border bg-white px-2 text-right text-sm placeholder:text-ink-faint focus:outline-none focus:ring-2 disabled:opacity-60 ${
-               bad ? "border-dec focus:ring-dec/20" : "border-neutral-300 hover:border-neutral-400 focus:border-accent focus:ring-accent/20"}`} />
-      {state !== "idle" && state !== "saved" && (
-        <span className={`block px-1 text-right text-xs ${bad ? "text-dec" : "text-ink-muted"}`}>
-          {state === "saving" ? "Saving…" : state === "invalid" ? "0 or more" : "Not saved"}
-        </span>
-      )}
-    </span>
+    <button type="button" onClick={onClick} title={title} className={`group block w-full min-w-0 ${align === "right" ? "text-right" : "text-left"}`}>
+      {value != null
+        ? <span className="tabular font-medium text-ink group-hover:text-accent">{value}</span>
+        : <span className="font-medium text-accent group-hover:underline">{add}</span>}
+    </button>
   );
 }
 

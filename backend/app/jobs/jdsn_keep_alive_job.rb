@@ -37,6 +37,11 @@ class JdsnKeepAliveJob < ApplicationJob
   end
 
   def perform
+    # Off on a developer laptop: the schedule must not sign in to Deere from there. JDSN_KEEP_ALIVE=1 turns it on.
+    if Rails.env.development? && ENV["JDSN_KEEP_ALIVE"] != "1"
+      return Rails.logger.info("[jdsn_keepalive] off in development (JDSN_KEEP_ALIVE=1 turns it on): skipped")
+    end
+
     token = SecureRandom.hex(8)
     return log("another Deere run is going: skipped") unless PortalSync.lock(token)
 
