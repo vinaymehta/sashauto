@@ -409,7 +409,9 @@ module Rfqs
       # the value beside its caption, else just under it
       value_of = lambda do |label, pattern = nil|
         right = lines[label.line].select { |w| w.box.x0 > label.box.x1 - 1 }.sort_by { |w| w.box.x0 }
-        right = zone.select { |w| w.box.y0 > label.box.y1 - 1 && w.box.y0 < label.box.y1 + 30 && (w.box.x0 - label.box.x0).between?(-3, 150) }
+        # "Under" starts below the caption's middle: a value tucked close under it can start a little above the
+        # caption's bottom edge (RFQ 714253: "1:1" 1.3 pt above the bottom of "SCALE"), and was missed (point 7).
+        right = zone.select { |w| w.box.y0 > label.box.y0 + label.box.height / 2.0 && w.box.y0 < label.box.y1 + 30 && (w.box.x0 - label.box.x0).between?(-3, 150) }
                     .sort_by { |w| [ w.box.y0.round, w.box.x0 ] } if right.empty?
         pattern ? right.find { |w| w.text.match?(pattern) }&.text : clean_words(right.take_while { |w| !(w.text.match?(TITLE_LABEL) && (caption?(w) || w.text.end_with?(":"))) })
       end
