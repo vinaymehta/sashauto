@@ -18,6 +18,18 @@ class SecurePortal
   # words, else by an Okta-style name (never the sign-in page's "Keep me signed in", rememberMe).
   REMEMBER_DEVICE_LABEL = /remember\s+(this\s+)?device|don.?t\s+(challenge|ask)/i
   REMEMBER_DEVICE_CSS = "input[type=checkbox][name*=rememberDevice i], input[type=checkbox][name*=remember_device i]".freeze
+  # Deere's sign-in page (Okta), the same for the order sync and JDSN (JdsnRfqPortal#sign_in_on_sso_page): the username
+  # and password fields, their Next / Verify button, and the "Keep me signed in" box of the username page.
+  SSO_USERNAME_CSS = 'input[name="identifier"]'.freeze
+  SSO_PASSWORD_CSS = 'input[type="password"]'.freeze
+  SSO_SUBMIT_CSS = 'input.button.button-primary, input[type="submit"]'.freeze
+  KEEP_SIGNED_IN_CSS = 'input[name="rememberMe"]'.freeze
+  # The button of Deere's "Stay signed in?" page (after the password or the SMS code). Never "Don't stay signed in".
+  STAY_SIGNED_IN_TEXT = /\Astay\s+signed\s+in\z/i
+  STAY_SIGNED_IN_CSS = "button, a, input[type=submit], input[type=button], [role=button]".freeze
+  # Screenshots of the page Deere shows right after an SMS code (#record_page), kept RECORD_DAYS days.
+  RECORD_DIR = Rails.root.join("storage", "sign_in_pages").to_s
+  RECORD_DAYS = 30
   # The OtpHandoff request the Deere sync popup shows (Api::PortalSyncController).
   OTP_KEY = 'secure_portal'.freeze
 
@@ -112,21 +124,19 @@ class SecurePortal
   def login
     open_page(LOGIN_URL)
     sleep 3
-    input_email = @driver.find_element(css: 'input[name="identifier"]')
+    input_email = @driver.find_element(css: SSO_USERNAME_CSS)
     input_email.send_keys(AppConfig.portal_username)
     sleep 3
-    remember_me = @driver.find_element(css: 'input[name="rememberMe"]')
-    @driver.execute_script("arguments[0].click();", remember_me)
+    tick_keep_me_signed_in
     sleep 3
-    submit_button = @driver.find_element(css: 'input.button.button-primary')
-    submit_button.click
+    sign_in_button.click
     sleep 3
-    input_password = @driver.find_element(css: 'input[type="password"]')
+    input_password = @driver.find_element(css: SSO_PASSWORD_CSS)
     input_password.send_keys(AppConfig.portal_password)
     sleep 3
-    submit_button = @driver.find_element(css: 'input.button.button-primary')
-    submit_button.click
+    sign_in_button.click
     sleep 5
+    stay_signed_in
     puts "First title: -> #{@driver.title}"
     @session_store.capture_storage(@driver)
     @session_store.save(@driver) # keep the SSO session even if the OTP step below times out
@@ -156,6 +166,8 @@ class SecurePortal
     puts "OTP received, submitting"
     enter_otp(code)
     handoff.finish
+    record_page("after_sms_code")
+    stay_signed_in # before the check below: its button looks like the code page's
     raise OtpRejected, "Deere rejected the OTP. Click Sync again to get a new code." if otp_form?
 
     @session_store.capture_storage(@driver)
@@ -208,6 +220,58 @@ class SecurePortal
     puts box.selected? ? "Ticked \"Remember this device\"" : "Could not tick \"Remember this device\""
   rescue Selenium::WebDriver::Error::WebDriverError => e
     puts "Remember this device: #{e.class.name.demodulize}"
+  end
+
+  # The Next / Verify button of Deere's sign-in page.
+  def sign_in_button
+    @driver.find_elements(css: SSO_SUBMIT_CSS).find(&:displayed?) or
+      raise "SecurePortal: no Next / Verify button on Deere's sign-in page (#{@driver.title})"
+  end
+
+  # The "Keep me signed in" box of Deere's username page, for the order sync and JDSN: ticked when it is not yet (a
+  # click switches it, so never when it is). Okta hides the real box behind a styled one: clicked with JavaScript.
+  def tick_keep_me_signed_in
+    boxes = @driver.find_elements(css: KEEP_SIGNED_IN_CSS)
+    box = boxes.find(&:displayed?) || boxes.first
+    return puts("No \"Keep me signed in\" box on this page") unless box
+    return if box.selected?
+
+    @driver.execute_script("arguments[0].click();", box)
+    puts box.selected? ? "Ticked \"Keep me signed in\"" : "Could not tick \"Keep me signed in\""
+  rescue Selenium::WebDriver::Error::WebDriverError => e
+    puts "Keep me signed in: #{e.class.name.demodulize}"
+  end
+
+  # Deere's "Stay signed in?" page (Okta's keep me signed in), after the password or the SMS code: clicks Stay signed in,
+  # so Deere's sign-in lasts as long as Deere allows instead of ending after a day and asking for a new SMS code. True
+  # when the page was there.
+  def stay_signed_in
+    button = @driver.find_elements(css: STAY_SIGNED_IN_CSS).find do |el|
+      el.displayed? && (el.text.presence || el.attribute("value")).to_s.squish.match?(STAY_SIGNED_IN_TEXT)
+    end
+    return false unless button
+
+    button.click
+    sleep 5
+    @wait.until { @driver.execute_script("return document.readyState") == "complete" }
+    puts "Clicked \"Stay signed in\""
+    true
+  rescue Selenium::WebDriver::Error::WebDriverError => e
+    puts "Stay signed in: #{e.class.name.demodulize}"
+    false
+  end
+
+  # Logs the page's title and address and keeps a screenshot (RECORD_DIR/<session>_<tag>_<time>.png), so what Deere
+  # shows at that step can be seen later. Never stops the run.
+  def record_page(tag)
+    FileUtils.mkdir_p(RECORD_DIR)
+    Dir.glob(File.join(RECORD_DIR, "*.png")).each { |f| File.delete(f) if File.mtime(f) < RECORD_DAYS.days.ago }
+    file = File.join(RECORD_DIR, "#{session_key}_#{tag}_#{Time.current.strftime("%Y%m%d%H%M%S")}.png")
+    @driver.save_screenshot(file)
+    uri = URI.parse(@driver.current_url)
+    puts "Page #{tag}: \"#{@driver.title}\" #{uri.host}#{uri.path} (screenshot #{file})"
+  rescue StandardError => e
+    puts "Page #{tag}: not recorded (#{e.class.name.demodulize})"
   end
 
   def enter_otp(code)

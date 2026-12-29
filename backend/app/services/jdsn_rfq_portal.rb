@@ -58,12 +58,9 @@ class JdsnRfqPortal < SecurePortal
   # What a clickable control is, for click_text: links, buttons, inputs, tabs and menu items.
   CLICKABLE = "self::a or self::button or self::input or self::li or self::span or self::label or self::div or self::td".freeze
   STEP_TIMEOUT = 30
-  # Deere's main sign-in (Okta), which Quote Search goes through once that sign-in has ended: its username and password
-  # fields and their Next / Verify button (the order sync's sign-in, SecurePortal#login, uses the same page).
+  # Deere's main sign-in (Okta), which Quote Search goes through once that sign-in has ended. Its fields and buttons
+  # are the order sync's (SecurePortal::SSO_USERNAME_CSS …): the same page.
   SSO_HOST = "sso.johndeere.com".freeze
-  SSO_USERNAME_CSS = 'input[name="identifier"]'.freeze
-  SSO_PASSWORD_CSS = 'input[type="password"]'.freeze
-  SSO_SUBMIT_CSS = 'input.button.button-primary, input[type="submit"]'.freeze
   # The Bulk Quote page builds its quote grid slowly for big RFQs (through the VPN): 30 s was not always enough.
   GRID_TIMEOUT = 90
   # A Quote # link of the Bulk Quote grid (it opens that quote line's pop-up).
@@ -219,6 +216,8 @@ class JdsnRfqPortal < SecurePortal
     enter_otp(code)
     handoff.finish
     settle
+    record_page("after_sms_code")
+    settle if stay_signed_in # before the check below: its button looks like the code page's
     raise OtpRejected, "Deere rejected the SMS code. Click Sync from JDSN again to get a new code." if otp_form?
 
     @session_store.capture_storage(@driver)
@@ -310,17 +309,21 @@ class JdsnRfqPortal < SecurePortal
       if (field = visible_element(SSO_USERNAME_CSS))
         field.clear
         field.send_keys(AppConfig.portal_username)
-        box = visible_element('input[name="rememberMe"]') || @driver.find_elements(css: 'input[name="rememberMe"]').first
-        @driver.execute_script("arguments[0].click();", box) if box && !box.selected?
+        tick_keep_me_signed_in
       elsif (field = visible_element(SSO_PASSWORD_CSS))
         field.send_keys(AppConfig.portal_password)
+      elsif stay_signed_in # Deere's "Stay signed in?" page after the password
+        settle
+        break unless sso_page?
+
+        next
       else
         verify_otp # not a username or password page: the SMS code (a person's run), else the run stops
         break unless sso_page?
 
         next
       end
-      (visible_element(SSO_SUBMIT_CSS) or raise "no Next / Verify button on Deere's sign-in page (#{@driver.title})").click
+      sign_in_button.click
       sleep 6
       settle
       break unless sso_page?
