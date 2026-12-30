@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { RfqLine } from "@/lib/types";
-import { AlertIcon } from "@/components/icons";
+import { AlertIcon, ChevronDownIcon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 
 // SASH feedback 22 Dec 2026, point 4: a part whose letter must be chosen, or whose drawing was sanitised under an older
@@ -102,12 +102,16 @@ function WarningRow({ line, tag, children, action }: { line: RfqLine; tag: strin
   );
 }
 
+// Rows the box shows before "Show all": a long list (36 parts without a letter) must not push the working sheet down.
+const PREVIEW_ROWS = 3;
+
 // The box at the top: every part with no SASH PN (why, and Choose letter), a SASH PN that is the Deere number, and every
-// drawing under an old SASH PN (Sanitise again). `onChoose` opens the letter dialog on the working sheet; without it
-// (the RFQ panel) it links there.
+// drawing under an old SASH PN (Sanitise again). The first PREVIEW_ROWS, then "Show all". `onChoose` opens the letter
+// dialog on the working sheet; without it (the RFQ panel) it links there.
 export function SashPnWarnings({ rfqId, lines, onChanged, onChoose }: {
   rfqId: number; lines: RfqLine[]; onChanged: () => void; onChoose?: (line: RfqLine) => void;
 }) {
+  const [all, setAll] = useState(false);
   const noNumber = lines.filter((l) => !l.sash_pn);
   // A SASH PN saved before point 2 refused it: it is (or carries) the Deere part number.
   const deere = lines.filter((l) => l.sash_pn && l.sash_pn_problem);
@@ -127,23 +131,30 @@ export function SashPnWarnings({ rfqId, lines, onChanged, onChoose }: {
         </div>
       </div>
       <ul className="divide-y divide-neutral-100">
-        {noNumber.map((l) => (
+        {[...noNumber.map((l) => (
           <WarningRow key={`n${l.id}`} line={l} tag="No SASH PN" action={choose(l, "Choose letter")}>{reasonText(l.sash_pn_note)}</WarningRow>
-        ))}
-        {deere.map((l) => (
+        )),
+        ...deere.map((l) => (
           <WarningRow key={`d${l.id}`} line={l} tag="Deere number"
                       action={l.sash_pn_source === "product" ? null : choose(l, "Change SASH PN")}>
             SASH PN {l.sash_pn_problem}: suppliers would see Deere&apos;s number.{" "}
             {l.sash_pn_source === "product" ? `It comes from Products: correct ${l.part_number}'s SASH Part on Products.` : "Give it SASH's own SASH PN."}
           </WarningRow>
-        ))}
-        {outdated.map((l) => (
+        )),
+        ...outdated.map((l) => (
           <WarningRow key={`o${l.id}`} line={l} tag="Drawing" action={<SanitiseButton rfqId={rfqId} line={l} onChanged={onChanged} />}>
             {outdatedDrawings(l).length > 0 ? `SASH PN is now ${l.sash_pn}, but the drawing still shows ${outdatedDrawings(l).map(oldNumber).join(", ")}.`
               : `SASH PN is now ${l.sash_pn}, but the drawing has no sanitised copy yet.`}
           </WarningRow>
-        ))}
+        ))].slice(0, all ? undefined : PREVIEW_ROWS)}
       </ul>
+      {count > PREVIEW_ROWS && (
+        <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all}
+                className="flex w-full items-center justify-center gap-1.5 border-t border-neutral-100 px-4 py-2 text-sm font-medium text-accent hover:bg-subtle">
+          {all ? "Show fewer" : `Show all ${count} parts`}
+          <ChevronDownIcon size={14} className={all ? "rotate-180" : ""} />
+        </button>
+      )}
     </div>
   );
 }

@@ -82,8 +82,9 @@ export function QuoteSubmittedSwitch({ rfq, onSaved }: { rfq: Rfq; onSaved: (rfq
         </button>
       )}
       {asking !== null && (
-        <ConfirmDialog title={`Quote submitted: ${asking ? "Y" : "N"}?`} tone="primary" confirmLabel={`Yes, set ${asking ? "Y" : "N"}`} busyLabel="Saving…"
-                       busy={busy} error={error} onCancel={() => setAsking(null)} onConfirm={() => change(asking)}>
+        <ConfirmDialog title={asking ? "Mark the quote as submitted?" : "Mark the quote as not submitted?"} tone="primary"
+                       confirmLabel={asking ? "Mark as submitted" : "Mark as not submitted"} busyLabel="Saving…"
+                       busy={busy} error={error} closeOnOutside={false} onCancel={() => setAsking(null)} onConfirm={() => change(asking)}>
           <p>
             RFQ {rfq.rfq_number}: {asking ? "the quote went to Deere (Y)." : "the quote has not gone to Deere (N)."} Your name and the time are
             saved with it, and you can undo it for 30 minutes.

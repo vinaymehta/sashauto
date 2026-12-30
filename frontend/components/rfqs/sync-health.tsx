@@ -27,7 +27,8 @@ const SHORT: Record<RfqEntity, string> = { india: "SASH India", inc: "SASH Inc" 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // "Last synced: date, time" beside Sync from JDSN: when the RFQ lists were last downloaded from JDSN (both entities; the
-// older one counts). Amber with a warning when that is more than a day ago, or an entity has never been synced.
+// older one counts). Amber with a warning, and how many days ago ("26 days ago"), when that is more than a day ago, or
+// an entity has never been synced.
 export function LastSynced({ status }: { status?: RfqSyncStatus }) {
   const last = (status as (RfqSyncStatus & SyncExtras) | undefined)?.last_synced;
   const [now, setNow] = useState(() => Date.now());
@@ -38,17 +39,20 @@ export function LastSynced({ status }: { status?: RfqSyncStatus }) {
   if (!last) return null;
   const old = !last.at || now - new Date(last.at).getTime() > DAY_MS;
   const stale = old || last.missing.length > 0;
+  // Calendar days in India time (synced 4 Dec, today 30 Dec: 26 days ago), not full 24-hour periods.
+  const days = last.at ? Math.round((Date.parse(todayIst(new Date(now))) - Date.parse(todayIst(new Date(last.at)))) / DAY_MS) : 0;
+  const ago = `${days} day${days === 1 ? "" : "s"} ago`;
   const title = [
     ...(["india", "inc"] as RfqEntity[]).map((e) => `${SHORT[e]} RFQ list: ${last.lists[e] ? formatDateTime(last.lists[e]) : "never synced from JDSN"}`),
     `Parts and drawings last read: ${last.details_at ? formatDateTime(last.details_at) : "never"}`,
-    ...(stale ? ["More than 1 day old: run Sync from JDSN."] : []),
+    ...(stale ? [`${old && last.at ? `Synced ${ago}` : "Not synced for every entity"}: run Sync from JDSN.`] : []),
   ].join("\n");
   return (
     <span title={title}
           className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${stale ? "border-status-busy/30 bg-status-busy-bg font-medium text-status-busy" : "border-line bg-white text-ink-muted"}`}>
       {stale && <AlertIcon size={13} />}
       Last synced: {last.at ? formatDateTime(last.at) : "never"}
-      {stale && last.at && <span className="font-normal">· more than 1 day old</span>}
+      {old && last.at && days >= 1 && <span className="font-normal">· {ago}</span>}
       {last.missing.length > 0 && <span className="font-normal">· {last.missing.map((e) => SHORT[e]).join(", ")} never</span>}
     </span>
   );

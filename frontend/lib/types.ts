@@ -1155,7 +1155,9 @@ export interface Rfq {
   details_synced_at: string | null; // parts and drawings last read from the RFQ in JDSN (null: not yet)
   details_error: string | null; // what went wrong on that read
   no_quote: boolean; // SASH answered No Quote on every line in JDSN (details_error says so): nothing to read or prepare
-  line_counts: { lines: number; without_drawing: number; requested: number; quote?: number; nq?: number }; // its parts: all, without drawing, comment confirmed or posted, decided Quote / NQ
+  // its parts: all, without drawing, drawing in JDSN but no file in the app yet, drawing not read yet, comment confirmed
+  // or posted, decided Quote / NQ
+  line_counts: { lines: number; without_drawing: number; not_downloaded?: number; not_checked?: number; requested: number; quote?: number; nq?: number };
 }
 
 // One part of an RFQ (a quote line in JDSN) with its Deere drawings and the "no drawing" comment's state.
@@ -1269,11 +1271,13 @@ export interface RfqLogEntry {
   quote_number: string | null;
   part_number: string | null;
   sash_pn: string | null;
+  group: string; // the part it is about ("q:<quote #>", "p:<Deere PN>") or "rfq" (the whole RFQ): the part-wise Log's headings
   text: string;
 }
 export interface RfqLogPage {
   data: RfqLogEntry[];
   meta: PageMeta;
+  group_counts: Record<string, number>; // each part's (group's) number of changes, every page
   options: {
     parts: { quote_number: string; part_number: string | null; sash_pn: string | null; listed: boolean }[];
     who: { key: string; name: string }[];

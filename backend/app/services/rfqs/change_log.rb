@@ -6,9 +6,11 @@ module Rfqs
   # with its part. Views and downloads that change nothing (a drawing opened, the working sheet downloaded) are left out.
   #
   #   log = Rfqs::ChangeLog.new(rfq)
-  #   log.entries   # => [{ id:, at:, who:, who_key:, type:, type_label:, quote_number:, part_number:, sash_pn:, text: }], latest first
+  #   log.entries   # => [{ id:, at:, who:, who_key:, type:, type_label:, quote_number:, part_number:, sash_pn:, group:, text: }], latest first
   #   log.options(entries)   # => { parts:, who:, types: } for the filters
   #   log.filter(entries, part: "NS950", who: "sync", type: "drawing", from: Date, to: Date)
+  #   log.part_wise(entries)   # => the same, part by part in the sheet's order (the whole RFQ's last), each latest first
+  #   log.group_counts(entries)   # => { group => changes }
   class ChangeLog
     ACTIONS = %w[rfq.line_updated rfq.part_decision rfq.drawing_sanitised rfq.requirement_edited rfq.drawing_comment_confirmed
                  rfq.drawing_comment_cancelled rfq.sent_to_supplier rfq.supplier_send_taken_back rfq.updated
@@ -40,6 +42,8 @@ module Rfqs
     }.freeze
     DRAWING_STATUS = { "found" => "has drawing", "none" => "no drawing", "unknown" => "not checked" }.freeze
     DATE_FIELDS = %w[first_use_date].freeze
+    # The group of the changes about the whole RFQ, not one part (#part_wise).
+    WHOLE_RFQ = "rfq".freeze
 
     def initialize(rfq)
       @rfq = rfq
@@ -58,7 +62,8 @@ module Rfqs
         who_key, who = who(log)
         expand(log).each_with_index.map do |(type, part, text), i|
           { id: "#{log.id}-#{i}", at: log.created_at, who: who, who_key: who_key, type: type, type_label: TYPES[type],
-            quote_number: part&.dig(:quote_number), part_number: part&.dig(:part_number), sash_pn: part&.dig(:sash_pn), text: text }
+            quote_number: part&.dig(:quote_number), part_number: part&.dig(:part_number), sash_pn: part&.dig(:sash_pn),
+            group: group_of(part), text: text }
         end
       end
     end
@@ -86,7 +91,32 @@ module Rfqs
       end
     end
 
+    # Part-wise (feedback: the Log shows each part's changes together): the RFQ's parts in the working sheet's order (listed
+    # parts first, then by quote #), then parts no longer on the RFQ, then the whole RFQ's changes; each part's latest
+    # first (`entries` come latest first, and the sort keeps that order inside a part).
+    def part_wise(entries)
+      rank = @lines.sort_by { |l| [ l.listed ? 0 : 1, l.quote_number.to_s ] }.each_with_index.to_h { |l, i| [ group_of(quote_number: l.quote_number), i ] }
+      entries.each_with_index.sort_by do |e, i|
+        place = e[:group] == WHOLE_RFQ ? [ 2, 0 ] : rank.key?(e[:group]) ? [ 0, rank[e[:group]] ] : [ 1, e[:group] ]
+        [ place, i ]
+      end.map(&:first)
+    end
+
+    # How many changes each part (group) has in `entries`: shown in each part's heading, also on a page that starts
+    # half-way through a part.
+    def group_counts(entries)
+      entries.each_with_object(Hash.new(0)) { |e, counts| counts[e[:group]] += 1 }
+    end
+
     private
+
+    # The part an entry is about, as one key: "q:<quote #>", else "p:<Deere PN>", else WHOLE_RFQ.
+    def group_of(part)
+      return "q:#{part[:quote_number]}" if part&.dig(:quote_number).present?
+      return "p:#{SashPartNumber.bare(part[:part_number])}" if part&.dig(:part_number).present?
+
+      WHOLE_RFQ
+    end
 
     def who(log)
       return [ "u#{log.user_id}", log.user&.name || "User #{log.user_id}" ] if log.user_id

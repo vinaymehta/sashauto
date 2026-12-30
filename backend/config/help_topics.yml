@@ -221,7 +221,7 @@
           - ["**Version**", "An earlier John Deere file; **Version** on **Orders** shows the orders as they were in it."]
           - ["First upload", "The first file of a business: it has nothing to compare with, so changes show from the next file on."]
           - ["**Rows processed**", "The order rows the app read from the file, and from how many Excel rows."]
-          - ["**Uploaded rows**", "The tab listing every order row stored from the file, with its Qty and its Qty in the previous file."]
+          - ["**Uploaded rows**", "The tab listing every order row stored from the file, with its quantity and its quantity in the previous file."]
           - ["**Quantity**, **Address**, **MOQ**, **Ship To**, **Ageing**", "The emails sent for a file: quantity changes, Ship To address changes, parts below MOQ, orders going to another address, and open orders by age."]
           - ["**Sent** / **Sending** / **Failed**", "Whether that email has gone out; a failed one is tried again by itself."]
     - heading: Tips
@@ -295,14 +295,14 @@
         - text: "After you upload a file, click it in the bell (**Notifications**) to open its page. On **Orders**, the **Changes** tab shows the same for the latest file."
           image: file-changes-boxes
           page: /orders
-        - text: "The boxes count the changes: **Quantity up**, **Quantity down**, **Rows added** (new ship dates) and **Rescheduled** (same Qty, date moved). To list only one kind, click **Filter**, open **Change** and pick it, for example **↓ Qty down**."
+        - text: "The boxes count the changes: **Quantity up**, **Quantity down**, **Rows added** (new ship dates) and **Rescheduled** (same quantity, date moved). To list only one kind, click **Filter**, open **Change** and pick it, for example **↓ Quantity down**."
         - text: "Each row shows the **Change**, the **Difference**, the **Old** and **New** value, and the order it is on. Use the search box or **Filter** to find a PO or part."
           image: file-changes-list
           page: /orders
         - text: "To compare any two files, go to **Orders** and click **Compare versions**."
           image: compare-button
           page: /orders
-        - text: "Pick the **Old version** on the left and the **New version** on the right. Click a coloured button, for example **Qty down**, to see only those lines."
+        - text: "Pick the **Old version** on the left and the **New version** on the right. Click a coloured button, for example **↓ Quantity down**, to see only those lines."
           image: compare-page
           page: /orders/compare
     - heading: "What you can do here"
@@ -316,18 +316,18 @@
         - "Click a PO or part number to open its summary."
         - "On **Compare versions**, pick the **Old version** and the **New version**; the button between them swaps the two."
         - "There, pick a **Type** (**Order**, **Firm** or **Forecast**), click **All changes** or a coloured button to see one kind, and search a PO, part number or description."
-        - "Each line there shows the old and new Qty and Ship date side by side: old in red, new in green."
+        - "Each line there shows the old and new quantity and Ship date side by side: old in red, new in green."
     - heading: "Words on this page"
       table:
         columns: ["Word", "What it means"]
         rows:
-          - ["**↑ Qty up** / **↓ Qty down**", "John Deere wants more, or less, on this order line; a new Qty of 0 means it wants none any more."]
+          - ["**↑ Quantity up** / **↓ Quantity down**", "John Deere wants more, or less, on this order line; a new quantity of 0 means it wants none any more."]
           - ["**+ Row added** / **+ New line**", "A ship date or order line that was not in the old file."]
           - ["**− Row removed** / **− Line removed**", "An order line that is not in the new file any more."]
           - ["**Date moved** / **Rescheduled**", "The same quantity moved to a new ship date on the same PO line."]
           - ["**Address**", "The Ship To address of the order line changed."]
-          - ["**Other change**", "On **Compare versions**: the Qty is the same, but the Type, Due Date or Ship To changed."]
-          - ["**Difference**", "How much the Qty went up (+) or down (−)."]
+          - ["**Other change**", "On **Compare versions**: the quantity is the same, but the Type, Due Date or Ship To changed."]
+          - ["**Difference**", "How much the quantity went up (+) or down (−)."]
           - ["**Old** / **New**", "The value in the earlier file and in the new one: old in red and struck through, new in green."]
           - ["**Version**", "An earlier John Deere file; **Version** on **Orders** shows its orders and its changes."]
           - ["**Compare versions**", "Shows what changed between any two files of one business."]
@@ -374,7 +374,8 @@
         - "**Dispatched** tab: sent from SASH Faridabad, not yet at SASH US."
         - "**Orders fulfilled** tab: delivered to John Deere."
         - "**MOQ alerts** tab: parts where the quantity still to order is less than the vendor's minimum (MOQ)."
-        - "The search box finds a PO number, part number, type or Ship To location."
+        - "The search box finds a PO number, part number, type or Ship To location. A part number is found with or without JX, and with spaces or dashes: A22628, A-22628 and JX A22628 all find JXA22628."
+        - "**Export** downloads the orders shown, with the columns you chose."
         - "**Filter** narrows the list by **Order** (Type, Status, Source), **Dates** (Ship timing, Ship date, Effective firm date, Age group), **Purchasing** (Vendor PO, Vendor, MOQ, Combined) and **Part & delivery** (Ship To Location)."
         - "Click a column header to sort the list by it."
         - "**Arrange**: drag the column headers into a new order, then click **Save**."
@@ -442,7 +443,7 @@
         - "**Import dispatched list** (admins) marks the matching orders **Dispatched**."
         - "What John Deere's file says it has received can also move an order to **Partial outbound** or **Outbound**."
         - "A status set on one row of a combined order is set for the whole combined order."
-        - "A red **i** beside **Order Qty** or **Shipped Qty** means the app changed that quantity itself; point at it to see why."
+        - "A red **i** beside **Order Quantity** or **Shipped Quantity** means the app changed that quantity itself; point at it to see why."
         - "To list orders by status, use **Status** in **Filter**, or the **Dispatched** and **Orders fulfilled** tabs."
     - heading: "Words on this page"
       table:
@@ -523,7 +524,7 @@
         - text: "Click **Actions**, then **Create PO**."
           image: create-order-actions
           page: /orders
-        - text: "Fill in **Type**, **Ship Date**, **PO Number**, **PO Line Number**, **Part Number** and **Ship to Location** (**Qty** is optional), then click **Create PO**."
+        - text: "Fill in **Type**, **Ship Date**, **PO Number**, **PO Line Number**, **Part Number** and **Ship to Location** (**Quantity** is optional), then click **Create PO**."
           image: create-order-panel
           page: /orders
       bullets:
@@ -534,8 +535,8 @@
         - "**Create PO** in **Actions** opens a form with every column of John Deere's file (Orders edit permission)."
         - "With **All** picked at the top, choose **DTP** or **GMBH** under **Business** in the form."
         - "Fill in the required fields under **Order**: **Type**, **Ship Date**, **PO Number**, **PO Line Number**, **Part Number** and **Ship to Location**."
-        - "**Qty** and the other columns are under **Other columns**."
-        - "The app warns you when an order with the same PO, part and type already exists, or when the **Qty** is below the part's MOQ."
+        - "**Quantity** and the other columns are under **Other columns**."
+        - "The app warns you when an order with the same PO, part and type already exists, or when the **Quantity** is below the part's MOQ."
         - "Click **Save anyway** to keep the order as it is, or **Back** to change it."
         - "Click the order's **PO Number** to open **Order details**, then **Edit** or **Delete** it (Orders edit permission)."
         - "A manual order shows **Manual** in the **File** column and a **Manual** tag beside its type."
@@ -569,14 +570,14 @@
         - text: "Go to **Orders** and open the **MOQ alerts** tab. The **Below MOQ** box at the top counts the parts below their MOQ right now."
           image: moq-tab
           page: /orders
-        - "**Qty** is what is still to order for the part: John Deere's Firm quantity less what is already on vendor POs. **MOQ** is the vendor's minimum."
+        - "**Quantity** is what is still to order for the part: John Deere's Firm quantity less what is already on vendor POs. **MOQ** is the vendor's minimum."
         - "Search a PO or part number, or click **Export** to download the list."
     - heading: "What you can do here"
       bullets:
         - "**MOQ alerts** tab: one row for each part that was below its MOQ when the latest file was loaded, plus manual orders below their MOQ."
         - "**Below MOQ** box: how many parts are below their MOQ right now; click it to open the tab."
         - "The search box finds a PO or part number."
-        - "**Export** downloads the list as an Excel file, with each alert's **MOQ**, **Qty** and full order row."
+        - "**Export** downloads the list as an Excel file, with each alert's **MOQ**, **Quantity** and full order row."
         - "Click a **PO Number** or **Part Number** to open its summary."
         - "On **All Orders**, the **Low MOQ** tag and the **MOQ** filter (under **Purchasing** in **Filter**) show the parts below their MOQ right now."
         - "Each upload's page has its own **MOQ alerts** tab for that file."
@@ -587,10 +588,10 @@
         rows:
           - ["**MOQ**", "Minimum order quantity: the smallest quantity of a part the vendor sells, set on the part in **Products**."]
           - ["**Below MOQ** / **Low MOQ**", "What is still to order for the part is more than 0 but less than its MOQ."]
-          - ["**Qty**", "What is still to order for the part: its Firm quantity less PO issued; for a manual order, its own Qty."]
+          - ["**Quantity**", "What is still to order for the part: its Firm quantity less PO issued; for a manual order, its own quantity."]
           - ["Firm", "The part's quantity on all its Firm and Order rows in John Deere's file."]
           - ["PO issued", "The quantity of the part already on vendor POs."]
-          - ["Sets", "For a part sold in sets, the MOQ and Qty are counted in sets."]
+          - ["Sets", "For a part sold in sets, the MOQ and quantity are counted in sets."]
     - heading: Good to know
       bullets:
         - "The **MOQ alerts** tab is made when the file is loaded: a part leaves it with the next file once what is still to order reaches its MOQ or is all on vendor POs."
@@ -724,7 +725,7 @@
         - "Nothing changes until you click **Save invoice**, and it cannot be saved when no order takes any of its quantity."
         - "A SASH India invoice counts its quantity as dispatched from India; a SASH Inc invoice counts dispatched quantity as delivered to John Deere."
         - "An invoice number that was already uploaded is refused."
-        - "To see an order's invoices later, open its **Order details**: **Dispatches and deliveries** lists them, with **Preview** and a download button."
+        - "To see invoices later, open the **Invoices** page (tabs **SASH India** and **SASH Inc**, with **Show removed**; **Upload invoice** is there too), or an order's **Order details**: **Dispatches and deliveries** lists them, with **Preview** and a download button."
         - "Only an admin can remove an invoice there; a SASH India invoice whose goods are on a later SASH Inc invoice is removed after that one."
         - "The Warehouse Manager can upload SASH Inc invoices only, and cannot remove invoices."
     - heading: "Words on this page"
@@ -761,10 +762,10 @@
           page: /orders
         - text: "Open the **Orders fulfilled** tab to see the order rows delivered to John Deere in full."
           page: /orders
-        - text: "Click **Columns**, tick **Shipped Qty**, **Balance Qty**, **Outbound Qty** and **SASH India Invoice**, then click **Save** to see what went on which invoice."
+        - text: "Click **Columns**, tick **Shipped Quantity**, **Balance Quantity**, **Outbound Quantity** and **SASH India Invoice**, then click **Save** to see what went on which invoice."
           image: goods-on-the-way-columns
           page: /orders
-        - text: "Point at an order's **Status** or **Shipped Qty** to see its invoices, or click its **PO Number** to see each invoice in **Order details**."
+        - text: "Point at an order's **Status** or **Shipped Quantity** to see its invoices, or click its **PO Number** to see each invoice in **Order details**."
           page: /orders
         - text: "On **Dashboard**, under **Fulfilment**, click **In transit** to list the pieces sent but not yet delivered, order line by order line."
           image: goods-on-the-way-in-transit
@@ -781,9 +782,9 @@
         - "It reaches **Orders fulfilled** when SASH Inc invoices cover all of it, when John Deere's file shows it received in full, or when the Warehouse Manager sets **Outbound**."
         - "Orders at **Inbound** or **Partial outbound** are on neither tab: find them on **All Orders** with **Status** in **Filter**."
         - "When an invoice or a status mark is removed, the order's status is worked out again without it, so it can move back a tab."
-        - "**Shipped Qty**: sent from SASH Faridabad on SASH India invoices and the dispatched list; point at it to see each SASH India invoice."
-        - "**Balance Qty**: what is still to send from SASH Faridabad."
-        - "**Outbound Qty**: delivered on SASH Inc invoices; **SASH Inc Invoice** shows the latest one, and pointing at either lists them all."
+        - "**Shipped Quantity**: sent from SASH Faridabad on SASH India invoices and the dispatched list; point at it to see each SASH India invoice."
+        - "**Balance Quantity**: what is still to send from SASH Faridabad."
+        - "**Outbound Quantity**: delivered on SASH Inc invoices; **SASH Inc Invoice** shows the latest one, and pointing at either lists them all."
         - "**SASH India Invoice**: the latest SASH India invoice of the row; point at it to see all of them when it was sent in parts."
         - "Pointing at a **Status** shows how much was sent and delivered on which invoices, and the **Balance**."
         - "On **Dashboard**, **Partial outbound** and **Outbound (fulfilled)** list these orders by PO."
@@ -796,16 +797,16 @@
           - ["**Inbound**", "The goods arrived at SASH US; the Warehouse Manager sets it."]
           - ["**Partial outbound**", "Part of the order has been delivered to John Deere."]
           - ["**Outbound**", "All of the order has been delivered to John Deere."]
-          - ["**Order Qty**", "The order's quantity when it was sent; John Deere's own Qty drops as goods arrive."]
-          - ["**Shipped Qty**", "What has been sent from SASH Faridabad for the row."]
-          - ["**Balance Qty**", "**Order Qty** less **Shipped Qty**: what is still to send."]
-          - ["**Outbound Qty**", "What SASH Inc invoices delivered to John Deere for the row."]
+          - ["**Order Quantity**", "The order's quantity when it was sent; John Deere's own quantity drops as goods arrive."]
+          - ["**Shipped Quantity**", "What has been sent from SASH Faridabad for the row."]
+          - ["**Balance Quantity**", "**Order Quantity** less **Shipped Quantity**: what is still to send."]
+          - ["**Outbound Quantity**", "What SASH Inc invoices delivered to John Deere for the row."]
           - ["**In transit**", "On **Dashboard**: pieces sent from SASH Faridabad and not yet delivered to John Deere."]
           - ["**Old file**", "In the **File** column: a row no longer in John Deere's latest file, kept for its shipments, invoices or vendor POs."]
     - heading: Good to know
       bullets:
         - "**In transit** on the Dashboard counts pieces, so it can also include orders at **Inbound** or **Partial outbound** that are not on the **Dispatched** tab."
-        - "While John Deere's latest file still lists Qty open on a row, its SASH Inc invoices make it **Partial outbound**, not **Outbound**."
+        - "While John Deere's latest file still lists quantity open on a row, its SASH Inc invoices make it **Partial outbound**, not **Outbound**."
         - "Both tabs show only the current orders, not an older **Version**."
         - "To see every invoice of one order, see the **Seeing an order's invoices** guide; loading them is in **Uploading invoices** and **Uploading the dispatched list from SASH India**."
   video: "The Dispatched tab, pointing at a status, the Orders fulfilled tab, the invoice columns under Columns, and the Dashboard's In transit list."
@@ -820,10 +821,10 @@
       steps:
         - text: "On **Orders**, click the order's **PO Number** to open **Order details**."
           page: /orders
-        - text: "Scroll down to **Dispatches and deliveries**. The four boxes show the row's **Order Qty**, **Pending to dispatch**, **Dispatched** and **Delivered to Deere**."
+        - text: "Scroll down to **Dispatches and deliveries**. The four boxes show the row's **Order Quantity**, **Pending to dispatch**, **Dispatched** and **Delivered to Deere**."
           image: order-invoices-section
           page: /orders
-        - text: "Under **Dispatched from India** are the SASH India invoices, and under **Delivered to Deere** the SASH Inc invoices, each with its date, quantity and **Balance Qty**."
+        - text: "Under **Dispatched from India** are the SASH India invoices, and under **Delivered to Deere** the SASH Inc invoices, each with its date, quantity and **Balance Quantity**."
           page: /orders
         - text: "Click **Preview** to see an invoice as it was uploaded, or the download button beside it to save the file."
           image: order-invoices-preview
@@ -836,7 +837,7 @@
         - "**Dispatches and deliveries** lists the invoices of every row of the same PO, part and type; the row you opened has a **Current** tag."
         - "The tag at the top right says how far the row is, for example **40% dispatched**, **Dispatched in full**, **60% delivered to Deere** or **Delivered in full**."
         - "The bar under the boxes shows what is delivered in green and what is sent but not yet delivered in violet."
-        - "Each invoice line shows the **Invoice No.** and its date, the **Order row**, **Order Qty**, **Shipped Qty** or **Delivered Qty**, **Balance Qty** and who uploaded it when."
+        - "Each invoice line shows the **Invoice No.** and its date, the **Order row**, **Order Quantity**, **Shipped Quantity** or **Delivered Quantity**, **Balance Quantity** and who uploaded it when."
         - "**Current** beside a group's title adds up the opened row's quantity on those invoices."
         - "**Preview** shows a PDF invoice in a panel with **Download** and **Close**; an invoice uploaded as Excel can only be downloaded."
         - "Anyone who can see **Orders** can preview and download invoices."
@@ -854,10 +855,10 @@
           - ["**SASH India invoice**", "SASH Faridabad's invoice for goods sent from India; listed under **Dispatched from India**."]
           - ["**SASH Inc invoice**", "SASH US's invoice to John Deere; listed under **Delivered to Deere**."]
           - ["**Order row**", "The order line, by its PO Line and Ship Date, that the invoice's quantity went to."]
-          - ["**Order Qty**", "The row's quantity when it was invoiced."]
-          - ["**Shipped Qty** / **Delivered Qty**", "How much of that row is on this invoice."]
-          - ["**Balance Qty**", "What is left of the row's **Order Qty** after this invoice and the earlier ones of the same kind."]
-          - ["**Pending to dispatch**", "The row's **Order Qty** less what has been dispatched."]
+          - ["**Order Quantity**", "The row's quantity when it was invoiced."]
+          - ["**Shipped Quantity** / **Delivered Quantity**", "How much of that row is on this invoice."]
+          - ["**Balance Quantity**", "What is left of the row's **Order Quantity** after this invoice and the earlier ones of the same kind."]
+          - ["**Pending to dispatch**", "The row's **Order Quantity** less what has been dispatched."]
           - ["**Current**", "The row you opened; beside a group's title, that row's total on those invoices."]
           - ["**Delivery**", "The status marks set by hand: **Received at SASH Faridabad**, **Dispatched from SASH Faridabad**, **Delivered to SASH US** and **Delivered to Deere**."]
     - heading: Good to know
@@ -892,7 +893,7 @@
     - heading: "What you can do here"
       bullets:
         - "**Place order** needs the Orders edit permission; others only see the POs already made."
-        - "The top line shows the **Order Qty**, what is already **Dispatched**, what is left **To order**, what is **Ordered**, what is still **Open** and the part's **MOQ**."
+        - "The top line shows the **Quantity**, what is already **Dispatched**, what is left **To order**, what is **Ordered**, what is still **Open** and the part's **MOQ**."
         - "Only the vendors linked to the part (on **Products** or **Vendors**) are offered, each with its price and MOQ."
         - "Tick one or more vendors and type each one's quantity; a part sold in sets can be ordered in **Sets** or **Pcs**."
         - "Each ticked vendor gets a **Vendor Ship Due Date**: today plus the vendor's lead days, which you can change; it is printed on the PO."
@@ -941,9 +942,11 @@
     - heading: "What you can do here"
       bullets:
         - "The **Vendor POs** tab lists every vendor PO, made with **Place order** or recorded from an uploaded **Vendor PO list**."
-        - "Its columns are **Vendor PO** (and where it came from), **Vendor**, **Order** (part, John Deere PO, line and ship date), **Order date**, **Qty** and **Received**."
+        - "Its columns are **Vendor PO** (and where it came from), **Vendor**, **Order** (part, John Deere PO, line and ship date), **Order date**, **Quantity** and **Received**."
         - "The boxes at the top count **Vendor POs**, **From uploaded lists**, **Generated here** and **Goods not received in full**; click one to list only those."
-        - "Search a vendor PO, vendor, John Deere PO or part, and narrow the list with **All sources** and **Goods: all**."
+        - "Search a vendor PO, vendor, John Deere PO or part, and click **Filter** to narrow by **Vendor**, **Source**, **Order placed**, **Order date**, **Goods received**, **Date received**, **Order type** or **Ship date**. A part number is found with or without JX, and with spaces or dashes: A22628, A-22628 and JX A22628 all find JXA22628."
+        - "**Export** downloads every vendor PO of the search and filters, with **Total order qty**, **Received qty** and **Pending qty**; **Part-wise export** gives one line per part with its vendor POs totalled."
+        - "When the right vendor PO is recorded later, goods a **Purchase received** file had put on another PO of the same part and vendor move to it by themselves; receipts typed in by hand stay where they are."
         - "Click a vendor to see its parts and details, or a part to see its Product summary."
         - "Click the **Received** figure to see each delivery (date, vendor invoice and quantity) and to **Add receipt** by hand (needs the Orders edit permission)."
         - "Only an admin can **Remove** a receipt."
@@ -1023,7 +1026,7 @@
     - heading: Good to know
       bullets:
         - "Changing the wording in **Admin Settings**, or a vendor's details, does not change POs already made; click **Regenerate PO** to print them again with the new details."
-        - "An order (not a combined one) that is **Dispatched** or further on, or has no Qty, shows no **Place order**, so its PDFs cannot be opened from there."
+        - "An order (not a combined one) that is **Dispatched** or further on, or has no quantity, shows no **Place order**, so its PDFs cannot be opened from there."
         - "Placing the order is in the **Ordering parts from a vendor** guide; POs from uploaded files are in **Vendor orders and goods received**."
   messages:
     - message: "No email address on file for this vendor"
@@ -1059,7 +1062,7 @@
         - "**Open**, **Resolved** and **Dismissed** each show how many rows they have; closed rows show who closed them and when."
         - "**Excel row** gives the row number, the kind of file (**Vendor PO list** or **Purchase received**), the file name and who uploaded it when."
         - "**Part** shows the part and the John Deere PO; **Vendor** shows the vendor name in the file, the vendor PO or invoice number, the pcs and the date."
-        - "**Type** names the problem, for example **Vendor not found**, **No PO / order**, **Forecast**, **No Qty** or **Other**."
+        - "**Type** names the problem, for example **Vendor not found**, **No PO / order**, **Already in**, **Forecast**, **No Quantity**, **Over PO Quantity**, **Columns mixed up** or **Other**."
         - "Search a part, vendor, PO, invoice or problem in the search box."
         - "**Choose vendor** and **Add as vendor** show only on **Vendor not found** rows; the row is then recorded with that vendor and moves to **Resolved**."
         - "**Add as vendor** adds the name exactly as the file writes it to **Vendors**, with no other details."
@@ -1077,7 +1080,10 @@
           - ["**Vendor not found**", "The vendor name in the file matches no vendor in **Vendors**."]
           - ["**No PO / order**", "The row has no vendor PO number or Qty issued, its John Deere order is not found, or (Purchase received) there is no vendor PO of that part with that vendor yet."]
           - ["**Forecast**", "A Forecast line of the Vendor PO list with no dispatched order of that PO and part to go to."]
-          - ["**No Qty**", "A Purchase received row without a Quantity."]
+          - ["**No Quantity**", "A Purchase received row without a Quantity."]
+          - ["**Already in**", "The row (same vendor invoice and quantity) was recorded from an earlier file."]
+          - ["**Over PO Quantity**", "More was received than the vendor PO's quantity: what fits is recorded, the rest is listed here."]
+          - ["**Columns mixed up**", "The row's values are in the wrong columns (the part under Vendor Invoice No., the vendor under Part): correct the file and upload it again."]
           - ["**Other**", "Any other reason, written out in the **Problem** column."]
           - ["**Open**", "Still waiting for someone to fix or dismiss it."]
           - ["**Resolved**", "The row has been recorded: a vendor was chosen or added, or a later upload recorded it."]
@@ -1112,13 +1118,13 @@
     - heading: "What you can do here"
       bullets:
         - "The **Products** tab lists every part with its photo, **Part Number**, **Description**, **SASH Part**, **MOQ**, **Customer / pc**, **Best vendor / pc** and number of **Vendors**."
-        - "Search by part number, SASH part, vendor part or description, and use **Filter** for Commodity Type, Pack, prices, MOQ, vendors, current inventory or commodity conflicts."
+        - "Search by part number, SASH part, vendor part or description, and use **Filter** for Commodity Type, Pack, prices, MOQ, vendors, current inventory or commodity conflicts. A part number is found with or without JX, and with spaces or dashes: A22628, A-22628 and JX A22628 all find JXA22628."
         - "A part can show a **Conflict** tag (its Commodity Type differs in an upload) or a **Discontinued** tag."
         - "The **Current inventory** tab lists the parts vendors have in stock now, with the vendor and the quantity."
         - "The **Product summary** tab shows each part's ordered, pending, dispatched, delivered and forecast quantities and revenue; the Warehouse Manager does not see it."
         - "The **Order summary** tab shows each part's Firm, Addition and Forecast day by day (see its own guide)."
         - "The **Import issues** tab lists rows of imported vendor files that could not be loaded, to **Fix & add** or **Dismiss**."
-        - "Click a part to open its panel: **Part**, **Images**, **Customer price (Deere)**, **Vendors** and **Price history**."
+        - "Click a part to open its panel: **Insights** (AI notes on the part; **Refresh** makes them again), **Part**, **Images**, **Customer price (Deere)**, **Vendors** and **Price history**."
         - "**Edit** on the **Part** card changes the description, Commodity Type, SASH Part, Vendor Part, **Pieces per set** and **MOQ**; the Part Number never changes."
         - "**Add images** adds photos (JPG, PNG, WebP or GIF, up to 5 MB each, at most 10 per part); click a photo to see it large."
         - "**Customer price (Deere)** shows John Deere's price per piece and per 100 pieces, and can be edited."
@@ -1161,14 +1167,16 @@
         - "Use **Import** to load the vendor Excel file."
     - heading: "What you can do here"
       bullets:
-        - "The **Vendors** tab lists every vendor with its **Vendor Name**, **Code**, **Contact No**, **Place of Supply**, number of **Products** and **Current Inventory**."
-        - "Search by vendor name, code, company or part number, and use **Filter** for parts, current inventory, place of supply or missing details."
-        - "Click a vendor to open its panel; the **Details** tab shows its contact, tax and payment details, address and remarks."
+        - "The **Vendors** tab lists every vendor with its **Vendor Name**, **Code**, **Contact No**, **Place of Supply**, **Commodity** letters, number of **Products** and **Current Inventory**."
+        - "Search by vendor name, code, company or part number, and use **Filter** for parts, current inventory, place of supply or missing details. A part number is found with or without JX, and with spaces or dashes: A22628, A-22628 and JX A22628 all find JXA22628."
+        - "Click a vendor to open its panel; the **Details** tab shows its contact, tax and payment details, address, **Supplier tags** and remarks."
         - "The **Parts** tab lists what the vendor supplies, with **Price per piece**, **MOQ (pcs)** and **Current Inventory**."
         - "Click a part there to open it and change its prices; **Add part** links another part to the vendor (the part must already be in **Products**)."
-        - "**Add vendor** adds a new vendor, and **Edit vendor** (or the pencil in the list) changes one: contacts, Vendor Code, GST, payment terms, lead days, address and remarks."
+        - "**Add vendor** adds a new vendor, and **Edit vendor** (or the pencil in the list) changes one: contacts, Vendor Code, GST, payment terms, lead days, address, remarks and **Supplier Tags** (the commodity letters and processes the vendor supplies)."
+        - "Commodity letters are added by themselves from the descriptions of the vendor's parts (**From its parts**); a letter you take off in **Edit vendor** is not added again."
         - "Vendors cannot be deleted."
         - "**Import** loads a vendor Excel file: the DTP Details workbook (parts and prices), the vendor details file or the tax officer file."
+        - "If the vendor details file has a **Commodity** value the app does not know, the row is saved without it and a **Commodity** issue is listed; set the letters in **Edit vendor**, then **Dismiss** it."
         - "The **Import issues** tab lists rows that could not be loaded, to **Fix & add**, **Same as…**, **Add as vendor** or **Dismiss**."
         - "Changing anything needs the Vendors edit permission; without it the page is view only."
     - heading: "Words on this page"
@@ -1214,6 +1222,8 @@
         - "Its columns are **Part Number**, **Description**, **POs · Orders**, **Revenue ordered**, **Revenue delivered**, then the six figures in the same order as a part's Product summary: **Total ordered**, **Delivered to Deere**, **In transit**, **Dispatched**, **Pending as per DTP** (GMBH, or Deere with **All**) and **Pending to dispatch**, and last **Forecast**."
         - "Click the **Part Number** heading or a number column's heading to sort by it, and click it again to turn the order around."
         - "The search box finds a part number or description."
+        - "In a part's **Product summary** panel, point at the small **i** beside a number to see how it is counted."
+        - "Under the bar, click **Info · Quantity added, received and removed by Deere** to list each step of the part's quantity (Ordered by Deere, Sent from India to SASH Inc, Sent to Deere, Received by Deere, Moved by Deere, Removed by Deere) with its date, invoice and Deere file; point at the **i** beside a status for what it means."
         - "The line above the list counts the parts shown and adds up their revenue on ordered and on delivered."
         - "**POs · Orders** shows how many POs and order lines the part has, and how many lines are still open."
         - "A **Part Number** opens the same panel on **Orders**, the **Dashboard**, **Purchase orders**, the **Changes** and **MOQ alerts** tabs and in other summaries."
@@ -1221,7 +1231,7 @@
         - "The labels under the part name show its **MOQ**, **Pack**, number of **Vendors**, **POs** and **Orders** (with how many are open)."
         - "The bar under the six numbers shows how much of **Total ordered** is delivered (green) and on the way (violet)."
         - "The line under the bar shows the part's **Forecast** and how much is **On vendor POs**."
-        - "**Revenue** shows the value **On Qty ordered**, **On Qty dispatched** and **On Qty delivered to Deere**, at John Deere's price."
+        - "**Revenue** shows the value **On Quantity ordered**, **On Quantity dispatched** and **On Quantity delivered to Deere**, at John Deere's price."
         - "**Vendors & prices** lists each vendor's price **Per piece** and **Per set** and its **MOQ**; click a vendor to see its parts and details."
         - "**By PO** lists each PO of the part with its **Orders**, **Ordered**, **Pending**, **Dispatched**, **Delivered**, **Revenue** and **Next ship date**; click a heading to sort."
         - "On an upload's page or an older **Version**, the panel shows that file's orders and says **From the shown upload**."
@@ -1237,9 +1247,9 @@
           - ["**Dispatched**", "Everything sent from SASH Faridabad so far, goods on the way included."]
           - ["**Pending as per DTP**", "What John Deere's latest file still lists as open for the part."]
           - ["**Pending to dispatch** / **Pending**", "What SASH still has to send from Faridabad: **Total ordered** less **Dispatched**."]
-          - ["**Revenue ordered** / **On Qty ordered**", "The value of everything ordered, at John Deere's price, which is given per 100 pieces."]
-          - ["**On Qty dispatched**", "The value of everything sent from Faridabad, goods on the way included."]
-          - ["**Revenue delivered** / **On Qty delivered to Deere**", "The value of what John Deere has received."]
+          - ["**Revenue ordered** / **On Quantity ordered**", "The value of everything ordered, at John Deere's price, which is given per 100 pieces."]
+          - ["**On Quantity dispatched**", "The value of everything sent from Faridabad, goods on the way included."]
+          - ["**Revenue delivered** / **On Quantity delivered to Deere**", "The value of what John Deere has received."]
           - ["**Forecast**", "What John Deere expects to order later; it is not an order yet, so it is not in the other numbers."]
           - ["**On vendor POs**", "How much of the part is already on vendor POs."]
           - ["**Pack**", "How many pieces make one set; **—** means the part is sold in single pieces."]
@@ -1475,11 +1485,11 @@
     - heading: "What you can do here"
       bullets:
         - "Pick **All**, **SASH India** or **SASH Inc** in the **Entity** menu at the top. Each entity shows when its last RFQ list was read."
-        - "**Last synced** turns amber when the lists are more than 1 day old, or an entity was never synced: run **Sync from JDSN**."
+        - "**Last synced** turns amber, with how many days ago (e.g. **26 days ago**), when the lists are more than 1 day old, or an entity was never synced: run **Sync from JDSN**."
         - "**Sync from JDSN** downloads both entities' RFQ lists, then reads the parts and drawings of the open RFQs not read yet."
         - "Tabs: **Open (due today or later)**, nearest due date first; **Past due**; **Archived**; **Sync problems**."
         - "Boxes: **Open RFQs**, **New in the latest dump**, **Due date changed**, **Due in 7 days** (quote not submitted yet) and **RFQs with parts without drawing**. Click one to list those RFQs."
-        - "**Parts** shows how many parts the RFQ has, how many are decided (**Q** / **NQ**), and the drawings: **All drawings in**, how many are without drawing, or **Drawings not read yet**."
+        - "**Parts** shows how many parts the RFQ has (**Q** / **NQ** decided so far), then short pills one under the other: **2 Q/NQ pending** (parts with no Quote / NQ yet) or **Q/NQ done**, and the drawings: **Drawings OK** (every part's drawing file is in the app), **1 no drawing** (none in JDSN), **1 not downloaded** (JDSN has it, the file is not in the app yet: Read again from JDSN), **1 not checked**, or **Not read yet**. Point at a pill to read it in full."
         - "**Due date** shows the old date struck through with **Changed** when Deere moved it, and **Past due** in red when the date has passed and the quote is not submitted."
         - "Pick the **Part category** right in the row. **+ Add a new category…** adds a name to the list."
         - "Click **Y** or **N** under **Quote submitted** to change it; the app asks you to confirm."
@@ -1536,7 +1546,8 @@
       bullets:
         - "The top card shows the **Entity**, **Program**, **Due date** (and the old one if Deere moved it), **Unit(s)**, **Type · purpose** and since when it is in the RFQ list."
         - "**Part category**: pick it from the list."
-        - "**Quote submitted**: click **Y** or **N**, then **Yes, set Y** (or N). Your name and the time are saved with it. For 30 minutes, the person who changed it sees **Undo** under the switch."
+        - "**Quote submitted**: click **Y** or **N**, then **Mark as submitted** (or **Mark as not submitted**). The box stays open until you click one of its buttons or **Cancel**. Your name and the time are saved with it. For 30 minutes, the person who changed it sees **Undo** under the switch."
+        - "**Other RFQs** in the **Parts** tab, after **Part**: the same Deere part on other RFQs, with that RFQ's EAU for it and its tab; click the RFQ number to open it. The column shows only when a part of this RFQ is on another RFQ."
         - "**Quote** / **NQ** per part: a pill (green **Quote**, red **NQ**, amber **Decide** when not decided). Click it and pick the other one, or **Clear** to take the decision off. Under it, who chose it and when. **NQ by itself: due date passed** means nobody decided in time."
         - "**Quote all** and **NQ all** decide every part still **Not decided**."
         - "Click a part number to open its **Product summary**. **Columns** chooses and orders the parts' columns."
@@ -1585,7 +1596,7 @@
       bullets:
         - "The sheet is **Internal only**: it is the one place the Deere PN and the SASH PN sit side by side."
         - "Under each SASH PN, a tag says where it comes from: **From Products**, **Rule · S** (the commodity letter; **✓** when a person picked it) or **Typed by hand**."
-        - "**fits … and …: choose one**: the description fits two commodity letters (BOLT DOUBLE DISK: D Discs and H Hardware), so the part gets no SASH PN until you choose one. A red box at the top of the working sheet lists these parts, each with **Choose letter**."
+        - "**fits … and …: choose one**: the description fits two commodity letters (BOLT DOUBLE DISK: D Discs and H Hardware), so the part gets no SASH PN until you choose one. A red box at the top of the working sheet lists these parts, each with **Choose letter**. It shows the first 3; **Show all … parts** lists the rest (**Show fewer** folds it again)."
         - "**no commodity letter fits …**: no letter fits the description. A new letter is added under **Actions**, **Commodity letters** on the RFQs page."
         - "**… is already …'s: enter a SASH PN by hand**: the rule's number belongs to another part, so type one."
         - "A part in **Products** keeps the SASH PN it has there."
@@ -1596,7 +1607,8 @@
         - "**Invoice rate**, next to **Price**: the part's price on our latest invoice (this RFQ's entity first), with the customer, the invoice (click it to open) and its date. It shows even when you typed a **Price**, and in the **Price** panel too. **Not invoiced** means no SASH invoice lists the part. Internal only: it never goes to a supplier."
         - "**Supplier price** opens a panel with the supplier the Price is based on (search our vendors; those the part was sent to come first) and the price that supplier quoted, with its currency. Under **Price**, **Supplier: …** opens the same panel."
         - "**Comments**: click **Add comment** (or a comment) to write a note about the part in its panel; **Save comment** keeps it with your name and the time. Internal only."
-        - "**Other RFQs**: the same Deere part on other RFQs, each with that RFQ's EAU for it and its tab. Click the RFQ number to open it. **—** means it is on no other RFQ."
+        - "**Other RFQs**: the same Deere part on other RFQs, each with that RFQ's EAU for it and its tab. Click the RFQ number to open it. **—** means that part is on no other RFQ; when no part of the RFQ is on another RFQ, the column is left out."
+        - "The **Log** tab, next to **Working sheet**: what changed on the RFQ, when and by whom (people, **JDSN sync** and **System**), part by part: a grey heading per part (Deere PN, SASH PN, quote # and its number of changes) with its changes under it, newest first, and **Whole RFQ** last for the due date, RFQ details and parts added or removed. Click a part's heading to see only that part. Search by Deere PN, SASH PN or quote #. **Filter**: **Show** (**By part**, or **Latest first** for every change by time, with a **Part** column), **Who**, **Type of change** and **Date**. JDSN sync changes are recorded from 24 Dec 2026 on."
         - "**Value** is EAU × online price. A price not from the Deere shop gets an amber mark."
         - "**RFQ total (sum of Value)** adds the Values, one total per currency. Parts without a Value are not in it."
         - "**Last price lookup** shows when the prices were last looked up."

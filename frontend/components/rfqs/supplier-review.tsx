@@ -155,16 +155,11 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
       <div role="dialog" aria-modal aria-labelledby="supplier-review-title"
            className="flex h-full w-full animate-slide-in-right flex-col overflow-hidden border-l border-line bg-neutral-100 text-left whitespace-normal shadow-2xl md:w-[75vw] md:min-w-110">
         <header className="flex items-start justify-between gap-4 border-b border-line bg-white px-5 py-4">
-          <div className="flex min-w-0 items-start gap-3.5">
+          <div className="flex min-w-0 items-center gap-3.5">
             <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-tint-violet text-tint-violet-ink ring-1 ring-tint-violet-ink/15">
               <MailIcon size={18} />
             </span>
-            <div className="min-w-0">
-              <h2 id="supplier-review-title" className="text-lg font-semibold text-ink">Review and send</h2>
-              <p className="mt-0.5 text-sm text-ink-muted">
-                Each email exactly as the supplier gets it. Change the subject or text, add CC, or leave a drawing out, then send.
-              </p>
-            </div>
+            <h2 id="supplier-review-title" className="min-w-0 text-lg font-semibold text-ink">Review and send</h2>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {refreshing && <span className="inline-flex items-center gap-1.5 text-xs text-ink-muted"><RefreshIcon size={13} className="animate-spin" />Updating…</span>}

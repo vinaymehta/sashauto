@@ -73,6 +73,8 @@ const LINE_COLUMNS: ColumnDef[] = [
   { key: "decision", label: "Quote / NQ" },
 ];
 
+const OTHER_RFQS_COLUMN: ColumnDef = { key: "other_rfqs", label: "Other RFQs" };
+
 // The columns of the Commodity letters table (Columns chooses and orders them per user); Remove is always last.
 const COMMODITY_COLUMNS: ColumnDef[] = [
   { key: "letter", label: "Letter" },
@@ -819,6 +821,10 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
   const pack = useSupplierPack(rfq.id);
   const [section, setSection] = useState<"parts" | "drawings" | "details" | "log">("details");
   const columns = useTableColumns("rfq_lines", LINE_COLUMNS);
+  // Other RFQs, its own column right after Part, only when some part is also on another RFQ (not in Columns: it shows
+  // whenever it has something to say).
+  const lineColumns = detail?.lines.some((l) => l.other_rfqs?.length)
+    ? columns.shown.flatMap((c) => c.key === "part" ? [c, OTHER_RFQS_COLUMN] : [c]) : columns.shown;
 
   async function getDetails() {
     setBusy("details");
@@ -964,24 +970,27 @@ function RfqPanel({ rfq, sync, onClose, onSave, onSaved, onChanged }: {
                 <table className="w-full min-w-[880px] text-sm">
                   <thead>
                     <tr className="border-b border-neutral-100 text-left text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                      {columns.shown.map((c, i) => columns.head(c, (
-                        <th key={c.key} className={`px-3 py-2 ${c.align === "right" ? "text-right" : ""} ${i === 0 ? "pl-5" : ""} ${i === columns.shown.length - 1 ? "pr-5" : ""}`}>{c.label}</th>
-                      )))}
+                      {lineColumns.map((c, i) => {
+                        const th = <th key={c.key} className={`px-3 py-2 ${c.align === "right" ? "text-right" : ""} ${i === 0 ? "pl-5" : ""} ${i === lineColumns.length - 1 ? "pr-5" : ""}`}>{c.label}</th>;
+                        return c === OTHER_RFQS_COLUMN ? th : columns.head(c, th); // not in Columns: never dragged
+                      })}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {detail.lines.map((l) => {
                       return (
                         <tr key={l.id}>
-                          {columns.shown.map((c, i) => {
-                            const last = `${i === 0 ? "pl-5" : ""} ${i === columns.shown.length - 1 ? "pr-5" : ""}`;
+                          {lineColumns.map((c, i) => {
+                            const last = `${i === 0 ? "pl-5" : ""} ${i === lineColumns.length - 1 ? "pr-5" : ""}`;
                             switch (c.key) {
                               case "part": return (
                                 <td key={c.key} className={`px-3 py-2.5 align-top ${last}`}>
                                   <span className="block whitespace-nowrap font-semibold text-ink">{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
                                   <span className="block whitespace-nowrap text-xs text-ink-faint">{l.revision && <>Rev {l.revision} · </>}Quote # {l.quote_number}</span>
-                                  <OtherRfqs line={l} />
                                 </td>
+                              );
+                              case "other_rfqs": return (
+                                <td key={c.key} className={`px-3 py-2.5 align-top ${last}`}>{l.other_rfqs?.length ? <OtherRfqs line={l} column /> : dash}</td>
                               );
                               case "description": return <td key={c.key} className={`px-3 py-2.5 align-top text-ink ${last}`}>{l.description ?? dash}</td>;
                               case "eau": return <td key={c.key} className={`tabular px-3 py-2.5 text-right align-top ${last}`}>{l.eau ? formatQty(l.eau) : dash}</td>;
@@ -1152,10 +1161,10 @@ function RfqSummary({ rfq, lines }: { rfq: Rfq; lines?: RfqLine[] }) {
 
 // How many parts the RFQ has: the quote lines read from JDSN once its details are read (exact), otherwise the part
 // numbers of the dump row, with "+" when JDSN cut that list short ("More Exist").
-// The Parts cell of the RFQ list: the count (with Quote / NQ so far), then two small status pills: what is still to
-// decide, and where the drawings stand.
+// The Parts cell of the RFQ list: the count (with Quote / NQ so far), then short status pills one under the other: what
+// is still to decide, and where the drawings stand (the hover says it in full).
 function PartsSummary({ rfq }: { rfq: Rfq }) {
-  const { lines, quote = 0, nq = 0, without_drawing: missing, requested } = rfq.line_counts;
+  const { lines, quote = 0, nq = 0, without_drawing: missing, not_downloaded: notDownloaded = 0, not_checked: notChecked = 0, requested } = rfq.line_counts;
   const read = Boolean(rfq.details_synced_at) && lines > 0;
   const open = lines - quote - nq;
   return (
@@ -1164,13 +1173,17 @@ function PartsSummary({ rfq }: { rfq: Rfq }) {
         <PartCount rfq={rfq} />
         {read && quote + nq > 0 && <span className="tabular text-xs text-ink-muted" title="Quote / NQ decided so far">Q {formatCount(quote)} · NQ {formatCount(nq)}</span>}
       </div>
-      <div className="flex flex-wrap gap-1">
+      <div className="flex flex-col items-start gap-1">
         {read && (open > 0
-          ? <Pill tone="amber" title={`Quote ${formatCount(quote)} · NQ ${formatCount(nq)} · not decided ${formatCount(open)}`}>{formatCount(open)} to decide</Pill>
-          : <Pill tone="green">All decided</Pill>)}
-        {!rfq.details_synced_at ? <Pill>{rfq.no_quote ? "No Quote" : "Drawings not read"}</Pill>
-          : missing > 0 ? <Pill tone="red" title={requested ? `${formatCount(requested)} asked from Deere` : undefined}>{formatCount(missing)} no drawing</Pill>
-          : <Pill tone="green">Drawings in</Pill>}
+          ? <Pill tone="amber" title={`Quote / NQ not decided on ${formatCount(open)} part${open === 1 ? "" : "s"} (Quote ${formatCount(quote)} · NQ ${formatCount(nq)})`}>{formatCount(open)} Q/NQ pending</Pill>
+          : <Pill tone="green" title="Quote / NQ decided on every part">Q/NQ done</Pill>)}
+        {/* "Drawings OK" only when every part's drawing file is in the app. */}
+        {!rfq.details_synced_at ? <Pill title={rfq.no_quote ? undefined : "Drawings not checked yet: Get details from JDSN"}>{rfq.no_quote ? "No Quote" : "Not read yet"}</Pill>
+          : missing + notDownloaded + notChecked === 0 ? <Pill tone="green" title="Every part's drawing is in the app">Drawings OK</Pill> : (<>
+            {missing > 0 && <Pill tone="red" title={`No drawing in JDSN${requested ? ` (${formatCount(requested)} asked from Deere)` : ""}`}>{formatCount(missing)} no drawing</Pill>}
+            {notDownloaded > 0 && <Pill tone="amber" title="JDSN has the drawing, but its file is not in the app yet: Read again from JDSN">{formatCount(notDownloaded)} not downloaded</Pill>}
+            {notChecked > 0 && <Pill title="Drawing not checked yet in JDSN">{formatCount(notChecked)} not checked</Pill>}
+          </>)}
       </div>
     </div>
   );

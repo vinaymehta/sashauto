@@ -90,7 +90,6 @@ export function SupplierSender({ rfqId, onSent, primary = false, lineIds }: { rf
       </Button>
       {data && (
         <Sheet open wide onClose={() => { if (!busy && !review) setData(null); }} title={selected > 0 ? `Send to suppliers · ${formatCount(selected)} selected part${selected === 1 ? "" : "s"}` : "Send to suppliers"} icon={<SendIcon size={18} />}
-               description="Per part, the top 3 vendors tagged with its commodity are ticked. Add or remove any vendor, then review what each supplier gets."
                footer={<>
                  <span className="mr-auto self-center text-sm text-ink-muted">
                    {formatCount(chosen.length)} email{chosen.length === 1 ? "" : "s"} · {formatCount(partCount)} part{partCount === 1 ? "" : "s"}

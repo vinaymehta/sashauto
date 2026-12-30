@@ -141,6 +141,8 @@ export default function RfqWorkingSheetPage() {
   // The sheet, or its Log (point 1: part-wise what changed, when and by whom).
   const [view, setView] = useState<"sheet" | "log">("sheet");
   const columns = useTableColumns("rfq_working_sheet", SHEET_COLUMNS);
+  // Other RFQs only when some part of this RFQ is also on another RFQ: an empty column is left out.
+  const shown = rfq?.lines.some((l) => l.other_rfqs?.length) ? columns.shown : columns.shown.filter((c) => c.key !== "other_rfqs");
   // The parts ticked on the sheet (point 2c): Send to suppliers then works on these only (none ticked = every part).
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const pack = useSupplierPack(Number(id));
@@ -295,10 +297,10 @@ export default function RfqWorkingSheetPage() {
           ) : rfq ? (
             // Description takes what is left; narrower screens scroll the table inside its card.
             <div className={SHEET_CELLS}>
-            <Table fixed dense minWidthPx={sheetMinWidth(columns.shown)}>
+            <Table fixed dense minWidthPx={sheetMinWidth(shown)}>
               <colgroup>
                 <col style={{ width: TICK_WIDTH }} />
-                {columns.shown.map((c) => <col key={c.key} style={c.px ? { width: c.px } : undefined} />)}
+                {shown.map((c) => <col key={c.key} style={c.px ? { width: c.px } : undefined} />)}
                 <col style={{ width: EDIT_WIDTH }} />
               </colgroup>
               <thead>
@@ -310,7 +312,7 @@ export default function RfqWorkingSheetPage() {
                            onChange={() => setSelected(allSelected ? new Set() : new Set(rfq.lines.map((l) => l.id)))}
                            className="h-4 w-4 cursor-pointer align-middle accent-[var(--color-accent)]" />
                   </Th>
-                  {columns.shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}
+                  {shown.map((c) => columns.head(c, <Th key={c.key} align={c.align}>{c.label}</Th>))}
                   <Th align="center">Action</Th>
                 </tr>
               </thead>
@@ -481,7 +483,7 @@ export default function RfqWorkingSheetPage() {
                         <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.part_number ?? `quote # ${l.quote_number}`}`}
                                className="h-4 w-4 cursor-pointer accent-[var(--color-accent)]" />
                       </Td>
-                      {columns.shown.map((c) => cells[c.key])}
+                      {shown.map((c) => cells[c.key])}
                       <Td data-keep align="center" className="py-2.5 align-top">
                         <span className="inline-flex items-center gap-1">
                         <OeDrawing rfqId={rfq.id} line={l} icon />

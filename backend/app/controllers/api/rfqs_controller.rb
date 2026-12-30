@@ -277,17 +277,19 @@ module Api
       render json: { data: line_json(line.reload) }
     end
 
-    # GET /api/rfqs/:id/log { part, who, type, from, to, page, per_page }: the working sheet's Log (client feedback 24 Dec
-    # 2026, point 1): part-wise what changed on the RFQ, when and by whom, people and JDSN sync (Rfqs::ChangeLog), latest
-    # first, filtered and paged here, with what each filter offers.
+    # GET /api/rfqs/:id/log { part, who, type, from, to, order, page, per_page }: the working sheet's Log (client feedback
+    # 24 Dec 2026, point 1): what changed on the RFQ, when and by whom, people and JDSN sync (Rfqs::ChangeLog), filtered
+    # and paged here, with what each filter offers. Part by part (each part's changes together, latest first) unless
+    # `order` is "time" (all changes latest first); group_counts: each part's changes, for its heading.
     def change_log
       rfq = Rfq.find(params[:id])
       history = Rfqs::ChangeLog.new(rfq)
       entries = history.entries
       found = history.filter(entries, part: params[:part].to_s.first(50), who: params[:who].presence, type: params[:type].presence,
                                       from: day_param(:from), to: day_param(:to))
+      found = history.part_wise(found) unless params[:order] == "time"
       rows, meta = paginate_array(found)
-      render json: { data: rows, meta: meta, options: history.options(entries) }
+      render json: { data: rows, meta: meta, options: history.options(entries), group_counts: history.group_counts(found) }
     end
 
     # GET /api/rfqs/:id/lines/:line_id/image: the part's Deere shop photo.
@@ -567,14 +569,21 @@ module Api
       Rfq.deere_today
     end
 
-    # { rfq id => { lines:, without_drawing:, requested:, quote:, nq: } } of the listed quote lines (quote / nq: parts
-    # decided Quote / NQ, point 6).
+    # { rfq id => { lines:, without_drawing:, not_downloaded:, not_checked:, requested:, quote:, nq: } } of the listed
+    # quote lines (quote / nq: parts decided Quote / NQ, point 6; not_downloaded: JDSN has a drawing but no file is in
+    # the app yet; not_checked: drawing not read yet), so "All drawings received" is said only when every part has its file.
     def line_counts(ids)
+      no_file = "NOT EXISTS (SELECT 1 FROM rfq_drawings d WHERE d.rfq_line_id = rfq_lines.id)"
       RfqLine.listed.where(rfq_id: ids).group(:rfq_id)
              .pluck(:rfq_id, Arel.sql("count(*)"), Arel.sql("count(*) FILTER (WHERE drawing_status = 'none')"),
+                    Arel.sql("count(*) FILTER (WHERE drawing_status = 'found' AND #{no_file})"),
+                    Arel.sql("count(*) FILTER (WHERE drawing_status = 'unknown')"),
                     Arel.sql("count(*) FILTER (WHERE comment_status IN ('queued', 'posted'))"),
                     Arel.sql("count(*) FILTER (WHERE decision = 'quote')"), Arel.sql("count(*) FILTER (WHERE decision = 'nq')"))
-             .to_h { |id, lines, none, requested, quote, nq| [ id, { lines: lines, without_drawing: none, requested: requested, quote: quote, nq: nq } ] }
+             .to_h do |id, lines, none, not_downloaded, not_checked, requested, quote, nq|
+               [ id, { lines: lines, without_drawing: none, not_downloaded: not_downloaded, not_checked: not_checked,
+                       requested: requested, quote: quote, nq: nq } ]
+             end
     end
 
     # Why a SASH PN typed by hand cannot be used, or nil: it must not show the Deere part number (suppliers would see it),
