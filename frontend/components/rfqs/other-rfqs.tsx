@@ -17,7 +17,7 @@ function describe(r: RfqOtherRfq): string {
 
 // Under a part's Deere PN (client feedback 24 Dec 2026, point 6): the other RFQs the same Deere part is on, each with
 // the part's EAU on that RFQ (25 Dec feedback, point 10: the real volume, to bargain with the supplier), the tab of the
-// RFQ list it is in and a link to its working sheet: "Also in RFQ 714026 · EAU 3,500 (Archived)". Two are shown, "+3
+// RFQ list it is in and a link to its working sheet, which opens on this part (?part=, highlighted): "Also in RFQ 714026 · EAU 3,500 (Archived)". Two are shown, "+3
 // more" opens the rest. `column`: in the working sheet's own Other RFQs column, "RFQ 714026" (the header says the rest).
 export function OtherRfqs({ line, max = 2, column = false }: { line: RfqLine; max?: number; column?: boolean }) {
   const [all, setAll] = useState(false);
@@ -29,7 +29,8 @@ export function OtherRfqs({ line, max = 2, column = false }: { line: RfqLine; ma
     <span className={`${column ? "space-y-1.5 text-sm" : "mt-1 text-xs"} block whitespace-normal text-tint-amber-ink`} title={`Same Deere part on:\n${list.map(describe).join("\n")}`}>
       {shown.map((r) => (
         <span key={r.id} className="block">
-          {column ? "RFQ" : "Also in RFQ"} <Link href={`/rfqs/${r.id}`} title={`Open the working sheet of ${describe(r)}`}
+          {column ? "RFQ" : "Also in RFQ"} <Link href={`/rfqs/${r.id}${line.part_number ? `?part=${encodeURIComponent(line.part_number)}` : ""}`}
+                            title={`Open the working sheet of ${describe(r)}, with ${line.part_number ?? "this part"} highlighted`}
                             className="font-medium underline decoration-tint-amber-ink/40 underline-offset-2 hover:text-accent">{r.rfq_number}</Link>
           <span className="block text-xs text-ink-muted"><span className="tabular">{r.eau ? `EAU ${formatQty(r.eau)}` : "No EAU"}</span> · {TAB_LABEL[r.tab]}</span>
         </span>

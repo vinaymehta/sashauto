@@ -456,6 +456,18 @@ module Api
       render json: { data: sync_json }, status: :accepted
     end
 
+    # POST /api/rfqs/shop_prices: the online price of every part without one on the open RFQs (RfqShopPriceJob with no
+    # RFQ), soonest due first, from Deere's public shop: no JDSN sign-in, no SMS. Started by a person (RFQs page,
+    # Actions); nothing is queued when every part has a price. { parts: how many will be looked up }.
+    def shop_prices
+      parts = RfqShopPriceJob.unpriced_lines.count
+      if parts.positive?
+        RfqShopPriceJob.perform_later(nil)
+        audit("rfq.shop_prices_requested", parts: parts)
+      end
+      render json: { data: { parts: parts } }, status: parts.positive? ? :accepted : :ok
+    end
+
     # POST /api/rfqs/sync/otp { code }: the SMS code the RFQ sync waits for at Deere's OTP screen (its own request,
     # JdsnRfqPortal::OTP_KEY, never the John Deere order sync's).
     def otp

@@ -53,7 +53,7 @@ const RFQ_COLUMNS: RfqColumn[] = [
   { key: "entity", label: "Entity", sort: "entity", width: "w-32" },
   { key: "rfq_number", label: "RFQ No.", sort: "rfq_number", width: "w-32" },
   { key: "description", label: "Description" },
-  { key: "parts", label: "Parts", width: "w-60" },
+  { key: "parts", label: "Parts", width: "w-68" },
   { key: "part_category", label: "Part category", sort: "part_category", width: "w-56" },
   // Which list tab the RFQ is in: drawn only while searching (a search covers every tab), hidden or moved like any column.
   { key: "tab", label: "Tab", width: "w-32" },
@@ -448,7 +448,28 @@ const menuItem = "flex w-full items-center gap-2 px-4 py-2.5 text-left text-base
 function RfqActions({ entity, onLetters, onCategories, onUpload }: {
   entity: RfqEntity | ""; onLetters: () => void; onCategories: () => void; onUpload: () => void;
 }) {
+  const notify = useToast();
+  const [asking, setAsking] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The online price of every part without one on the open RFQs (RfqShopPriceJob): Deere's public shop, no JDSN sign-in.
+  async function lookUpPrices() {
+    setStarting(true);
+    setError(null);
+    try {
+      const res = await api.post<{ data: { parts: number } }>("/api/rfqs/shop_prices", {});
+      const parts = res.data.parts;
+      setAsking(false);
+      notify(parts > 0 ? `Looking up online prices for ${formatCount(parts)} ${parts === 1 ? "part" : "parts"}: about a minute a part. They show in each part's Online price.`
+                       : "Every part on the open RFQs already has an online price.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not start the price lookup.");
+    } finally {
+      setStarting(false);
+    }
+  }
   return (
+    <>
     <Dropdown label="Actions" width="w-72">
       {(close) => (
         <div className="py-1">
@@ -467,9 +488,21 @@ function RfqActions({ entity, onLetters, onCategories, onUpload }: {
              title={`Master Working, latest RFQ dumps and a folder per open RFQ${entity ? ` of ${SHORT[entity]}` : ""}, as in the SOP`}>
             <DownloadIcon size={16} className="text-ink-muted" />Download RFQs folder (ZIP)
           </a>
+          <button role="menuitem" type="button" onClick={() => { close(); setError(null); setAsking(true); }} className={menuItem}
+                  title="The online price of every part without one, on all open RFQs, from Deere's public shop">
+            <FileSearchIcon size={16} className="text-ink-muted" />Look up online prices
+          </button>
         </div>
       )}
     </Dropdown>
+    {asking && (
+      <ConfirmDialog title="Look up online prices?" tone="primary" confirmLabel="Look up" busyLabel="Starting…"
+                     busy={starting} error={error} onCancel={() => setAsking(false)} onConfirm={lookUpPrices}>
+        <p>Every part on the open RFQs that has no online price yet is looked up on Deere&apos;s public shop, soonest due RFQ first. No JDSN sign-in and no SMS code.</p>
+        <p className="mt-2">It takes about a minute a part, and waits while a Deere sync runs.</p>
+      </ConfirmDialog>
+    )}
+    </>
   );
 }
 
@@ -633,7 +666,7 @@ function SyncStatus({ sync, problems, onShowProblems }: { sync: RfqSyncState; pr
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink">
           <AlertIcon size={15} className="text-dec" />
           <b className="font-semibold">The JDSN sign-in has expired</b>
-          <span className="text-ink-muted">(since {formatDateTime(status.session_expired_at)}). Click <b className="font-semibold text-ink">Sync from JDSN</b>: Deere sends an SMS code, and a box opens here to type it.</span>
+          <span className="text-ink-muted">(since {formatDateTime(status.session_expired_at)}). Click <b className="font-semibold text-ink">Sync from JDSN</b>.</span>
         </p>
       )}
       {problemsShown && (
@@ -1161,8 +1194,8 @@ function RfqSummary({ rfq, lines }: { rfq: Rfq; lines?: RfqLine[] }) {
 
 // How many parts the RFQ has: the quote lines read from JDSN once its details are read (exact), otherwise the part
 // numbers of the dump row, with "+" when JDSN cut that list short ("More Exist").
-// The Parts cell of the RFQ list: the count (with Quote / NQ so far), then short status pills one under the other: what
-// is still to decide, and where the drawings stand (the hover says it in full).
+// The Parts cell of the RFQ list: the count (with Quote / NQ so far), then short status pills on one line: what is still
+// to decide, and where the drawings stand (the hover says it in full).
 function PartsSummary({ rfq }: { rfq: Rfq }) {
   const { lines, quote = 0, nq = 0, without_drawing: missing, not_downloaded: notDownloaded = 0, not_checked: notChecked = 0, requested } = rfq.line_counts;
   const read = Boolean(rfq.details_synced_at) && lines > 0;
@@ -1173,7 +1206,7 @@ function PartsSummary({ rfq }: { rfq: Rfq }) {
         <PartCount rfq={rfq} />
         {read && quote + nq > 0 && <span className="tabular text-xs text-ink-muted" title="Quote / NQ decided so far">Q {formatCount(quote)} · NQ {formatCount(nq)}</span>}
       </div>
-      <div className="flex flex-col items-start gap-1">
+      <div className="flex gap-1">
         {read && (open > 0
           ? <Pill tone="amber" title={`Quote / NQ not decided on ${formatCount(open)} part${open === 1 ? "" : "s"} (Quote ${formatCount(quote)} · NQ ${formatCount(nq)})`}>{formatCount(open)} Q/NQ pending</Pill>
           : <Pill tone="green" title="Quote / NQ decided on every part">Q/NQ done</Pill>)}

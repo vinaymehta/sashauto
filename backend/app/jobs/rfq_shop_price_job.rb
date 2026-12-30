@@ -11,7 +11,14 @@ class RfqShopPriceJob < ApplicationJob
   LOCK_RETRIES = 10
   LOCK_WAIT = 3.minutes
 
-  # `rfq_id` nil: every part of every open RFQ that has no price yet (soonest due first), e.g. after the shop was blocked.
+  # The parts of the open, not archived RFQs read from JDSN that have no online price yet, soonest due first (the run
+  # with no RFQ: RFQs page, Actions, Look up online prices).
+  def self.unpriced_lines
+    RfqLine.listed.joins(:rfq).where(rfqs: { open: true, archived_at: nil }).where.not(rfqs: { details_synced_at: nil })
+           .where(online_price: nil).order(Arel.sql("rfqs.due_date ASC NULLS LAST"), :quote_number)
+  end
+
+  # `rfq_id` nil: every part of every open RFQ that has no price yet (soonest due first, .unpriced_lines).
   def perform(rfq_id, all = false, attempt = 0)
     rfq = rfq_id && (Rfq.find_by(id: rfq_id) or return)
     token = SecureRandom.hex(8)
@@ -35,12 +42,7 @@ class RfqShopPriceJob < ApplicationJob
     end
     begin
       VpnSplitRouter.with_vpn(config: RfqSyncJob::VPN_CONFIG) do
-        lines = if rfq
-                  rfq.lines.listed.order(:quote_number).to_a
-                else
-                  RfqLine.listed.joins(:rfq).where(rfqs: { open: true }).where.not(rfqs: { details_synced_at: nil })
-                         .where(online_price: nil).order(Arel.sql("rfqs.due_date ASC NULLS LAST"), :quote_number).to_a
-                end
+        lines = rfq ? rfq.lines.listed.order(:quote_number).to_a : self.class.unpriced_lines.to_a
         counts = Rfqs::ShopPrice.call(lines, all: all)
         Rails.logger.info("[rfq_shop_price] #{rfq ? "RFQ #{rfq.rfq_number}" : "open RFQs"}: #{counts.inspect}")
       end

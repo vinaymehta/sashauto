@@ -9,6 +9,7 @@ import { useToast } from "@/components/toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
+import { Table, Td, Th } from "@/components/ui/table";
 import { SupplierReview, type SupplierPick, type SupplierReviewData } from "./supplier-review";
 import { VendorPicker } from "./vendor-picker";
 
@@ -99,11 +100,20 @@ export function SupplierSender({ rfqId, onSent, primary = false, lineIds }: { rf
                </>}>
           <div className="space-y-3">
             {data.lines.length === 0 && <p className="text-sm text-ink-muted">No parts read from JDSN yet.</p>}
-            <BlockedNotice lines={data.lines} />
-            <UntaggedNotice lines={data.lines} />
-            {data.lines.map((l) => (
-              <PartSuppliers key={l.id} line={l} vendors={data.vendors} vendorsById={vendorsById} picked={picks[l.id] ?? []} onChange={(v) => set(l.id, v)} />
-            ))}
+            {data.lines.length > 0 && <>
+              <Summary lines={data.lines} />
+              <div className="overflow-hidden rounded-lg border border-line bg-white shadow-card">
+                <Table fixed dense minWidth="min-w-[960px]">
+                  <colgroup><col className="w-40" /><col className="w-40" /><col className="w-44" /><col /><col className="w-72" /></colgroup>
+                  <thead><tr><Th>Part</Th><Th>Commodity</Th><Th title="For you only: never in the supplier's email">Quote #</Th><Th>Suppliers</Th><Th>Status</Th></tr></thead>
+                  <tbody>
+                    {data.lines.map((l) => (
+                      <PartRow key={l.id} line={l} vendors={data.vendors} vendorsById={vendorsById} picked={picks[l.id] ?? []} onChange={(v) => set(l.id, v)} />
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
+            </>}
           </div>
         </Sheet>
       )}
@@ -118,42 +128,36 @@ export function SupplierSender({ rfqId, onSent, primary = false, lineIds }: { rf
 // "U · Drive parts (couplings, …)" => "U · Drive parts" (the full name is the tooltip).
 const shortName = (name: string | null) => (name ?? "").replace(/\s*\(.*\)\s*$/, "");
 
-// Once, above the parts: how many parts cannot go yet (each card says why); they are left out of the emails.
-function BlockedNotice({ lines }: { lines: SupplierLine[] }) {
-  const blocked = lines.filter((l) => l.decision !== "nq" && l.blocked.length > 0).length;
-  if (blocked === 0) return null;
-  const all = blocked === lines.filter((l) => l.decision !== "nq").length;
-  return (
-    <div className="rounded-lg border border-status-fail/20 bg-status-fail-bg px-4 py-3 text-sm text-ink">
-      <p className="font-medium text-status-fail">
-        {all ? `No part can be sent yet` : `${formatCount(blocked)} part${blocked === 1 ? "" : "s"} cannot be sent yet`}
-      </p>
-      <p className="mt-0.5 text-xs text-ink-muted">
-        Each red card says what is missing. Close this, fix it on the working sheet (SASH PN, or Drawings → Sanitise), then open Send to suppliers again.
-        {!all && " The other parts can go now."}
-      </p>
-    </div>
-  );
-}
-
-// Once, above the parts: the commodities no vendor is tagged with yet (their parts get no suggestion).
-function UntaggedNotice({ lines }: { lines: SupplierLine[] }) {
+// One line above the table: how many parts, how many cannot go yet (the Status column says why; they are left out of
+// the emails) and the commodities no vendor is tagged with yet (their parts get no suggestion).
+function Summary({ lines }: { lines: SupplierLine[] }) {
+  const open = lines.filter((l) => l.decision !== "nq");
+  const blocked = open.filter((l) => l.blocked.length > 0).length;
   const byLetter = new Map<string, { name: string | null; parts: number }>();
-  for (const l of lines) {
-    if (!l.commodity_letter || l.suggestions.length > 0 || l.decision === "nq") continue;
+  for (const l of open) {
+    if (!l.commodity_letter || l.suggestions.length > 0) continue;
     const at = byLetter.get(l.commodity_letter) ?? { name: l.commodity_name, parts: 0 };
     byLetter.set(l.commodity_letter, { ...at, parts: at.parts + 1 });
   }
-  if (byLetter.size === 0) return null;
-  const list = [...byLetter].map(([letter, v]) => `${letter} · ${shortName(v.name)} (${v.parts} part${v.parts === 1 ? "" : "s"})`).join(", ");
+  const untagged = [...byLetter].map(([letter, v]) => `${letter} · ${shortName(v.name)}`).join(", ");
   return (
-    <div className="rounded-lg border border-tint-amber-ink/20 bg-tint-amber/40 px-4 py-3 text-sm text-ink">
-      <p className="font-medium">No supplier suggested for {list}</p>
-      <p className="mt-0.5 text-xs text-ink-muted">
-        No vendor is tagged with {byLetter.size === 1 ? "this commodity" : "these commodities"} yet. Add a supplier by hand below, or tag vendors on{" "}
-        <Link href="/vendors" className="font-medium text-accent hover:underline">Vendors</Link> (Edit vendor → Commodity).
-      </p>
-    </div>
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white px-4 py-2.5 text-sm text-ink-muted">
+      <span className="font-medium text-ink">{formatCount(lines.length)} part{lines.length === 1 ? "" : "s"}</span>
+      {blocked > 0 && <>
+        <span aria-hidden>·</span>
+        <span title="Fix it on the working sheet (SASH PN, or Drawings → Sanitise), then open Send to suppliers again">
+          <span className="font-medium text-status-fail">{blocked === open.length ? "None can be sent yet" : `${formatCount(blocked)} cannot be sent yet`}</span>
+          {" "}(fix on the working sheet)
+        </span>
+      </>}
+      {untagged && <>
+        <span aria-hidden>·</span>
+        <span>
+          <span className="font-medium text-tint-amber-ink">No vendor tagged for {untagged}</span>: add one by hand, or tag vendors on{" "}
+          <Link href="/vendors" className="font-medium text-accent hover:underline">Vendors</Link>
+        </span>
+      </>}
+    </p>
   );
 }
 
@@ -192,8 +196,9 @@ function AddSupplier({ vendors, onAdd }: { vendors: SupplierVendor[]; onAdd: (id
   );
 }
 
-// One part: where it went before, its suggested suppliers (ticked) and any vendor added.
-function PartSuppliers({ line, vendors, vendorsById, picked, onChange }: {
+// One part as a row: its suggested suppliers (ticked) and any vendor added; Status says why it cannot go yet, or where
+// it went before.
+function PartRow({ line, vendors, vendorsById, picked, onChange }: {
   line: SupplierLine; vendors: SupplierVendor[]; vendorsById: Map<number, SupplierVendor>; picked: number[]; onChange: (vendors: number[]) => void;
 }) {
   const suggested = line.suggestions.map((s) => s.vendor_id);
@@ -203,38 +208,49 @@ function PartSuppliers({ line, vendors, vendorsById, picked, onChange }: {
   const nq = line.decision === "nq";
   const blocked = !nq && line.blocked.length > 0;
   return (
-    <section className={`rounded-lg border bg-white px-4 py-3 shadow-card ${nq ? "border-line opacity-60" : blocked ? "border-status-fail/30" : "border-line"}`}>
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-        <span className="text-[15px] font-semibold tabular text-ink">{line.sash_pn ?? <span className="text-dec">No SASH PN</span>}</span>
+    <tr className={`align-top ${nq ? "opacity-60" : blocked ? "bg-status-fail-bg/40" : ""}`}>
+      <Td className="py-3 font-semibold tabular">{line.sash_pn ?? <span className="text-dec">No SASH PN</span>}</Td>
+      <Td className="py-3">
         {line.commodity_letter
-          ? <span title={line.commodity_name ?? undefined} className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-ink-muted">{line.commodity_letter} · {shortName(line.commodity_name)}</span>
+          ? <span title={line.commodity_name ?? undefined} className="inline-block max-w-full truncate rounded bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-ink-muted">{line.commodity_letter} · {shortName(line.commodity_name)}</span>
           : <Badge tone="warn">No commodity letter</Badge>}
+      </Td>
+      <Td className="py-3 text-sm" title="For you only: never in the supplier's email">
+        <span className="block truncate tabular">{line.quote_number}</span>
+        <span className="block truncate text-xs text-ink-faint">{line.part_number}</span>
+      </Td>
+      <Td className="!whitespace-normal py-2.5">
+        {blocked ? <span className="text-sm text-ink-faint">—</span> : nq ? <span className="text-sm text-ink-muted">Not sent to suppliers</span> : (
+          <div className="flex flex-wrap items-center gap-2">
+            {line.suggestions.map((s, i) => {
+              const v = vendorsById.get(s.vendor_id);
+              return v ? <SupplierChip key={v.id} vendor={v} on={picked.includes(v.id)} note={`#${i + 1}`} title={`Suggested #${i + 1}:\n${s.reasons.join("\n")}`} onToggle={() => toggle(v.id)} /> : null;
+            })}
+            {added.map((id) => {
+              const v = vendorsById.get(id);
+              return v ? <SupplierChip key={id} vendor={v} on note="added" onToggle={() => toggle(id)} removable /> : null;
+            })}
+            <AddSupplier vendors={others} onAdd={(id) => onChange([...picked, id])} />
+          </div>
+        )}
+      </Td>
+      <Td className="!whitespace-normal py-3 text-sm">
         {nq && <Badge tone="down">NQ</Badge>}
-        <span className="ml-auto text-xs text-ink-faint" title="For you only: never in the supplier's email">Quote {line.quote_number} · {line.part_number}</span>
-      </div>
-      {line.sends.length > 0 && (
-        <p className="mt-1 text-xs text-ink-muted">
-          Sent before: {line.sends.map((s) => `${s.vendor_name} on ${formatDateOnly(s.sent_at)}${s.sent_by ? ` by ${s.sent_by}` : ""}`).join("; ")}
-        </p>
-      )}
-      {blocked ? (
-        <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-status-fail">
-          <span className="font-medium">Cannot send yet:</span>
-          {line.blocked.map((why) => <span key={why} className="rounded bg-status-fail-bg px-1.5 py-0.5 text-xs font-medium">{why}</span>)}
-        </p>
-      ) : (
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        {line.suggestions.map((s, i) => {
-          const v = vendorsById.get(s.vendor_id);
-          return v ? <SupplierChip key={v.id} vendor={v} on={picked.includes(v.id)} note={`#${i + 1}`} title={`Suggested #${i + 1}:\n${s.reasons.join("\n")}`} onToggle={() => toggle(v.id)} /> : null;
-        })}
-        {added.map((id) => {
-          const v = vendorsById.get(id);
-          return v ? <SupplierChip key={id} vendor={v} on note="added" onToggle={() => toggle(id)} removable /> : null;
-        })}
-        {nq ? <span className="text-xs text-ink-muted">NQ: not sent to suppliers</span> : <AddSupplier vendors={others} onAdd={(id) => onChange([...picked, id])} />}
-      </div>
-      )}
-    </section>
+        {blocked && (
+          <ul className="space-y-1">
+            {line.blocked.map((why) => <li key={why} className="flex gap-1.5 font-medium text-status-fail"><CloseIcon size={13} className="mt-0.5 shrink-0" />{why}</li>)}
+          </ul>
+        )}
+        {!nq && !blocked && (picked.length > 0
+          ? <span className="inline-flex items-center gap-1.5 font-medium text-status-ok"><CheckIcon size={13} />Ready · {formatCount(picked.length)} supplier{picked.length === 1 ? "" : "s"}</span>
+          : <span className="font-medium text-tint-amber-ink">No supplier picked</span>)}
+        {line.sends.length > 0 && (
+          <div className="mt-1 text-xs text-ink-muted">
+            <p>Sent before:</p>
+            <ul>{line.sends.map((s, i) => <li key={i}>{s.vendor_name} · {formatDateOnly(s.sent_at)}{s.sent_by ? ` · ${s.sent_by}` : ""}</li>)}</ul>
+          </div>
+        )}
+      </Td>
+    </tr>
   );
 }

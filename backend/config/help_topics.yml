@@ -1482,6 +1482,7 @@
         - "The line shows **Checking the code with Deere…**, then the sync goes on. The JDSN sign-in is saved, so the next syncs need no code until it expires again."
         - "When the sign-in expires, the app finds it within 20 minutes: the people ticked for **John Deere sync** (**Users**, **Permissions**) get an email and a bell message, and the RFQs page shows **The JDSN sign-in has expired**. Click **Sync from JDSN** to give the code."
         - "The automatic runs (the 20-minute check and the standards download) never ask Deere for a code."
+        - "When a sync stops at the sign-in (no code typed, or a wrong one), it still looks up the online prices of the parts that have none: they come from Deere's public shop, which needs no sign-in."
     - heading: "What you can do here"
       bullets:
         - "Pick **All**, **SASH India** or **SASH Inc** in the **Entity** menu at the top. Each entity shows when its last RFQ list was read."
@@ -1489,7 +1490,7 @@
         - "**Sync from JDSN** downloads both entities' RFQ lists, then reads the parts and drawings of the open RFQs not read yet."
         - "Tabs: **Open (due today or later)**, nearest due date first; **Past due**; **Archived**; **Sync problems**."
         - "Boxes: **Open RFQs**, **New in the latest dump**, **Due date changed**, **Due in 7 days** (quote not submitted yet) and **RFQs with parts without drawing**. Click one to list those RFQs."
-        - "**Parts** shows how many parts the RFQ has (**Q** / **NQ** decided so far), then short pills one under the other: **2 Q/NQ pending** (parts with no Quote / NQ yet) or **Q/NQ done**, and the drawings: **Drawings OK** (every part's drawing file is in the app), **1 no drawing** (none in JDSN), **1 not downloaded** (JDSN has it, the file is not in the app yet: Read again from JDSN), **1 not checked**, or **Not read yet**. Point at a pill to read it in full."
+        - "**Parts** shows how many parts the RFQ has (**Q** / **NQ** decided so far), then short pills on one line: **2 Q/NQ pending** (parts with no Quote / NQ yet) or **Q/NQ done**, and the drawings: **Drawings OK** (every part's drawing file is in the app), **1 no drawing** (none in JDSN), **1 not downloaded** (JDSN has it, the file is not in the app yet: Read again from JDSN), **1 not checked**, or **Not read yet**. Point at a pill to read it in full."
         - "**Due date** shows the old date struck through with **Changed** when Deere moved it, and **Past due** in red when the date has passed and the quote is not submitted."
         - "Pick the **Part category** right in the row. **+ Add a new category…** adds a name to the list."
         - "Click **Y** or **N** under **Quote submitted** to change it; the app asks you to confirm."
@@ -1499,6 +1500,7 @@
         - "**Actions**, **Part categories**: the list a Part category is picked from."
         - "**Actions**, **Upload RFQ dump**: load one entity's RFQ list downloaded from JDSN by hand (Quote Search → By RFQ → Supplier → Search → Table Options → Excel Download). Pick the entity, then **Choose .xlsx file**."
         - "**Actions**, **Download RFQs folder (ZIP)**: the whole RFQs folder (Master Working, latest dumps, a folder per open RFQ). Internal only."
+        - "**Actions**, **Look up online prices**: looks up the online price of every part without one, on all open RFQs, from Deere's public shop, soonest due first. No JDSN sign-in and no SMS code. Click **Look up** to confirm; the message says how many parts (about a minute a part). It waits while a Deere sync runs."
         - "**Sync problems** lists what went wrong in the last sync, each with Deere's message. The next sync tries them again."
     - heading: Good to know
       bullets:
@@ -1547,7 +1549,7 @@
         - "The top card shows the **Entity**, **Program**, **Due date** (and the old one if Deere moved it), **Unit(s)**, **Type · purpose** and since when it is in the RFQ list."
         - "**Part category**: pick it from the list."
         - "**Quote submitted**: click **Y** or **N**, then **Mark as submitted** (or **Mark as not submitted**). The box stays open until you click one of its buttons or **Cancel**. Your name and the time are saved with it. For 30 minutes, the person who changed it sees **Undo** under the switch."
-        - "**Other RFQs** in the **Parts** tab, after **Part**: the same Deere part on other RFQs, with that RFQ's EAU for it and its tab; click the RFQ number to open it. The column shows only when a part of this RFQ is on another RFQ."
+        - "**Other RFQs** in the **Parts** tab, after **Part**: the same Deere part on other RFQs, with that RFQ's EAU for it and its tab; click the RFQ number to open its working sheet on that part (its row highlighted). The column shows only when a part of this RFQ is on another RFQ."
         - "**Quote** / **NQ** per part: a pill (green **Quote**, red **NQ**, amber **Decide** when not decided). Click it and pick the other one, or **Clear** to take the decision off. Under it, who chose it and when. **NQ by itself: due date passed** means nobody decided in time."
         - "**Quote all** and **NQ all** decide every part still **Not decided**."
         - "Click a part number to open its **Product summary**. **Columns** chooses and orders the parts' columns."
@@ -1607,7 +1609,7 @@
         - "**Invoice rate**, next to **Price**: the part's price on our latest invoice (this RFQ's entity first), with the customer, the invoice (click it to open) and its date. It shows even when you typed a **Price**, and in the **Price** panel too. **Not invoiced** means no SASH invoice lists the part. Internal only: it never goes to a supplier."
         - "**Supplier price** opens a panel with the supplier the Price is based on (search our vendors; those the part was sent to come first) and the price that supplier quoted, with its currency. Under **Price**, **Supplier: …** opens the same panel."
         - "**Comments**: click **Add comment** (or a comment) to write a note about the part in its panel; **Save comment** keeps it with your name and the time. Internal only."
-        - "**Other RFQs**: the same Deere part on other RFQs, each with that RFQ's EAU for it and its tab. Click the RFQ number to open it. **—** means that part is on no other RFQ; when no part of the RFQ is on another RFQ, the column is left out."
+        - "**Other RFQs**: the same Deere part on other RFQs, each with that RFQ's EAU for it and its tab. Click the RFQ number to open that RFQ's working sheet: the same part is highlighted and scrolled to, with **Showing part …** above the table (**Clear** removes it). **—** means that part is on no other RFQ; when no part of the RFQ is on another RFQ, the column is left out."
         - "The **Log** tab, next to **Working sheet**: what changed on the RFQ, when and by whom (people, **JDSN sync** and **System**), part by part: a grey heading per part (Deere PN, SASH PN, quote # and its number of changes) with its changes under it, newest first, and **Whole RFQ** last for the due date, RFQ details and parts added or removed. Click a part's heading to see only that part. Search by Deere PN, SASH PN or quote #. **Filter**: **Show** (**By part**, or **Latest first** for every change by time, with a **Part** column), **Who**, **Type of change** and **Date**. JDSN sync changes are recorded from 24 Dec 2026 on."
         - "**Value** is EAU × online price. A price not from the Deere shop gets an amber mark."
         - "**RFQ total (sum of Value)** adds the Values, one total per currency. Parts without a Value are not in it."
@@ -1636,15 +1638,16 @@
       steps:
         - text: "On **RFQs**, open the RFQ and its **Working sheet**. Check every part has a SASH PN and every drawing is sanitised."
           page: /rfqs
-        - "Click **Send to suppliers**. For each part, the top 3 suppliers are suggested and ticked: vendors tagged with the part's commodity letter (point at one to see why it was suggested)."
-        - "Untick a supplier to leave it out, or pick another one in **Add a supplier…**."
+        - "Click **Send to suppliers**. A table lists one part per row: **Part**, **Commodity**, **Quote #** (with the Deere PN, for you only), **Suppliers** and **Status**. The line above it says how many parts, how many cannot be sent yet, and the commodities no vendor is tagged with."
+        - "Under **Suppliers**, the top 3 suppliers are suggested and ticked: vendors tagged with the part's commodity letter (point at one to see why it was suggested). Untick one to leave it out, or click **Add supplier** to pick another."
+        - "**Status** shows **Ready** with how many suppliers are ticked, **No supplier picked**, **NQ**, or in red what stops the part, and **Sent before** with the suppliers and dates it already went to."
         - "Click **Send**. The box lists each supplier's email with its parts and files; click **Send** again to send them."
         - "On the working sheet each part then shows **Sent to** with the supplier and date. Under **Price**, pick the supplier whose price you used."
     - heading: "What is sent"
       bullets:
         - "One email per supplier, with only its parts: SASH PN, category, annual quantity and the sanitised drawings, named by SASH PN."
         - "Never the Deere PN, the Deere description, the Deere RFQ number, a Deere original, a JD standard, the working sheet or the **RFQ pack (internal)**."
-        - "Nothing is sent while a part is NQ, has no sanitised drawing, has a SASH PN that is missing or the same as its Deere PN, or has a drawing sanitised for an older SASH PN; a supplier with no email cannot be ticked. The box says **Cannot send yet** and lists what to correct."
+        - "Nothing is sent while a part is NQ, has no sanitised drawing, has a SASH PN that is missing or the same as its Deere PN, or has a drawing sanitised for an older SASH PN; a supplier with no email cannot be ticked. Its **Status** lists in red what to correct on the working sheet."
         - "Suggestions come from the tags on each vendor: open **Vendors**, edit the vendor and set its commodity letters and processes on the **Supplier Tags** tab."
         - "Sending by hand instead: download the **Supplier pack (.zip)** and attach only that file."
   video: "Send to suppliers: the suggested suppliers per part, a part that cannot be sent yet, and Review and send."

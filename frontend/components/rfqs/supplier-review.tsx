@@ -74,6 +74,8 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
   const [viewing, setViewing] = useState<{ url: string; downloadUrl: string; title: string } | null>(null);
   const request = useRef(0);
   const changed = useRef(false);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
 
   // Each change renders the emails again (after a short pause while typing); an older answer is dropped.
   useEffect(() => {
@@ -104,6 +106,21 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
+  }, [viewing, confirming, sending, onClose]);
+
+  // A click outside the panel (the dimmed page, the navbar, the sidebar) closes it, as the app's other panels do; not
+  // while sending, nor while a drawing or the confirmation is open over it, nor in a list opened from it ([data-floating]).
+  useEffect(() => {
+    const onPointer = (e: PointerEvent) => {
+      if (viewing || confirming || sending) return;
+      const target = e.target as Element | null;
+      if (!target || box.current?.contains(target)) return;
+      const layer = target.closest?.("[data-floating]");
+      if (layer && layer !== backdrop.current) return;
+      onClose();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
   }, [viewing, confirming, sending, onClose]);
 
   function choose(vendorId: number, change: (c: Choice) => Choice) {
@@ -149,10 +166,9 @@ export function SupplierReview({ rfqId, picks, initial, onClose, onSent }: {
   if (typeof document === "undefined") return null;
   return createPortal(
     // A side panel like the app's wide panels (28 Dec 2026): from the right, below the navbar, 75% of the window on larger
-    // screens (full width on phones), over a dimmed page. A click on the dimmed page does not close it, so typed changes
-    // are not lost by a stray click: Close, Cancel or Escape do.
-    <div data-floating className="fixed inset-x-0 top-14 bottom-0 z-55 flex justify-end bg-neutral-950/20 backdrop-blur-sm animate-fade-in lg:left-[var(--sidebar-width,15rem)]">
-      <div role="dialog" aria-modal aria-labelledby="supplier-review-title"
+    // screens (full width on phones), over a dimmed page. A click outside it, Close, Cancel or Escape close it.
+    <div ref={backdrop} data-floating className="fixed inset-x-0 top-14 bottom-0 z-55 flex justify-end bg-neutral-950/20 backdrop-blur-sm animate-fade-in lg:left-[var(--sidebar-width,15rem)]">
+      <div ref={box} role="dialog" aria-modal aria-labelledby="supplier-review-title"
            className="flex h-full w-full animate-slide-in-right flex-col overflow-hidden border-l border-line bg-neutral-100 text-left whitespace-normal shadow-2xl md:w-[75vw] md:min-w-110">
         <header className="flex items-start justify-between gap-4 border-b border-line bg-white px-5 py-4">
           <div className="flex min-w-0 items-center gap-3.5">

@@ -56,10 +56,17 @@ class RfqSyncJob < ApplicationJob
       with_vpn do
         # Started by a person (Sync from JDSN, Read again from JDSN): Deere's SMS code, when it asks, is typed in the
         # RFQs page's OTP box. The daily run never asks for one.
-        JdsnRfqPortal.session(otp: trigger == "manual") do |portal|
-          dumps(portal) unless only
-          details(portal, only)
-          prices(portal)
+        begin
+          JdsnRfqPortal.session(otp: trigger == "manual") do |portal|
+            dumps(portal) unless only
+            details(portal, only)
+            prices(portal)
+          end
+        rescue JdsnRfqPortal::NeedsOtp, OtpHandoff::TimedOut, SecurePortal::OtpRejected
+          # Stopped at Deere's sign-in (no SMS code typed, or a wrong one): the online prices come from Deere's public
+          # shop, which needs no sign-in, so they are still looked up on this run's VPN; then the run fails as before.
+          prices(nil)
+          raise
         end
       end
       finished = true
@@ -189,14 +196,14 @@ class RfqSyncJob < ApplicationJob
 
   # The online price of every part without one (Rfqs::ShopPrice: Deere shop, then RDO), through this run's VPN: the
   # Deere shop blocks the server's own address for good (CloudFront 403 since 8 Dec 2026). After the RFQs are read and
-  # before the standards download (RfqStandardsJob). A failure here only leaves those prices empty.
+  # before the standards download (RfqStandardsJob). A failure here only leaves those prices empty. `portal` nil: the
+  # sign-in stopped the run (no JDSN browser to keep signed in).
   def prices(portal)
-    lines = RfqLine.listed.joins(:rfq).where(rfqs: { open: true, archived_at: nil }).where.not(rfqs: { details_synced_at: nil })
-                   .where(online_price: nil).order("rfqs.due_date ASC NULLS LAST", :quote_number).to_a
+    lines = RfqShopPriceJob.unpriced_lines.to_a
     return if lines.empty?
 
     progress("Online prices for #{lines.size} parts (Deere shop, through the VPN)")
-    counts = Rfqs::ShopPrice.call(lines, tick: -> { portal.refresh_sign_in_if_due })
+    counts = Rfqs::ShopPrice.call(lines, tick: portal && -> { portal.refresh_sign_in_if_due })
     Rails.logger.info("[jdsn_rfq] online prices: #{counts.inspect}")
   rescue StandardError => e
     Rails.logger.warn("[jdsn_rfq] online prices failed: #{e.class}: #{e.message.lines.first&.strip}")

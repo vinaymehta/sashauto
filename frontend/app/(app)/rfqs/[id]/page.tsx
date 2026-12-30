@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { formatCount, formatDate, formatDateTime, formatQty } from "@/lib/format";
 import type { RfqDetail, RfqLine } from "@/lib/types";
@@ -124,6 +124,9 @@ const SOURCE_SHORT: Record<NonNullable<RfqLine["price_source"]>, string> = {
 // The online price is entered with where it came from, in the SOP's order; Download gives "RFQ <n> Working Sheet.xlsx".
 // Internal only: Deere PN and SASH PN side by side. The Deere PN opens its Product summary, an invoice the Price came
 // from opens in a window; Columns chooses and orders the columns.
+// A Deere PN's letters and digits only (as SashPartNumber.bare on the server): "JXA 75275" = "JXA75275".
+const bare = (pn: string | null | undefined) => (pn ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
 export default function RfqWorkingSheetPage() {
   const { id } = useParams<{ id: string }>();
   const notify = useToast();
@@ -145,6 +148,18 @@ export default function RfqWorkingSheetPage() {
   const shown = rfq?.lines.some((l) => l.other_rfqs?.length) ? columns.shown : columns.shown.filter((c) => c.key !== "other_rfqs");
   // The parts ticked on the sheet (point 2c): Send to suppliers then works on these only (none ticked = every part).
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  // Opened from another RFQ's Other RFQs (?part=JXA75275): the same Deere part here is highlighted and scrolled to.
+  const router = useRouter();
+  const focusPart = useSearchParams().get("part");
+  const focusMatches = (l: RfqLine) => !!focusPart && bare(l.part_number) === bare(focusPart);
+  const focusCount = focusPart ? (rfq?.lines.filter(focusMatches).length ?? 0) : 0;
+  const scrolledTo = useRef<string | null>(null); // scrolled once per part, not again on each reload
+  useEffect(() => {
+    if (!rfq || !focusPart || scrolledTo.current === focusPart) return;
+    scrolledTo.current = focusPart;
+    document.querySelector("[data-focus-part]")?.scrollIntoView({ block: "center" });
+  }, [rfq, focusPart]);
+  const clearFocus = () => router.replace(`/rfqs/${id}`, { scroll: false });
   const pack = useSupplierPack(Number(id));
   // The parts' Deere shop photos, for the large view (previous / next go through them in the sheet's order).
   const photos = (rfq?.lines ?? []).filter((l) => l.has_image).map((l) => ({
@@ -278,6 +293,14 @@ export default function RfqWorkingSheetPage() {
         </div>
       )}
       <Panel flush>
+        {rfq && focusPart && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-tint-amber-ink/20 bg-tint-amber/40 px-4 py-2 text-sm text-ink sm:px-6">
+            {focusCount > 0
+              ? <span>Showing part <span className="font-semibold tabular">{focusPart}</span>, opened from another RFQ: its row is highlighted below.</span>
+              : <span>Part <span className="font-semibold tabular">{focusPart}</span> is not on this RFQ any more.</span>}
+            <button type="button" onClick={clearFocus} className="font-medium text-accent hover:underline">Clear</button>
+          </div>
+        )}
         {rfq && rfq.lines.length > 0 && (
           <div className="flex items-center justify-end gap-1 border-b border-line px-4 py-2 sm:px-6">
             {selectedIds.length > 0 && (
@@ -338,8 +361,8 @@ export default function RfqWorkingSheetPage() {
                     ),
                     deere_pn: (
                       <Td key="deere_pn" className="py-3 align-top">
-                        <span className="block font-semibold text-ink">{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
-                        <span className="block text-xs text-ink-faint">Quote # {l.quote_number}</span>
+                        <span className="block truncate font-semibold text-ink" title={l.part_number ?? undefined}>{l.part_number ? <RelatedLink kind="part" value={l.part_number} /> : dash}</span>
+                        <span className="block truncate text-xs text-ink-faint" title={`Quote # ${l.quote_number}`}>Quote # {l.quote_number}</span>
                       </Td>
                     ),
                     other_rfqs: (
@@ -478,7 +501,8 @@ export default function RfqWorkingSheetPage() {
                   // An NQ part is faded (its cells' contents); its tick, Quote / NQ and Action stay clear.
                   const nq = l.decision === "nq";
                   return (
-                    <tr key={l.id} className={`text-sm hover:bg-neutral-50 ${nq ? "[&>td:not([data-keep])>*]:opacity-50" : ""}`}>
+                    <tr key={l.id} data-focus-part={focusMatches(l) || undefined}
+                        className={`text-sm ${focusMatches(l) ? "bg-tint-amber/50 shadow-[inset_4px_0_0_var(--color-tint-amber-ink)]" : "hover:bg-neutral-50"} ${nq ? "[&>td:not([data-keep])>*]:opacity-50" : ""}`}>
                       <Td data-keep className="py-3 align-top">
                         <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.part_number ?? `quote # ${l.quote_number}`}`}
                                className="h-4 w-4 cursor-pointer accent-[var(--color-accent)]" />
